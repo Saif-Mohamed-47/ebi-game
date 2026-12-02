@@ -171,11 +171,12 @@ export const StagedRevealPanel: React.FC<StagedRevealPanelProps> = ({
 
       {/* STEP 1: The Real Culprit */}
       {step === 1 && (
-        <section className="space-y-5 rounded-3xl border border-red-500/35 bg-gradient-to-br from-slate-900/95 via-[#1a0d16] to-slate-950 p-6 shadow-2xl">
-          <div className="text-center">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-500/15 px-3 py-1 text-xs font-black text-red-200">
+        <section className="ebi-card relative space-y-5 overflow-hidden rounded-3xl border-2 border-red-500/45 p-6 shadow-2xl">
+          <div className="ebi-lamp-cone pointer-events-none absolute inset-0" />
+          <div className="relative z-10 text-center">
+            <span className="ebi-stamp inline-flex -rotate-1 items-center gap-1.5 rounded-md px-3 py-1 text-xs font-black text-red-400">
               <ShieldAlert className="h-3.5 w-3.5" />
-              <span>المرحلة 1 من الكشف: الجاني الحقيقي</span>
+              <span>تم كشف الجاني الحقيقي!</span>
             </span>
 
             {culprit && (

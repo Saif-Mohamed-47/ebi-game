@@ -25,6 +25,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { EbiLogo } from '@/components/EbiLogo';
+import { GameStageStepper } from '@/components/GameStageStepper';
 import { AvatarBuilder } from '@/components/avatar/AvatarBuilder';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { CaseBriefingPanel } from '@/components/case/CaseBriefingPanel';
@@ -865,7 +866,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   return (
     <main className="mx-auto min-h-screen max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
       {/* Top Bar */}
-      <header className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3 backdrop-blur">
+      <header className="ebi-card mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/90 px-4 py-3 backdrop-blur">
         <div className="flex items-center gap-4">
           <Link href="/" className="transition hover:opacity-85">
             <EbiLogo compact />
@@ -960,6 +961,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             <span className="font-bold">موبايل واحد على الترابيزة</span>.
           </div>
         )}
+
+      <GameStageStepper phase={room.phase} />
 
       {/* Phase 5 Reveal & Leaderboard View */}
       {room.phase === 'reveal' && room.activeCase ? (
@@ -1108,7 +1111,30 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         <div className="grid gap-6 lg:grid-cols-12">
           {/* Players Roster Column */}
           <section className="space-y-4 lg:col-span-5">
-            <div className="rounded-3xl border border-slate-800 bg-slate-900/70 p-5">
+            <div className="ebi-card rounded-3xl border border-slate-800 p-5">
+              {!isSinglePhone && (
+                <div className="mb-4 flex items-center justify-between rounded-2xl border-2 border-dashed border-amber-500/40 bg-slate-950/90 px-4 py-3">
+                  <div>
+                    <div className="text-[11px] font-bold text-slate-400">
+                      تذكرة دخول الغرفة — ابعتها لصحابك
+                    </div>
+                    <div
+                      dir="ltr"
+                      className="font-mono text-2xl font-black tracking-[0.35em] text-amber-400"
+                    >
+                      {room.code}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyInviteLink}
+                    className="ebi-btn-dark rounded-xl border border-amber-500/40 bg-slate-900 px-3 py-2 text-xs font-black text-amber-300"
+                  >
+                    {copiedLink ? 'اتنسخ ✓' : 'نسخ الرابط'}
+                  </button>
+                </div>
+              )}
+
               <div className="mb-4 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Users className="h-5 w-5 text-amber-400" />
@@ -1266,7 +1292,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
           {/* Game Setup Column */}
           <section className="space-y-5 lg:col-span-7">
-            <div className="rounded-3xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+            <div className="ebi-card rounded-3xl border border-slate-800 p-5 sm:p-6">
               <div className="mb-5 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Sliders className="h-5 w-5 text-amber-400" />

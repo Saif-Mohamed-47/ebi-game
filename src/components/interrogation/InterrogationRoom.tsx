@@ -3,17 +3,17 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
-  ChevronDown,
-  ChevronUp,
   Compass,
   FileSearch,
   Gavel,
+  Lightbulb,
   MessageSquare,
   RefreshCw,
   Send,
   SkipForward,
   Smartphone,
   Users,
+  Video,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
@@ -56,6 +56,28 @@ interface InterrogationRoomProps {
   onStartVoting: () => void;
 }
 
+const EXPRESSION_LABELS: Record<
+  AvatarExpression,
+  { text: string; color: string }
+> = {
+  neutral: {
+    text: 'هادي ومسيطر',
+    color: 'border-slate-600 bg-slate-900/90 text-slate-200',
+  },
+  confident: {
+    text: 'واثق من كلامه',
+    color: 'border-emerald-500/40 bg-emerald-950/60 text-emerald-200',
+  },
+  nervous: {
+    text: 'بدأ يتوتر!',
+    color: 'border-amber-400/60 bg-amber-950/70 text-amber-200',
+  },
+  shocked: {
+    text: 'مصدوم ومتلخبط!',
+    color: 'border-red-500/60 bg-red-950/70 text-red-200',
+  },
+};
+
 export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   room,
   caseData,
@@ -87,7 +109,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [isAsking, setIsAsking] = useState(false);
   const [askError, setAskError] = useState('');
   const [showAllLogs, setShowAllLogs] = useState(false);
-  const [showReferenceDrawer, setShowReferenceDrawer] = useState(false);
+  const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'summary'>('clues');
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,11 +134,6 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const displayedMessages: InterrogationMessage[] = useMemo(
     () => (showAllLogs ? messages : historyForSelectedSuspect),
     [historyForSelectedSuspect, messages, showAllLogs],
-  );
-
-  const round1Clues = useMemo(
-    () => caseData.clues.filter((c) => c.round === 1),
-    [caseData.clues],
   );
 
   const handleSubmitQuestion = async (e?: React.FormEvent) => {
@@ -186,41 +203,64 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
     }
   };
 
+  const activeExpression: AvatarExpression =
+    (selectedSuspect && suspectExpressions[selectedSuspect.id]) || 'neutral';
+  const moodInfo = EXPRESSION_LABELS[activeExpression];
+
   return (
     <div className="space-y-5">
-      {/* Turn & Case Header */}
-      <section className="rounded-3xl border border-amber-500/30 bg-gradient-to-br from-slate-900/95 via-[#0e1525] to-slate-950 p-4 shadow-2xl sm:p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full border border-red-500/40 bg-red-500/15 px-3 py-0.5 text-[11px] font-black text-red-200">
-              {caseData.bannerText}
-            </span>
-            <span className="text-xs font-bold text-amber-300">
-              {caseData.title}
-            </span>
-          </div>
+      {/* Turn Spotlight & Room Navigation Bar */}
+      <section className="ebi-card rounded-3xl border border-amber-500/30 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {currentTurnPlayer && (
+            <div className="flex items-center gap-3">
+              <PlayerAvatar
+                config={currentTurnPlayer.avatar}
+                expression={currentTurnPlayer.expression}
+                size={48}
+              />
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-amber-300">
+                  <span>
+                    الجولة {interrogation?.roundNumber ?? 1} • سؤال #
+                    {(interrogation?.turnIndex ?? 0) + 1}
+                  </span>
+                  {isSinglePhone && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] text-amber-200">
+                      <Smartphone className="h-3 w-3" />
+                      مرّر الموبايل
+                    </span>
+                  )}
+                </div>
+                <div className="text-sm font-black text-white sm:text-base">
+                  {isSinglePhone
+                    ? `دور ${currentTurnPlayer.name} — اسأل سؤال واحد`
+                    : isMyTurn
+                      ? `دورك تسأل دلوقتي يا ${currentTurnPlayer.name}!`
+                      : `في انتظار سؤال المحقق: ${currentTurnPlayer.name}`}
+                </div>
+              </div>
+            </div>
+          )}
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowReferenceDrawer((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-200 hover:border-amber-400/50"
-            >
-              <FileSearch className="h-3.5 w-3.5 text-amber-400" />
-              <span>ملخص وأدلة البداية</span>
-              {showReferenceDrawer ? (
-                <ChevronUp className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
-              )}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isHost && room.players.length > 1 && (
+              <button
+                type="button"
+                onClick={onSkipTurn}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-slate-300 hover:border-amber-400/40"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                <span>تخطي الدور</span>
+              </button>
+            )}
 
             {isHost && (
               <>
                 <button
                   type="button"
                   onClick={onEnterDiscussion}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-slate-950 transition hover:bg-amber-400"
+                  className="ebi-btn-amber inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-black text-slate-950"
                 >
                   <Compass className="h-3.5 w-3.5" />
                   <span>غرفة النقاش</span>
@@ -228,7 +268,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                 <button
                   type="button"
                   onClick={onStartVoting}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-black text-white transition hover:bg-red-500"
+                  className="ebi-btn-red inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-black text-white"
                 >
                   <Gavel className="h-3.5 w-3.5" />
                   <span>التصويت</span>
@@ -239,91 +279,25 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                   className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-300 hover:border-slate-500"
                 >
                   <ArrowRight className="h-3.5 w-3.5" />
-                  <span>ملف القضية</span>
+                  <span>الملف</span>
                 </button>
               </>
             )}
           </div>
         </div>
-
-        {/* Reference Drawer */}
-        {showReferenceDrawer && (
-          <div className="mb-4 space-y-3 rounded-2xl border border-slate-800 bg-slate-950/85 p-3.5 text-xs">
-            <p className="leading-relaxed text-slate-200">
-              <span className="font-bold text-amber-300">ملخص الواقعة: </span>
-              {caseData.incidentSummary}
-            </p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {round1Clues.map((c) => (
-                <div
-                  key={c.id}
-                  className="rounded-xl border border-slate-800 bg-slate-900/70 p-2.5"
-                >
-                  <div className="font-bold text-amber-300">{c.title}</div>
-                  <div className="mt-0.5 text-slate-300">{c.description}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Active Turn Banner */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-slate-950/80 px-4 py-3">
-          {currentTurnPlayer && (
-            <div className="flex items-center gap-3">
-              <PlayerAvatar
-                config={currentTurnPlayer.avatar}
-                expression={currentTurnPlayer.expression}
-                size={46}
-              />
-              <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-amber-300">
-                  <span>
-                    الجولة {interrogation?.roundNumber ?? 1} • سؤال #
-                    {(interrogation?.turnIndex ?? 0) + 1}
-                  </span>
-                  {isSinglePhone && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-200">
-                      <Smartphone className="h-3 w-3" />
-                      مرّر الموبايل
-                    </span>
-                  )}
-                </div>
-                <div className="text-sm font-black text-white">
-                  {isSinglePhone
-                    ? `دور المحقق: ${currentTurnPlayer.name} — اسأل سؤال واحد`
-                    : isMyTurn
-                      ? `دورك تسأل دلوقتي يا ${currentTurnPlayer.name}!`
-                      : `في انتظار سؤال المحقق: ${currentTurnPlayer.name}`}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {isHost && room.players.length > 1 && (
-            <button
-              type="button"
-              onClick={onSkipTurn}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-300 hover:border-amber-400/40 hover:text-amber-200"
-            >
-              <SkipForward className="h-3.5 w-3.5" />
-              <span>تخطي الدور</span>
-            </button>
-          )}
-        </div>
       </section>
 
-      {/* Main Split: Suspects Strip + Interrogation Chat */}
+      {/* Main Interrogation Table Layout */}
       <div className="grid gap-5 lg:grid-cols-12">
-        {/* Suspects Selector */}
+        {/* Suspects Call-In Roster */}
         <aside className="space-y-3 lg:col-span-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between px-1">
             <h2 className="flex items-center gap-2 text-sm font-black text-white">
               <Users className="h-4 w-4 text-amber-400" />
-              <span>اختار مشتبه فيه للاستجواب</span>
+              <span>نادي على مشتبه فيه</span>
             </h2>
-            <span className="text-[11px] text-slate-400">
-              {messages.length} سؤال إجمالي
+            <span className="rounded-full border border-slate-800 bg-slate-950 px-2.5 py-0.5 text-[11px] font-bold text-slate-400">
+              {messages.length} سؤال
             </span>
           </div>
 
@@ -341,10 +315,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                   key={suspect.id}
                   type="button"
                   onClick={() => setSelectedSuspectId(suspect.id)}
-                  className={`flex items-center justify-between gap-3 rounded-2xl border p-3 text-right transition ${
+                  className={`flex items-center justify-between gap-3 rounded-2xl border-2 p-2.5 text-right transition ${
                     selected
-                      ? 'border-amber-400 bg-amber-500/12 shadow-lg'
-                      : 'border-slate-800 bg-slate-900/75 hover:border-slate-700'
+                      ? 'border-amber-400 bg-gradient-to-l from-amber-500/20 to-slate-900 shadow-[0_0_24px_rgba(245,158,11,0.18)]'
+                      : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
                   }`}
                 >
                   <div className="flex items-center gap-3">
@@ -357,18 +331,18 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                       <div className="text-sm font-black text-white">
                         {suspect.name}
                       </div>
-                      <div className="text-[11px] text-amber-300/90">
+                      <div className="text-[11px] font-semibold text-amber-300/90">
                         {suspect.role}
                       </div>
                       {isRefusing && (
-                        <div className="mt-0.5 text-[10px] font-bold text-red-300">
-                          رافض يتكلم الدور ده
+                        <div className="mt-0.5 text-[10px] font-black text-red-300">
+                          محامي: رافض يتكلم الدور ده
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <span className="shrink-0 rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] font-bold text-slate-300">
+                  <span className="shrink-0 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-xs font-black text-amber-300">
                     {askedCount}
                   </span>
                 </button>
@@ -377,35 +351,66 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           </div>
         </aside>
 
-        {/* Active Suspect Interrogation Box */}
-        <section className="flex flex-col rounded-3xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5 lg:col-span-8">
+        {/* Interrogation Room Spotlight + Dialogue */}
+        <section className="ebi-card flex flex-col overflow-hidden rounded-3xl border border-slate-700/80 lg:col-span-8">
           {selectedSuspect && (
             <>
-              {/* Suspect Header */}
-              <div className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
-                <div className="flex items-center gap-3.5">
-                  <PlayerAvatar
-                    config={selectedSuspect.avatar}
-                    expression={
-                      suspectExpressions[selectedSuspect.id] ?? 'neutral'
-                    }
-                    size={64}
-                  />
-                  <div>
-                    <h3 className="text-lg font-black text-white">
-                      {selectedSuspect.name}
-                    </h3>
-                    <p className="text-xs font-semibold text-amber-300">
-                      {selectedSuspect.role}
-                    </p>
-                    <p className="mt-1 text-xs text-slate-400">
-                      <span className="font-bold text-slate-300">حجة الغياب: </span>
-                      {selectedSuspect.alibi}
-                    </p>
+              {/* Overhead Lamp Spotlight Stage */}
+              <div className="relative overflow-hidden border-b border-slate-800 bg-[#070a11] p-5">
+                <div className="ebi-lamp-cone pointer-events-none absolute inset-0" />
+
+                {/* Top Camera Overlay */}
+                <div className="relative z-10 mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-black/60 px-2.5 py-1 font-mono font-bold text-slate-300">
+                    <span className="ebi-rec-dot h-2 w-2 rounded-full bg-red-500" />
+                    <Video className="h-3.5 w-3.5 text-slate-400" />
+                    <span>EBI-CAM 01 • غرفة التحقيق</span>
                   </div>
+
+                  <span
+                    className={`rounded-full border px-3 py-0.5 text-[11px] font-black ${moodInfo.color}`}
+                  >
+                    الحالة: {moodInfo.text}
+                  </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1 text-xs">
+                {/* Suspect Under Spotlight */}
+                <div className="relative z-10 flex flex-col items-center gap-4 sm:flex-row sm:items-center">
+                  <div className="relative shrink-0">
+                    <div className="absolute -inset-2 rounded-full bg-amber-400/15 blur-xl" />
+                    <PlayerAvatar
+                      config={selectedSuspect.avatar}
+                      expression={activeExpression}
+                      size={98}
+                      className="relative drop-shadow-[0_14px_26px_rgba(0,0,0,0.8)]"
+                    />
+                  </div>
+
+                  <div className="flex-1 text-center sm:text-right">
+                    <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+                      <h3 className="text-xl font-black text-white">
+                        {selectedSuspect.name}
+                      </h3>
+                      <span className="rounded-lg border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                        {selectedSuspect.role}
+                      </span>
+                    </div>
+                    <div className="mt-2 rounded-2xl border border-slate-800 bg-black/50 p-2.5 text-xs leading-relaxed text-slate-300">
+                      <span className="font-bold text-amber-300">
+                        روايته الأساسية:{' '}
+                      </span>
+                      <span>{selectedSuspect.alibi}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Transcript Header Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/60 px-4 py-2.5">
+                <span className="text-xs font-black text-slate-300">
+                  محضر المواجهة المباشر
+                </span>
+                <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => setShowAllLogs(false)}
@@ -415,7 +420,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    محضر {selectedSuspect.name}
+                    كلام {selectedSuspect.name}
                   </button>
                   <button
                     type="button"
@@ -426,21 +431,22 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    كل السجل ({messages.length})
+                    كل المحضر ({messages.length})
                   </button>
                 </div>
               </div>
 
-              {/* Transcript Feed */}
-              <div className="mb-4 max-h-[380px] min-h-[220px] flex-1 space-y-3 overflow-y-auto pl-1">
+              {/* Dialogue Bubbles */}
+              <div className="max-h-[340px] min-h-[210px] flex-1 space-y-3 overflow-y-auto p-4">
                 {displayedMessages.length === 0 ? (
-                  <div className="flex h-full min-h-[200px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-slate-950/50 p-6 text-center">
-                    <MessageSquare className="mb-2 h-7 w-7 text-amber-400/70" />
-                    <p className="text-sm font-bold text-slate-300">
-                      لسه مفيش أسئلة اتسألت لـ {selectedSuspect.name}
+                  <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-slate-950/40 p-6 text-center">
+                    <MessageSquare className="mb-2 h-7 w-7 text-amber-400/80" />
+                    <p className="text-sm font-black text-slate-200">
+                      {selectedSuspect.name} قاعد قدامك مستني أول سؤال...
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                      اختار سؤال سريع من تحت أو اكتب سؤالك بنفسك لكشف أي تناقض.
+                      اضغط على سؤال سريع أو اكتب سؤالك بنفسك وحاول تضغط على
+                      التناقضات!
                     </p>
                   </div>
                 ) : (
@@ -449,37 +455,49 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                       (s) => s.id === msg.suspectId,
                     );
                     return (
-                      <div
-                        key={msg.id}
-                        className="space-y-2 rounded-2xl border border-slate-800/90 bg-slate-950/65 p-3.5"
-                      >
-                        {/* Player Question */}
+                      <div key={msg.id} className="space-y-2">
+                        {/* Detective Question Bubble */}
                         <div className="flex items-start gap-2.5">
                           <PlayerAvatar
                             config={msg.playerAvatar}
                             expression="confident"
                             size={34}
                           />
-                          <div className="flex-1">
-                            <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                              <span className="font-bold text-amber-300">
-                                {msg.playerName}
+                          <div className="max-w-[88%] rounded-2xl rounded-tr-sm border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5">
+                            <div className="mb-0.5 flex flex-wrap items-center gap-2 text-[10px] text-amber-300">
+                              <span className="font-black">
+                                المحقق {msg.playerName}
                               </span>
                               <span>• دور #{msg.turnNumber}</span>
                               {showAllLogs && (
-                                <span className="text-slate-500">
-                                  (إلى {msg.suspectName})
+                                <span className="text-slate-400">
+                                  ← {msg.suspectName}
                                 </span>
                               )}
                             </div>
-                            <p className="mt-0.5 text-sm font-semibold text-white">
+                            <p className="text-sm font-bold text-white">
                               {msg.question}
                             </p>
                           </div>
                         </div>
 
-                        {/* Suspect Answer */}
-                        <div className="mr-6 flex items-start gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-3">
+                        {/* Suspect Reply Bubble */}
+                        <div className="flex items-start justify-end gap-2.5">
+                          <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-slate-700 bg-slate-900/95 px-4 py-3 shadow-lg">
+                            <div className="mb-1 flex items-center justify-between gap-3 text-[10px]">
+                              <span className="font-black text-amber-200">
+                                {msg.suspectName}
+                              </span>
+                              <span className="rounded bg-slate-950 px-1.5 py-0.5 text-slate-400">
+                                {msg.mode === 'offline_scripted'
+                                  ? 'رد محلي'
+                                  : 'AI شخصية'}
+                              </span>
+                            </div>
+                            <p className="text-sm leading-relaxed text-slate-100">
+                              {msg.answer}
+                            </p>
+                          </div>
                           {suspectObj && (
                             <PlayerAvatar
                               config={suspectObj.avatar}
@@ -487,21 +505,6 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                               size={36}
                             />
                           )}
-                          <div className="flex-1">
-                            <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px]">
-                              <span className="font-extrabold text-amber-200">
-                                {msg.suspectName}
-                              </span>
-                              <span className="rounded bg-slate-950 px-1.5 py-0.5 text-[10px] text-slate-400">
-                                {msg.mode === 'offline_scripted'
-                                  ? 'رد تفاعلي محلي'
-                                  : 'AI شخصية'}
-                              </span>
-                            </div>
-                            <p className="text-sm leading-relaxed text-slate-200">
-                              {msg.answer}
-                            </p>
-                          </div>
                         </div>
                       </div>
                     );
@@ -510,79 +513,117 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                 <div ref={logBottomRef} />
               </div>
 
-              {/* Quick Question Chips */}
-              <div className="mb-3">
-                <div className="mb-1.5 text-[11px] font-bold text-slate-400">
-                  أسئلة سريعة:
-                </div>
-                <div className="flex flex-wrap gap-1.5">
+              {/* Question Input Dock */}
+              <div className="border-t border-slate-800 bg-slate-950/75 p-4">
+                <div className="mb-2.5 flex flex-wrap gap-1.5">
                   {QUICK_INTERROGATION_QUESTIONS.map((q) => (
                     <button
                       key={q}
                       type="button"
                       disabled={!isMyTurn || isAsking}
                       onClick={() => setQuestionText(q)}
-                      className="rounded-xl border border-slate-700/80 bg-slate-950/80 px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-45"
+                      className="rounded-xl border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 text-[11px] font-semibold text-slate-300 transition hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-45"
                     >
                       {q}
                     </button>
                   ))}
                 </div>
+
+                {askError && (
+                  <div
+                    role="alert"
+                    className="mb-2.5 rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-200"
+                  >
+                    {askError}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => void handleSubmitQuestion(e)}
+                  className="flex flex-col gap-2.5 sm:flex-row"
+                >
+                  <input
+                    type="text"
+                    maxLength={280}
+                    disabled={!isMyTurn || isAsking}
+                    value={questionText}
+                    onChange={(e) => setQuestionText(e.target.value)}
+                    placeholder={
+                      isMyTurn
+                        ? `واجه ${selectedSuspect.name} بسؤال مباشر...`
+                        : `استنى دور ${currentTurnPlayer?.name ?? 'المحقق'}...`
+                    }
+                    className="flex-1 rounded-2xl border-2 border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!isMyTurn || isAsking}
+                    className="ebi-btn-amber inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-500 px-5 py-3 text-sm font-black text-slate-950 disabled:opacity-50"
+                  >
+                    {isAsking ? (
+                      <>
+                        <RefreshCw className="h-4 w-4 animate-spin" />
+                        <span>بيرد...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="h-4 w-4" />
+                        <span>وجّه السؤال</span>
+                      </>
+                    )}
+                  </button>
+                </form>
               </div>
-
-              {askError && (
-                <div
-                  role="alert"
-                  className="mb-3 rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-200"
-                >
-                  {askError}
-                </div>
-              )}
-
-              {/* Question Input Form */}
-              <form
-                onSubmit={(e) => void handleSubmitQuestion(e)}
-                className="flex flex-col gap-2.5 sm:flex-row"
-              >
-                <input
-                  type="text"
-                  maxLength={280}
-                  disabled={!isMyTurn || isAsking}
-                  value={questionText}
-                  onChange={(e) => setQuestionText(e.target.value)}
-                  placeholder={
-                    isMyTurn
-                      ? `اسأل ${selectedSuspect.name} سؤال واحد في دورك...`
-                      : `استنى دور ${currentTurnPlayer?.name ?? 'المحقق'}...`
-                  }
-                  className="flex-1 rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none disabled:opacity-50"
-                />
-                <button
-                  type="submit"
-                  disabled={!isMyTurn || isAsking}
-                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-500 px-5 py-3 text-sm font-black text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
-                >
-                  {isAsking ? (
-                    <>
-                      <RefreshCw className="h-4 w-4 animate-spin" />
-                      <span>بيرد...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="h-4 w-4" />
-                      <span>وجّه السؤال</span>
-                    </>
-                  )}
-                </button>
-              </form>
             </>
           )}
         </section>
       </div>
 
-      {/* Phase 4: Gradual Clues & 3-Tier Story Hints */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        <div className="lg:col-span-6">
+      {/* Tabbed Evidence & Story Hints Dock */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDockTab('clues')}
+            className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-black transition ${
+              dockTab === 'clues'
+                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:text-white'
+            }`}
+          >
+            <FileSearch className="h-4 w-4" />
+            <span>كروت الأدلة (جولة {investigation.unlockedClueRound}/3)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDockTab('hints')}
+            className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-black transition ${
+              dockTab === 'hints'
+                ? 'border-red-400 bg-red-500/20 text-red-200'
+                : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Lightbulb className="h-4 w-4" />
+            <span>
+              تلميحات بتمن ({investigation.revealedHints.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDockTab('summary')}
+            className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-black transition ${
+              dockTab === 'summary'
+                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:text-white'
+            }`}
+          >
+            <span>ملخص الحادثة</span>
+          </button>
+        </div>
+
+        {dockTab === 'clues' && (
           <ClueBoardPanel
             clues={caseData.clues}
             unlockedClueRound={investigation.unlockedClueRound}
@@ -590,8 +631,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             isHost={isHost}
             onUnlockNextRound={onUnlockNextClueRound}
           />
-        </div>
-        <div className="lg:col-span-6">
+        )}
+
+        {dockTab === 'hints' && (
           <HintRiskModal
             caseData={caseData}
             players={room.players}
@@ -605,8 +647,17 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             canRequestHint={isHost || isSinglePhone}
             onHintConfirmed={onHintConfirmed}
           />
-        </div>
-      </div>
+        )}
+
+        {dockTab === 'summary' && (
+          <div className="ebi-card rounded-3xl border border-slate-800 p-5 text-sm leading-relaxed text-slate-200">
+            <div className="mb-1.5 text-xs font-black text-amber-300">
+              {caseData.title} — {caseData.settingLabel}
+            </div>
+            <p>{caseData.incidentSummary}</p>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

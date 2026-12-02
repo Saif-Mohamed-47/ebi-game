@@ -14,7 +14,8 @@ import {
   EyeOff,
   FileSearch,
   Lock,
-  MessageSquare,
+  MapPin,
+  Pin,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -65,23 +66,23 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
     switch (caseData.generationMeta.mode) {
       case 'ai_gemini':
         return {
-          label: 'مولّدة بـ Gemini AI + تحقق منطقي ✓',
+          label: 'Gemini AI + تحقق منطقي ✓',
           color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
         };
       case 'ai_groq':
         return {
-          label: 'مولّدة بـ Groq AI + تحقق منطقي ✓',
+          label: 'Groq AI + تحقق منطقي ✓',
           color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
         };
       case 'historical_direct':
         return {
-          label: 'قضية تاريخية مباشرة من cases.json ✓',
+          label: 'أرشيف cases.json الموثّق ✓',
           color: 'border-sky-500/40 bg-sky-500/15 text-sky-200',
         };
       case 'offline_fallback':
       default:
         return {
-          label: 'وضع احتياطي (بدون AI) ✓',
+          label: 'ملف جاهز (وضع احتياطي) ✓',
           color: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
         };
     }
@@ -89,139 +90,153 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Category & Verification Header */}
-      <section className="rounded-3xl border border-amber-500/30 bg-gradient-to-br from-slate-900/95 via-[#0e1525] to-slate-950 p-5 shadow-2xl sm:p-7">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full border border-red-500/40 bg-red-500/15 px-3 py-1 text-xs font-black text-red-200">
-              {caseData.bannerText}
-            </span>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${modeBadge.color}`}
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>{modeBadge.label}</span>
-            </span>
-            {caseData.generationMeta.cached && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-1 text-[11px] font-bold text-purple-200">
-                <Database className="h-3 w-3" />
-                <span>من الكاش</span>
-              </span>
-            )}
-          </div>
+      {/* Top-Secret Case Dossier Folder */}
+      <section className="ebi-card relative overflow-hidden rounded-3xl border-2 border-amber-500/35 p-5 sm:p-7">
+        <div className="ebi-lamp-cone pointer-events-none absolute inset-0" />
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopySeed}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-amber-300 transition hover:border-amber-400/50"
-            >
-              <span>Seed:</span>
-              <span dir="ltr" className="font-mono">
-                {caseData.seed}
+        <div className="relative z-10">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="ebi-stamp -rotate-2 rounded-md px-2.5 py-0.5 text-[11px] font-black text-red-400">
+                {caseData.bannerText}
               </span>
-              {copiedSeed ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" />
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${modeBadge.color}`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>{modeBadge.label}</span>
+              </span>
+              {caseData.generationMeta.cached && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-1 text-[11px] font-bold text-purple-200">
+                  <Database className="h-3 w-3" />
+                  <span>من الكاش</span>
+                </span>
               )}
-            </button>
+            </div>
 
-            {isHost && (
-              <>
-                <button
-                  type="button"
-                  disabled={isRegenerating}
-                  onClick={onRegenerateNewSeed}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${isRegenerating ? 'animate-spin' : ''}`}
-                  />
-                  <span>قضية جديدة</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onBackToLobby}
-                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-300 hover:border-slate-500"
-                >
-                  إعدادات الغرفة
-                </button>
-              </>
-            )}
-          </div>
-        </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopySeed}
+                className="ebi-btn-dark inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-amber-300 hover:border-amber-400/50"
+              >
+                <span>Seed:</span>
+                <span dir="ltr" className="font-mono">
+                  {caseData.seed}
+                </span>
+                {copiedSeed ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </button>
 
-        {caseData.generationMeta.fallbackReason && (
-          <div className="mb-4 flex items-start gap-2 rounded-2xl border border-amber-500/25 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-            <span>{caseData.generationMeta.fallbackReason}</span>
+              {isHost && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isRegenerating}
+                    onClick={onRegenerateNewSeed}
+                    className="ebi-btn-dark inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isRegenerating ? 'animate-spin' : ''}`}
+                    />
+                    <span>قضية جديدة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onBackToLobby}
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-300 hover:border-slate-500"
+                  >
+                    إعدادات الغرفة
+                  </button>
+                </>
+              )}
+            </div>
           </div>
-        )}
 
-        <div className="space-y-2.5">
-          <div className="text-xs font-bold text-amber-400">
-            📍 {caseData.settingLabel} • مستوى التعقيد: {caseData.difficulty.levelLabel} (
-            {caseData.suspectCount} مشتبه فيهم)
+          {caseData.generationMeta.fallbackReason && (
+            <div className="mb-4 flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <span>{caseData.generationMeta.fallbackReason}</span>
+            </div>
+          )}
+
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-amber-400">
+              <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/10 px-2.5 py-1">
+                <MapPin className="h-3.5 w-3.5" />
+                {caseData.settingLabel}
+              </span>
+              <span className="rounded-lg bg-slate-900 px-2.5 py-1 text-slate-300">
+                الصعوبة: {caseData.difficulty.levelLabel} ({caseData.suspectCount} مشتبه فيهم)
+              </span>
+            </div>
+
+            <h1 className="text-2xl font-black leading-snug text-white sm:text-3xl">
+              {caseData.title}
+            </h1>
+
+            <div className="rounded-2xl border border-amber-500/20 bg-slate-950/85 p-4 text-sm leading-relaxed text-slate-200 shadow-inner sm:text-base">
+              {caseData.incidentSummary}
+            </div>
           </div>
-          <h1 className="text-2xl font-black leading-snug text-white sm:text-3xl">
-            {caseData.title}
-          </h1>
-          <p className="rounded-2xl border border-slate-800 bg-slate-950/75 p-4 text-sm leading-relaxed text-slate-200 sm:text-base">
-            {caseData.incidentSummary}
-          </p>
         </div>
       </section>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Suspects Lineup */}
+        {/* Mugshot Suspects Lineup */}
         <section className="space-y-4 lg:col-span-7">
           <div className="flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-lg font-black text-white">
               <Users className="h-5 w-5 text-amber-400" />
-              <span>قائمة المشتبه فيهم ({caseData.suspects.length})</span>
+              <span>ملفات المشتبه فيهم ({caseData.suspects.length})</span>
             </h2>
-            <span className="text-xs text-slate-400">
-              الجاني واحد منهم — ومختلط وسط الأبرياء
+            <span className="rounded-full border border-red-500/30 bg-red-500/10 px-2.5 py-0.5 text-[11px] font-bold text-red-200">
+              واحد منهم الجاني!
             </span>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            {caseData.suspects.map((suspect) => (
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            {caseData.suspects.map((suspect, idx) => (
               <article
                 key={suspect.id}
-                className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-900/75 p-4 transition hover:border-amber-500/35"
+                className="ebi-card relative overflow-hidden rounded-2xl border border-slate-700/80 p-4 transition hover:-translate-y-0.5 hover:border-amber-400/50"
               >
-                <div>
-                  <div className="mb-3 flex items-center gap-3">
-                    <PlayerAvatar
-                      config={suspect.avatar}
-                      expression="neutral"
-                      size={56}
-                    />
-                    <div>
-                      <h3 className="text-base font-black text-white">
-                        {suspect.name}
-                      </h3>
-                      <p className="text-xs font-semibold text-amber-300">
-                        {suspect.role}
-                      </p>
-                    </div>
-                  </div>
+                <div className="mb-3 flex items-center justify-between border-b border-slate-800/80 pb-2 text-[10px] font-mono font-bold text-slate-400">
+                  <span>EBI-SUSPECT #{String(idx + 1).padStart(2, '0')}</span>
+                  <Pin className="h-3.5 w-3.5 text-red-400" />
+                </div>
 
-                  <div className="space-y-2 text-xs leading-relaxed text-slate-300">
-                    <div className="rounded-xl border border-slate-800/90 bg-slate-950/70 p-2.5">
-                      <span className="font-bold text-slate-400">حجة الغياب: </span>
-                      <span>{suspect.alibi}</span>
-                    </div>
-                    <div>
-                      <span className="font-bold text-slate-400">الدافع الظاهر: </span>
-                      <span>{suspect.motive}</span>
-                    </div>
-                    <div>
-                      <span className="font-bold text-slate-400">الأسلوب: </span>
-                      <span className="text-slate-400">{suspect.personality}</span>
-                    </div>
+                <div className="mb-3 flex items-center gap-3">
+                  <PlayerAvatar
+                    config={suspect.avatar}
+                    expression="neutral"
+                    size={58}
+                  />
+                  <div>
+                    <h3 className="text-base font-black text-white">
+                      {suspect.name}
+                    </h3>
+                    <p className="text-xs font-bold text-amber-300">
+                      {suspect.role}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2 text-xs leading-relaxed text-slate-300">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/85 p-2.5">
+                    <span className="font-bold text-amber-200/80">حجة الغياب: </span>
+                    <span>{suspect.alibi}</span>
+                  </div>
+                  <div>
+                    <span className="font-bold text-slate-400">الدافع الظاهر: </span>
+                    <span>{suspect.motive}</span>
+                  </div>
+                  <div>
+                    <span className="font-bold text-slate-400">الأسلوب: </span>
+                    <span className="text-slate-400">{suspect.personality}</span>
                   </div>
                 </div>
               </article>
@@ -229,14 +244,46 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
           </div>
         </section>
 
-        {/* Initial Clues & Players & Phase 3 Notice */}
+        {/* Initial Clues + CTA to Interrogation */}
         <section className="space-y-5 lg:col-span-5">
-          {/* Round 1 Clues */}
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/75 p-5">
+          {/* CTA to Interrogation right at the top of sidebar on desktop for instant action */}
+          <div className="ebi-card relative overflow-hidden rounded-3xl border-2 border-amber-400/50 p-5">
+            <div className="ebi-lamp-cone pointer-events-none absolute inset-0" />
+            <div className="relative z-10">
+              <div className="mb-2 flex items-center gap-2 text-sm font-black text-amber-300">
+                <Bot className="h-5 w-5" />
+                <span>غرفة الاستجواب جاهزة!</span>
+              </div>
+              <p className="mb-4 text-xs leading-relaxed text-slate-200">
+                المشتبه فيهم قدامكم على الكرسي تحت اللمبة. اسألوهم بالدور،
+                امسكوا التناقضات، واكتشفوا مين بيكدب!
+              </p>
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={onStartInterrogation}
+                  className="ebi-btn-amber flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3.5 text-sm font-black text-slate-950"
+                >
+                  <span>
+                    {hasActiveInterrogation
+                      ? 'العودة لغرفة الاستجواب'
+                      : 'دخول غرفة الاستجواب ←'}
+                  </span>
+                </button>
+              ) : (
+                <div className="rounded-2xl border border-slate-800 bg-slate-950/80 py-3 text-center text-xs font-bold text-slate-300">
+                  في انتظار المضيف يفتح باب الاستجواب...
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Evidence Corkboard Round 1 */}
+          <div className="ebi-card rounded-3xl border border-slate-800 p-5">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-base font-black text-white">
                 <FileSearch className="h-5 w-5 text-amber-400" />
-                <span>أدلة البداية (الجولة 1)</span>
+                <span>أدلة البداية (جولة 1)</span>
               </h2>
               <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
                 {round1Clues.length} مفتوحة
@@ -244,13 +291,18 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
             </div>
 
             <div className="space-y-2.5">
-              {round1Clues.map((clue) => (
+              {round1Clues.map((clue, idx) => (
                 <div
                   key={clue.id}
-                  className="rounded-2xl border border-slate-800 bg-slate-950/80 p-3.5"
+                  className="rounded-2xl border border-amber-500/20 bg-slate-950/85 p-3.5"
                 >
-                  <div className="mb-1 text-xs font-black text-amber-300">
-                    {clue.title}
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-amber-300">
+                      {clue.title}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      EVIDENCE #{idx + 1}
+                    </span>
                   </div>
                   <p className="text-xs leading-relaxed text-slate-200">
                     {clue.description}
@@ -263,23 +315,23 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
               <div className="mt-3 flex items-center gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-950/50 px-3 py-2.5 text-xs text-slate-400">
                 <Lock className="h-4 w-4 shrink-0 text-amber-400" />
                 <span>
-                  لسه فيه {laterCluesCount} كروت أدلة مقفولة هتتفتح تدريجياً في
-                  الجولات الجاية.
+                  فيه {laterCluesCount} كروت أدلة تانية هتتفتح تدريجياً وقت
+                  الاستجواب والنقاش.
                 </span>
               </div>
             )}
           </div>
 
           {/* Investigators Team */}
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="ebi-card rounded-3xl border border-slate-800 p-4">
             <h3 className="mb-3 text-xs font-bold text-slate-400">
-              المحققين المشاركين في القعدة ({players.length})
+              فريق التحقيق ({players.length})
             </h3>
-            <div className="flex flex-wrap gap-2.5">
+            <div className="flex flex-wrap gap-2">
               {players.map((p) => (
                 <div
                   key={p.id}
-                  className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-2.5 py-1.5"
+                  className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/85 px-2.5 py-1.5"
                 >
                   <PlayerAvatar config={p.avatar} expression={p.expression} size={30} />
                   <span className="text-xs font-bold text-white">{p.name}</span>
@@ -288,66 +340,33 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
               ))}
             </div>
           </div>
-
-          {/* Phase 3 CTA: Enter Interrogation Room */}
-          <div className="rounded-3xl border border-amber-500/35 bg-gradient-to-br from-amber-500/15 via-slate-900 to-slate-950 p-4">
-            <div className="mb-2 flex items-center gap-2 text-sm font-black text-amber-300">
-              <Bot className="h-4 w-4" />
-              <span>المرحلة 3 جاهزة: غرفة الاستجواب</span>
-            </div>
-            <p className="mb-3 text-xs leading-relaxed text-slate-300">
-              اسألوا المشتبه فيهم سؤال واحد كل دور بالتناوب. البريء بيقول
-              الحقيقة، والجاني بيكدب وبيغلط في تفصيلة صغيرة ممكن تمسكوها!
-            </p>
-            {isHost ? (
-              <button
-                type="button"
-                onClick={onStartInterrogation}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3 text-sm font-black text-slate-950 shadow-lg transition hover:bg-amber-400"
-              >
-                <MessageSquare className="h-4 w-4" />
-                <span>
-                  {hasActiveInterrogation
-                    ? 'العودة لغرفة الاستجواب'
-                    : 'ابدأ استجواب المشتبه فيهم'}
-                </span>
-              </button>
-            ) : (
-              <div className="rounded-xl border border-slate-800 bg-slate-950/75 py-2.5 text-center text-xs font-semibold text-slate-300">
-                في انتظار المضيف يدخلكم غرفة الاستجواب...
-              </div>
-            )}
-          </div>
         </section>
       </div>
 
-      {/* Spoiler-Protected Verification & Reveal Inspector for Testing Phase 2 */}
-      <section className="rounded-3xl border border-slate-800 bg-slate-950/80 p-4 sm:p-5">
+      {/* Spoiler-Protected Dev/Test Inspector */}
+      <section className="rounded-3xl border border-slate-800/80 bg-slate-950/75 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="flex items-center gap-2 text-sm font-black text-slate-200">
+            <h3 className="flex items-center gap-2 text-xs font-black text-slate-300">
               <Sparkles className="h-4 w-4 text-amber-400" />
-              <span>لوحة فحص التحقق والكشف (للاختبار فقط — تحرق الحل)</span>
+              <span>معاينة الحل والتحقق (للاختبار فقط — تحرق اللعبة)</span>
             </h3>
-            <p className="text-xs text-slate-400">
-              افتحها بس لو بتختبر جودة التوليد، التحقق المنطقي، أو روابط المصادر.
-            </p>
           </div>
 
           <button
             type="button"
             onClick={() => setShowSpoilerDebug((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-200 transition hover:bg-red-500/20"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-xs font-bold text-red-200 hover:bg-red-500/20"
           >
             {showSpoilerDebug ? (
               <>
-                <EyeOff className="h-4 w-4" />
+                <EyeOff className="h-3.5 w-3.5" />
                 <span>إخفاء الحل</span>
               </>
             ) : (
               <>
-                <Eye className="h-4 w-4" />
-                <span>إظهار الحل والتحقق للتجربة</span>
+                <Eye className="h-3.5 w-3.5" />
+                <span>إظهار الحل للتجربة</span>
               </>
             )}
           </button>

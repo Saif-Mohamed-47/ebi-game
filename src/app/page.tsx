@@ -4,12 +4,16 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
+  Dices,
   DoorOpen,
   Lock,
+  Palette,
+  Search,
   Smartphone,
   Sparkles,
   Users,
   Wifi,
+  X,
 } from 'lucide-react';
 import { EbiLogo } from '@/components/EbiLogo';
 import { AvatarBuilder } from '@/components/avatar/AvatarBuilder';
@@ -17,15 +21,16 @@ import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import {
   DEFAULT_AVATAR_CONFIG,
   loadLocalPlayerProfile,
+  randomizeAvatar,
   saveLocalPlayerProfile,
 } from '@/lib/avatar';
+import { saveRoomSnapshotLocal } from '@/lib/realtime/room-transport';
 import {
   generateRoomCode,
   isValidRoomCode,
   normalizeRoomCode,
 } from '@/lib/room-code';
 import { createInitialRoomState } from '@/lib/room-state';
-import { saveRoomSnapshotLocal } from '@/lib/realtime/room-transport';
 import type { AvatarConfig, LocalPlayerProfile } from '@/types/game';
 
 export default function HomePage() {
@@ -38,7 +43,7 @@ export default function HomePage() {
   const [hydrated, setHydrated] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [showAvatarEditor, setShowAvatarEditor] = useState(true);
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
 
   useEffect(() => {
     const loaded = loadLocalPlayerProfile();
@@ -62,7 +67,7 @@ export default function HomePage() {
   const ensureValidPlayerName = (): string | null => {
     const clean = profile.name.trim();
     if (clean.length < 2) {
-      setErrorMsg('اكتب اسمك الأول (حرفين على الأقل) عشان نعرفك في التحقيق.');
+      setErrorMsg('اكتب اسمك الأول (حرفين على الأقل) عشان تبدأ التحقيق!');
       return null;
     }
     const saved = { ...profile, name: clean };
@@ -95,7 +100,7 @@ export default function HomePage() {
           body: JSON.stringify({ action: 'create', code, room: initialRoom }),
         });
       } catch {
-        // Ignore network errors; RoomLobby still syncs
+        // Ignore network errors; RoomLobby syncs on mount
       }
     }
 
@@ -109,166 +114,202 @@ export default function HomePage() {
 
     const normalized = normalizeRoomCode(joinCode);
     if (!isValidRoomCode(normalized)) {
-      setErrorMsg('كود الغرفة لازم يكون 4 حروف إنجليزية بالظبط (زي KMPW).');
+      setErrorMsg('كود الغرفة لازم يكون 4 حروف إنجليزية بالظبط (مثال: KMPW).');
       return;
     }
     router.push(`/room/${normalized}?mode=online&join=1`);
   };
 
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-4 py-6 sm:px-6 sm:py-10">
-      {/* Top Nav / Brand */}
-      <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+    <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col px-4 py-6 sm:px-6 sm:py-9">
+      {/* Header */}
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <EbiLogo />
-        <div className="flex items-center gap-2 rounded-full border border-slate-800 bg-slate-900/70 px-3.5 py-1.5 text-xs text-slate-300">
+        <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/35 bg-amber-500/10 px-3.5 py-1.5 text-xs font-black text-amber-200 shadow-lg">
           <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-          <span>الجاني شخصية AI مش لاعب</span>
+          <span>الجاني شخصية AI مش لاعب!</span>
         </div>
       </header>
 
-      {/* Hero Banner */}
-      <section className="mb-7 rounded-3xl border border-amber-500/20 bg-gradient-to-br from-slate-900/95 via-[#0e1524] to-slate-950 p-5 shadow-2xl sm:p-8">
-        <div className="max-w-3xl space-y-3">
-          <div className="inline-flex items-center gap-2 rounded-full border border-red-500/30 bg-red-500/10 px-3 py-1 text-xs font-bold text-red-300">
-            <span>ملف سري للغاية • قعدات الصحاب</span>
+      {/* Atmospheric Spotlight Hero */}
+      <section className="ebi-card relative mb-6 overflow-hidden rounded-3xl border border-amber-500/30 p-6 sm:p-8">
+        <div className="ebi-lamp-cone pointer-events-none absolute inset-0" />
+        <div className="relative z-10 flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+          <div className="max-w-2xl space-y-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="ebi-stamp inline-block -rotate-2 rounded-md px-2.5 py-0.5 text-[11px] font-black text-red-400">
+                سري للغاية • ملف EBI
+              </span>
+              <span className="text-xs font-bold text-amber-300">
+                قعدة صحاب × تحقيق جنائي
+              </span>
+            </div>
+
+            <h1 className="text-3xl font-black leading-tight text-white sm:text-4xl">
+              اقعدوا مع بعض... و{' '}
+              <span className="text-amber-400">استجوبوا المشتبه فيهم!</span>
+            </h1>
+
+            <p className="text-sm leading-relaxed text-slate-300 sm:text-base">
+              انتم المحققين في قضية واحدة، والمشتبه فيهم شخصيات ذكاء اصطناعي
+              قاعدة قدامكم تحت اللمبة. اسألوهم، اقفشوا الكدب والتناقضات، واكشفوا
+              الجاني قبل ما يهرب!
+            </p>
           </div>
-          <h1 className="text-2xl font-black leading-snug text-white sm:text-4xl">
-            أهلاً بيكم في{' '}
-            <span className="font-mono text-amber-400">EBI</span> — مكتب
-            التحقيقات المصري
-          </h1>
-          <p className="text-sm leading-relaxed text-slate-300 sm:text-base">
-            اقعدوا سوا، استجوبوا المشتبه فيهم بالذكاء الاصطناعي، افتحوا الأدلة
-            والتناقضات، واكتشفوا مين الجاني قبل ما الوقت يخلص. الجاني هنا
-            شخصية AI بتكدب بذكاء — وكل الصحاب في فريق واحد ضد القضية!
-          </p>
+
+          {/* 3-Step Game Loop Badges */}
+          <div className="grid shrink-0 grid-cols-3 gap-2 md:w-64 md:grid-cols-1">
+            <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/85 px-3 py-2 text-xs font-bold text-slate-200">
+              <Search className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>1. اسألوا المشتبهين</span>
+            </div>
+            <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/85 px-3 py-2 text-xs font-bold text-slate-200">
+              <Users className="h-4 w-4 shrink-0 text-sky-400" />
+              <span>2. اربطوا الأدلة سوا</span>
+            </div>
+            <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/85 px-3 py-2 text-xs font-bold text-slate-200">
+              <Sparkles className="h-4 w-4 shrink-0 text-red-400" />
+              <span>3. اتّهموا الجاني</span>
+            </div>
+          </div>
         </div>
       </section>
 
       {errorMsg && (
         <div
           role="alert"
-          className="mb-6 rounded-2xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-sm font-semibold text-red-200"
+          className="mb-5 rounded-2xl border border-red-500/50 bg-red-950/70 px-4 py-3 text-sm font-black text-red-200 shadow-lg"
         >
           {errorMsg}
         </div>
       )}
 
+      {/* Main Play Hub: Detective Pass + Party Mode Actions */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left/Right Column 1: Player Identity & Avatar */}
-        <section className="space-y-4 lg:col-span-7">
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/60 p-5 backdrop-blur">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <PlayerAvatar
-                  config={profile.avatar}
-                  expression="confident"
-                  size={52}
-                />
-                <div>
-                  <h2 className="text-base font-extrabold text-white sm:text-lg">
-                    بطاقة المحقق بتاعتك
-                  </h2>
-                  <p className="flex items-center gap-1.5 text-xs text-slate-400">
-                    <Lock className="h-3 w-3 text-emerald-400" />
-                    <span>بيتحفظ على جهازك بس — ممنوع صور أو بيانات شخصية</span>
-                  </p>
-                </div>
-              </div>
+        {/* Detective ID Card (Compact, Game-Like) */}
+        <section className="ebi-card relative overflow-hidden rounded-3xl border border-slate-700/80 p-5 sm:p-6 lg:col-span-5">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <span className="text-[11px] font-black tracking-wider text-amber-400">
+                EBI DETECTIVE PASS
+              </span>
+              <h2 className="text-lg font-black text-white">بطاقة المحقق بتاعتك</h2>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold text-emerald-300">
+              <Lock className="h-3 w-3" />
+              <span>محفوظ محلياً</span>
+            </span>
+          </div>
 
+          <div className="mb-5 flex flex-col items-center rounded-2xl border border-slate-800/90 bg-slate-950/80 p-5 text-center">
+            <div className="relative mb-3">
+              <PlayerAvatar
+                config={profile.avatar}
+                expression="confident"
+                size={104}
+                className="drop-shadow-[0_12px_24px_rgba(0,0,0,0.65)]"
+              />
               <button
                 type="button"
-                onClick={() => setShowAvatarEditor((v) => !v)}
-                className="rounded-xl border border-slate-700 bg-slate-950/70 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:border-amber-500/40"
+                onClick={() => handleAvatarChange(randomizeAvatar())}
+                title="تغيير عشوائي سريع"
+                className="ebi-btn-dark absolute -bottom-2 -left-2 flex h-8 w-8 items-center justify-center rounded-full border border-amber-400/50 bg-slate-900 text-amber-300 hover:bg-amber-500/20"
               >
-                {showAvatarEditor ? 'إخفاء التعديل' : 'عدّل الأفاتار'}
+                <Dices className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mb-4">
-              <label
-                htmlFor="detective-name"
-                className="mb-1.5 block text-xs font-bold text-slate-300"
-              >
-                اسمك في القعدة
-              </label>
-              <input
-                id="detective-name"
-                type="text"
-                maxLength={24}
-                value={profile.name}
-                onChange={(e) => handleNameChange(e.target.value)}
-                placeholder="مثال: المحقق كريم، سارة، أبو حميد..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-950/90 px-4 py-3 text-sm font-semibold text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20"
-              />
-            </div>
+            <button
+              type="button"
+              onClick={() => setAvatarModalOpen(true)}
+              className="ebi-btn-dark mt-2 inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-slate-900 px-4 py-2 text-xs font-black text-amber-300 hover:border-amber-400"
+            >
+              <Palette className="h-3.5 w-3.5" />
+              <span>تعديل شكلك والأفاتار</span>
+            </button>
+          </div>
 
-            {showAvatarEditor && (
-              <AvatarBuilder
-                value={profile.avatar}
-                onChange={handleAvatarChange}
-              />
-            )}
+          <div>
+            <label
+              htmlFor="detective-name"
+              className="mb-1.5 block text-xs font-black text-slate-300"
+            >
+              اسمك على الترابيزة
+            </label>
+            <input
+              id="detective-name"
+              type="text"
+              maxLength={24}
+              value={profile.name}
+              onChange={(e) => handleNameChange(e.target.value)}
+              placeholder="اكتب اسمك (مثال: المحقق كريم)..."
+              className="w-full rounded-2xl border-2 border-slate-700 bg-slate-950 px-4 py-3 text-sm font-bold text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+            />
           </div>
         </section>
 
-        {/* Column 2: Create / Join Room */}
-        <section className="space-y-4 lg:col-span-5">
-          {/* Online Room Card */}
-          <div className="rounded-3xl border border-amber-500/25 bg-slate-900/75 p-5 shadow-xl">
-            <div className="mb-3 flex items-center gap-2.5 text-amber-300">
-              <Users className="h-5 w-5" />
-              <h2 className="text-lg font-extrabold text-white">
-                ابدأ قعدة جديدة
-              </h2>
+        {/* Party Launchpad */}
+        <section className="flex flex-col justify-between gap-4 lg:col-span-7">
+          <div className="ebi-card rounded-3xl border border-amber-500/30 p-5 sm:p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-xl font-black text-white">ابدأ قعدة جديدة</h2>
+              <span className="rounded-full bg-amber-500/15 px-3 py-0.5 text-xs font-bold text-amber-300">
+                3 لـ 12 مشتبه فيه
+              </span>
             </div>
 
-            <div className="space-y-3">
+            <div className="grid gap-3.5 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => void handleCreateRoom('online')}
-                className="group flex w-full items-center justify-between rounded-2xl border border-amber-400/50 bg-gradient-to-l from-amber-500 to-amber-600 px-4 py-3.5 text-right text-slate-950 shadow-lg transition hover:brightness-105 active:scale-[0.99]"
+                className="ebi-btn-amber group flex flex-col justify-between rounded-2xl border border-amber-300/60 bg-gradient-to-br from-amber-400 to-amber-500 p-4 text-right text-slate-950"
               >
-                <div>
-                  <div className="flex items-center gap-2 text-sm font-black sm:text-base">
-                    <Wifi className="h-4 w-4" />
-                    <span>افتح غرفة بكود (كل واحد من موبايله)</span>
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-950/15">
+                    <Wifi className="h-5 w-5" />
                   </div>
-                  <p className="mt-0.5 text-xs font-semibold text-slate-900/80">
-                    كود من 4 حروف تبعته لصحابك ويدخلوا لايف
+                  <ArrowLeft className="h-5 w-5 transition group-hover:-translate-x-1" />
+                </div>
+                <div>
+                  <div className="text-base font-black">افتح غرفة بكود</div>
+                  <p className="mt-1 text-xs font-bold text-slate-900/80">
+                    كل واحد من موبايله بكود من 4 حروف
                   </p>
                 </div>
-                <ArrowLeft className="h-5 w-5 shrink-0 transition group-hover:-translate-x-1" />
               </button>
 
               <button
                 type="button"
                 onClick={() => void handleCreateRoom('single_phone')}
-                className="group flex w-full items-center justify-between rounded-2xl border border-slate-700 bg-slate-950/90 px-4 py-3.5 text-right text-slate-100 transition hover:border-amber-400/50 hover:bg-slate-900 active:scale-[0.99]"
+                className="ebi-btn-dark group flex flex-col justify-between rounded-2xl border-2 border-slate-700 bg-slate-900/95 p-4 text-right text-white hover:border-amber-400/60"
               >
-                <div>
-                  <div className="flex items-center gap-2 text-sm font-extrabold text-amber-300 sm:text-base">
-                    <Smartphone className="h-4 w-4" />
-                    <span>وضع موبايل واحد على الترابيزة</span>
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+                    <Smartphone className="h-5 w-5" />
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    ضف أسامي وأفاتارات الصحاب كلهم على نفس الجهاز
+                  <ArrowLeft className="h-5 w-5 text-slate-400 transition group-hover:-translate-x-1 group-hover:text-amber-300" />
+                </div>
+                <div>
+                  <div className="text-base font-black text-amber-300">
+                    موبايل واحد على الترابيزة
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    مرّروا نفس الموبايل بينكم في القعدة
                   </p>
                 </div>
-                <ArrowLeft className="h-5 w-5 shrink-0 text-slate-400 transition group-hover:-translate-x-1 group-hover:text-amber-300" />
               </button>
             </div>
           </div>
 
-          {/* Join Existing Room Card */}
+          {/* Join By Code Ticket */}
           <form
             onSubmit={handleJoinRoom}
-            className="rounded-3xl border border-slate-800 bg-slate-900/65 p-5"
+            className="ebi-card rounded-3xl border border-slate-800 p-5 sm:p-6"
           >
-            <div className="mb-3 flex items-center gap-2.5 text-slate-200">
+            <div className="mb-3 flex items-center gap-2">
               <DoorOpen className="h-5 w-5 text-amber-400" />
-              <h2 className="text-base font-extrabold text-white">
-                عندك كود غرفة؟ ادخل حالاً
+              <h2 className="text-base font-black text-white">
+                صحابك فتحوا غرفة؟ ادخل بالكود
               </h2>
             </div>
 
@@ -285,31 +326,58 @@ export default function HomePage() {
                 }}
                 placeholder="ABCD"
                 dir="ltr"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-center font-mono text-xl font-black tracking-[0.35em] text-amber-300 placeholder:tracking-normal placeholder:text-slate-600 focus:border-amber-400 focus:outline-none sm:w-40"
+                className="w-full rounded-2xl border-2 border-dashed border-amber-500/45 bg-slate-950 px-4 py-3 text-center font-mono text-2xl font-black tracking-[0.4em] text-amber-300 placeholder:tracking-normal placeholder:text-slate-600 focus:border-amber-400 focus:outline-none sm:w-48"
               />
               <button
                 type="submit"
-                className="flex-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-sm font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+                className="ebi-btn-red flex-1 rounded-2xl border border-red-400/40 bg-red-600 px-5 py-3.5 text-sm font-black text-white"
               >
-                دخول الغرفة
+                ادخل الغرفة دلوقتي
               </button>
             </div>
           </form>
-
-          {/* How EBI works quick summary */}
-          <div className="rounded-2xl border border-slate-800/80 bg-slate-950/60 p-4 text-xs leading-relaxed text-slate-400">
-            <p className="mb-1 font-bold text-slate-200">يعني إيه EBI؟</p>
-            <p>
-              اختصار لـ{' '}
-              <span className="font-semibold text-amber-300">
-                Egyptian Bureau of Investigation
-              </span>{' '}
-              — جهاز تحقيقات خيالي للقعدة المصرية، بتستجوبوا فيه مشتبه فيهم بالذكاء
-              الاصطناعي وتربطوا الأدلة عشان تكشفوا الحيلة.
-            </p>
-          </div>
         </section>
       </div>
+
+      {/* Avatar Customization Modal */}
+      {avatarModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="تعديل الأفاتار"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-amber-500/40 bg-[#0b101b] p-5 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-lg font-black text-amber-300">
+                ظبّط شكل المحقق بتاعك
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAvatarModalOpen(false)}
+                className="rounded-xl border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:border-amber-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <AvatarBuilder
+              value={profile.avatar}
+              onChange={handleAvatarChange}
+            />
+
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAvatarModalOpen(false)}
+                className="ebi-btn-amber rounded-2xl bg-amber-500 px-6 py-2.5 text-sm font-black text-slate-950"
+              >
+                حفظ الشكل ✓
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

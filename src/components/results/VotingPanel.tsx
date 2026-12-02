@@ -289,7 +289,7 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
               <button
                 type="button"
                 onClick={onCloseVotingAndReveal}
-                className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3 text-sm font-black text-slate-950 shadow-lg hover:bg-amber-400"
+                className="ebi-btn-amber mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3 text-sm font-black text-slate-950"
               >
                 <Eye className="h-4 w-4" />
                 <span>اكشف الحقيقة على مراحل!</span>
@@ -318,9 +318,14 @@ const BallotSuspectGrid: React.FC<BallotSuspectGridProps> = ({
   onConfirm,
 }) => {
   return (
-    <div className="space-y-4 rounded-3xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
-      <div className="text-sm font-black text-amber-300">
-        اختار مين الجاني يا {voterName}:
+    <div className="ebi-card space-y-4 rounded-3xl border border-slate-700/80 p-4 sm:p-5">
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-black text-amber-300">
+          اختار مين الجاني يا {voterName}:
+        </span>
+        <span className="text-[11px] font-bold text-slate-400">
+          اضغط على البطاقة لتوجيه الاتهام
+        </span>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -331,21 +336,30 @@ const BallotSuspectGrid: React.FC<BallotSuspectGridProps> = ({
               key={s.id}
               type="button"
               onClick={() => onSelect(s.id)}
-              className={`flex items-center gap-3 rounded-2xl border p-3 text-right transition ${
+              className={`relative flex items-center justify-between gap-3 rounded-2xl border-2 p-3 text-right transition ${
                 selected
-                  ? 'border-red-500 bg-red-500/15 shadow-lg ring-2 ring-red-500/30'
-                  : 'border-slate-800 bg-slate-950/75 hover:border-amber-500/40'
+                  ? 'border-red-500 bg-red-500/15 shadow-[0_0_24px_rgba(239,68,68,0.22)]'
+                  : 'border-slate-800 bg-slate-950/80 hover:border-amber-500/45'
               }`}
             >
-              <PlayerAvatar
-                config={s.avatar}
-                expression={selected ? 'nervous' : 'neutral'}
-                size={52}
-              />
-              <div>
-                <div className="text-sm font-black text-white">{s.name}</div>
-                <div className="text-[11px] text-amber-300">{s.role}</div>
+              <div className="flex items-center gap-3">
+                <PlayerAvatar
+                  config={s.avatar}
+                  expression={selected ? 'nervous' : 'neutral'}
+                  size={54}
+                />
+                <div>
+                  <div className="text-sm font-black text-white">{s.name}</div>
+                  <div className="text-[11px] font-semibold text-amber-300">
+                    {s.role}
+                  </div>
+                </div>
               </div>
+              {selected && (
+                <span className="ebi-stamp -rotate-6 rounded px-2 py-0.5 text-[10px] font-black text-red-400">
+                  مُتّهَم!
+                </span>
+              )}
             </button>
           );
         })}
@@ -355,7 +369,7 @@ const BallotSuspectGrid: React.FC<BallotSuspectGridProps> = ({
         type="button"
         disabled={!selectedSuspectId}
         onClick={onConfirm}
-        className="flex w-full items-center justify-center gap-2 rounded-2xl bg-red-600 py-3.5 text-sm font-black text-white shadow-lg transition hover:bg-red-500 disabled:opacity-45"
+        className="ebi-btn-red flex w-full items-center justify-center gap-2 rounded-2xl bg-red-600 py-3.5 text-sm font-black text-white disabled:opacity-45"
       >
         <Gavel className="h-4 w-4" />
         <span>تثبيت الاتهام النهائي</span>
