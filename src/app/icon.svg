@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="16" fill="#080b12" />
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="none" stroke="#f59e0b" stroke-opacity="0.55" stroke-width="2.5" />
+  <path d="M32 10 L50 17 V31 C50 43 42 51 32 55 C22 51 14 43 14 31 V17 Z" fill="#1e293b" stroke="#fbbf24" stroke-width="2.5" />
+  <text x="32" y="36" text-anchor="middle" font-family="monospace" font-weight="900" font-size="16" fill="#fbbf24">EBI</text>
+</svg>

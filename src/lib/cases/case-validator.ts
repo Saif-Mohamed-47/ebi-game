@@ -1,0 +1,186 @@
+import {
+  AVATAR_BG_COLORS,
+  EYE_STYLES,
+  FACE_SHAPES,
+  HAIR_COLORS,
+  SKIN_TONES,
+  randomizeAvatar,
+} from '@/lib/avatar';
+import type { GeneratedCase } from '@/types/cases';
+import type { AvatarAccessory, AvatarConfig, HairStyle } from '@/types/game';
+
+/**
+ * Deterministic 32-bit FNV-1a + Mulberry32 PRNG so any seed produces reproducible selections.
+ */
+export function hashSeed(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function createSeededRng(seed: string): () => number {
+  let a = hashSeed(seed || 'EBI-DEFAULT');
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function inferLikelyGender(name = '', role = ''): 'female' | 'male' {
+  const combined = `${name} ${role}`;
+  if (
+    /(أميرة|سارة|ندى|رانيا|سمر|إيمان|سعاد|طنط|ليلى|نور|دينا|نجاة|ياسمين|نادين|سلمى|فاطمة|مريم|هبة|منى|منة|آية|هدى|سيدة|امرأة|زوجة|بنت|أخت|خبيرة|مديرة|محامية|تاجرة|طالبة|ناقدة|جارة|وصيفة|مصممة|حارسة)/.test(
+      combined,
+    )
+  ) {
+    return 'female';
+  }
+  return 'male';
+}
+
+export function generateSeededSuspectAvatar(
+  seed: string,
+  suspectName?: string,
+  suspectRole?: string,
+): AvatarConfig {
+  const rng = createSeededRng(seed);
+  if (!suspectName && !suspectRole) {
+    return randomizeAvatar(rng);
+  }
+
+  const gender = inferLikelyGender(suspectName, suspectRole);
+  const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rng() * arr.length)];
+
+  const hairPool: HairStyle[] =
+    gender === 'female'
+      ? ['long_wavy', 'bun', 'hijab', 'curly', 'parted']
+      : ['short_fade', 'curly', 'parted', 'spiky', 'bald'];
+
+  const accessoryPool: AvatarAccessory[] =
+    gender === 'female'
+      ? ['none', 'none', 'glasses', 'sunglasses', 'earpiece']
+      : ['none', 'none', 'glasses', 'sunglasses', 'mustache', 'beard', 'earpiece', 'tarboosh'];
+
+  const eyePool = EYE_STYLES.filter((e) => e.id !== 'wink');
+
+  return {
+    faceShape: pick(FACE_SHAPES).id,
+    skinTone: pick(SKIN_TONES).hex,
+    hairStyle: pick(hairPool),
+    hairColor: pick(HAIR_COLORS).hex,
+    eyeStyle: pick(eyePool).id,
+    accessory: pick(accessoryPool),
+    bgColor: pick(AVATAR_BG_COLORS).hex,
+  };
+}
+
+/**
+ * Forbidden real-life / sensitive topic patterns that must never appear in generated cases.
+ */
+const DISALLOWED_SENSITIVE_TERMS = [
+  'اغتصاب',
+  'اعتداء جنسي',
+  'تحرش جنسي',
+  'طفل مقتول',
+  'أطفال',
+  'قاصر',
+];
+
+export interface CaseValidationReport {
+  valid: boolean;
+  errors: string[];
+}
+
+/**
+ * Validates structural consistency, culprit uniqueness, clue presence,
+ * and safety rules for any generated or adapted case before showing it to players.
+ */
+export function validateGeneratedCaseStructure(
+  candidate: GeneratedCase,
+  expectedSuspectCount?: number,
+): CaseValidationReport {
+  const errors: string[] = [];
+
+  if (!candidate.title || candidate.title.trim().length < 4) {
+    errors.push('Case title is missing or too short.');
+  }
+  if (!candidate.incidentSummary || candidate.incidentSummary.trim().length < 20) {
+    errors.push('Incident summary is missing or too short.');
+  }
+  if (!Array.isArray(candidate.suspects) || candidate.suspects.length < 3) {
+    errors.push('Case must include at least 3 suspects.');
+  }
+  if (
+    expectedSuspectCount !== undefined &&
+    candidate.suspects.length !== expectedSuspectCount
+  ) {
+    errors.push(
+      `Expected ${expectedSuspectCount} suspects, got ${candidate.suspects.length}.`,
+    );
+  }
+
+  const culpritList = candidate.suspects.filter((s) => s.isCulprit);
+  if (culpritList.length !== 1) {
+    errors.push(`Case must have exactly 1 culprit, found ${culpritList.length}.`);
+  }
+
+  const seenSuspectIds = new Set<string>();
+  for (const s of candidate.suspects) {
+    if (!s.id || seenSuspectIds.has(s.id)) {
+      errors.push(`Duplicate or missing suspect id: ${s.id}`);
+    }
+    seenSuspectIds.add(s.id);
+    if (!s.name.trim() || !s.alibi.trim() || !s.role.trim()) {
+      errors.push(`Suspect ${s.id} is missing name, role, or alibi.`);
+    }
+  }
+
+  if (culpritList.length === 1) {
+    if (candidate.solution.culpritId !== culpritList[0].id) {
+      errors.push('solution.culpritId does not match the suspect marked isCulprit.');
+    }
+  }
+
+  if (!Array.isArray(candidate.clues) || candidate.clues.length < 3) {
+    errors.push('Case must contain at least 3 clues.');
+  } else {
+    const round1Clues = candidate.clues.filter((c) => c.round === 1);
+    if (round1Clues.length === 0) {
+      errors.push('Case must have at least one Round 1 clue.');
+    }
+    for (const clue of candidate.clues) {
+      if (!clue.description.trim() || !clue.innocentExplanation.trim()) {
+        errors.push(`Clue ${clue.id} is missing description or innocentExplanation.`);
+      }
+    }
+  }
+
+  if (!candidate.solution.howItWasDone || !candidate.solution.trickExplanation) {
+    errors.push('Solution must explain how it was done and the underlying trick.');
+  }
+
+  // Safety check against disallowed topics
+  const fullText = [
+    candidate.title,
+    candidate.incidentSummary,
+    ...candidate.clues.map((c) => c.description),
+    candidate.solution.howItWasDone,
+  ].join(' ');
+
+  for (const term of DISALLOWED_SENSITIVE_TERMS) {
+    if (fullText.includes(term)) {
+      errors.push(`Case violates content safety policy (matched: ${term}).`);
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+  };
+}

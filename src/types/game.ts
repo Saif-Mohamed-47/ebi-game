@@ -1,3 +1,5 @@
+import type { GeneratedCase } from '@/types/cases';
+
 export type AvatarExpression = 'neutral' | 'nervous' | 'confident' | 'shocked';
 
 export type FaceShape = 'round' | 'oval' | 'square';
@@ -80,7 +82,151 @@ export interface RoomSettings {
   discussionMinutes: number;
 }
 
-export type RoomPhase = 'lobby' | 'briefing_preview';
+export type RoomPhase =
+  | 'lobby'
+  | 'briefing_preview'
+  | 'case_briefing'
+  | 'interrogation'
+  | 'discussion'
+  | 'voting'
+  | 'reveal';
+
+export interface PlayerVote {
+  playerId: string;
+  playerName: string;
+  suspectId: string;
+  suspectName: string;
+  votedAt: number;
+  reactionMs: number;
+}
+
+export interface VotingState {
+  startedAt: number;
+  votes: PlayerVote[];
+  closedAt?: number | null;
+}
+
+export type RevealStep = 1 | 2 | 3 | 4;
+
+export interface PlayerScoreEntry {
+  playerId: string;
+  playerName: string;
+  avatar: AvatarConfig;
+  finalExpression: AvatarExpression;
+  votedSuspectId: string | null;
+  votedSuspectName: string | null;
+  votedCorrectly: boolean;
+  wasBlocked: boolean;
+  reactionMs: number | null;
+  basePoints: number;
+  speedBonus: number;
+  hintPenalty: number;
+  totalPoints: number;
+  rank: number;
+}
+
+export interface GameScoreSummary {
+  culpritId: string;
+  culpritName: string;
+  correctVotersCount: number;
+  eligibleVotersCount: number;
+  teamWon: boolean;
+  roomHintPenalty: number;
+  leaderboard: PlayerScoreEntry[];
+}
+
+export type HintTier = 1 | 2 | 3;
+
+export type HintConsequenceType =
+  | 'room_points_penalty'
+  | 'time_cut'
+  | 'suspect_lawyer'
+  | 'clue_lost'
+  | 'media_leak'
+  | 'voter_blocked';
+
+export interface HintConsequence {
+  type: HintConsequenceType;
+  titleAr: string;
+  descriptionAr: string;
+  pointsPenalty: number;
+  timeCutSeconds: number;
+  affectedSuspectId?: string;
+  affectedSuspectName?: string;
+  affectedClueId?: string;
+  affectedClueTitle?: string;
+  affectedPlayerId?: string;
+  affectedPlayerName?: string;
+}
+
+export interface HintPreviewOffer {
+  id: string;
+  tier: HintTier;
+  tierLabelAr: string;
+  consequence: HintConsequence;
+}
+
+export interface HintRecord {
+  id: string;
+  tier: HintTier;
+  tierLabelAr: string;
+  hintText: string;
+  consequence: HintConsequence;
+  requestedByPlayerId: string;
+  requestedByPlayerName: string;
+  mode: InterrogationReplyMode;
+  createdAt: number;
+}
+
+export interface PlayerTheory {
+  playerId: string;
+  playerName: string;
+  playerAvatar: AvatarConfig;
+  suspectedId?: string;
+  suspectedName?: string;
+  theoryText: string;
+  updatedAt: number;
+}
+
+export interface InvestigationProgress {
+  unlockedClueRound: 1 | 2 | 3;
+  lostClueIds: string[];
+  revealedHints: HintRecord[];
+  roomPointsPenalty: number;
+  blockedVoterIds: string[];
+  discussionStartedAt?: number | null;
+  discussionDurationSeconds: number;
+  theories: PlayerTheory[];
+}
+
+export type InterrogationReplyMode =
+  | 'ai_gemini'
+  | 'ai_groq'
+  | 'offline_scripted';
+
+export interface InterrogationMessage {
+  id: string;
+  turnNumber: number;
+  round: number;
+  playerId: string;
+  playerName: string;
+  playerAvatar: AvatarConfig;
+  suspectId: string;
+  suspectName: string;
+  question: string;
+  answer: string;
+  suspectExpression: AvatarExpression;
+  mode: InterrogationReplyMode;
+  createdAt: number;
+}
+
+export interface InterrogationState {
+  turnIndex: number;
+  roundNumber: number;
+  messages: InterrogationMessage[];
+  suspectExpressions: Record<string, AvatarExpression>;
+  refusingSuspectIds: string[];
+}
 
 export interface RoomState {
   code: string;
@@ -88,6 +234,11 @@ export interface RoomState {
   hostId: string;
   settings: RoomSettings;
   players: Player[];
+  activeCase?: GeneratedCase | null;
+  interrogation?: InterrogationState | null;
+  investigation?: InvestigationProgress | null;
+  voting?: VotingState | null;
+  revealStep?: RevealStep;
   createdAt: number;
   updatedAt: number;
 }

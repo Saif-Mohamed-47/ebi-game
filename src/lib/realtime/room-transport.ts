@@ -1,0 +1,241 @@
+'use client';
+
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import type { ConnectionStatus, Player, RoomState, TransportMode } from '@/types/game';
+
+export type RoomWireMessage =
+  | { type: 'room:state'; room: RoomState; senderId: string }
+  | { type: 'room:request_sync'; senderId: string }
+  | { type: 'player:upsert'; player: Omit<Player, 'isHost' | 'joinedAt'>; senderId: string }
+  | { type: 'player:leave'; playerId: string; senderId: string }
+  | { type: 'player:toggle_ready'; playerId: string; senderId: string };
+
+export interface RoomTransportOptions {
+  code: string;
+  localPlayerId: string;
+  isSinglePhone: boolean;
+  onMessage: (msg: RoomWireMessage) => void;
+  onStatusChange?: (status: ConnectionStatus, mode: TransportMode) => void;
+}
+
+export interface RoomTransportHandle {
+  mode: TransportMode;
+  send: (msg: RoomWireMessage) => Promise<void>;
+  disconnect: () => Promise<void>;
+}
+
+const LOCAL_ROOM_STORAGE_PREFIX = 'ebi_room_snapshot_v1_';
+
+export function saveRoomSnapshotLocal(room: RoomState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${LOCAL_ROOM_STORAGE_PREFIX}${room.code}`,
+      JSON.stringify(room),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadRoomSnapshotLocal(code: string): RoomState | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_ROOM_STORAGE_PREFIX}${code}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as RoomState;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchRoomFromLocalServer(code: string): Promise<RoomState | null> {
+  try {
+    const res = await fetch(`/api/rooms?code=${encodeURIComponent(code)}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; room?: RoomState | null };
+    return data.room ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Connects a room to either:
+ * 1) Single-device local mode (pass-and-play)
+ * 2) Supabase Realtime Broadcast + Presence (when env keys exist)
+ * 3) Local Server (/api/rooms) + BroadcastChannel fallback (works across tabs, Incognito, and local browsers)
+ */
+export function connectRoomTransport(options: RoomTransportOptions): RoomTransportHandle {
+  const { code, localPlayerId, isSinglePhone, onMessage, onStatusChange } = options;
+
+  if (isSinglePhone) {
+    onStatusChange?.('connected', 'single_device');
+    return {
+      mode: 'single_device',
+      send: async () => {},
+      disconnect: async () => {},
+    };
+  }
+
+  const supabase = getSupabaseBrowserClient();
+
+  if (supabase) {
+    onStatusChange?.('connecting', 'supabase');
+    const channel: RealtimeChannel = supabase.channel(`ebi-room:${code}`, {
+      config: {
+        broadcast: { self: false },
+        presence: { key: localPlayerId },
+      },
+    });
+
+    channel
+      .on('broadcast', { event: 'ebi_msg' }, ({ payload }) => {
+        if (payload && typeof payload === 'object') {
+          onMessage(payload as RoomWireMessage);
+        }
+      })
+      .on('presence', { event: 'leave' }, ({ key }) => {
+        if (key && key !== localPlayerId) {
+          onMessage({ type: 'player:leave', playerId: key, senderId: key });
+        }
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({ playerId: localPlayerId, onlineAt: Date.now() });
+          onStatusChange?.('connected', 'supabase');
+          await channel.send({
+            type: 'broadcast',
+            event: 'ebi_msg',
+            payload: { type: 'room:request_sync', senderId: localPlayerId },
+          });
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          onStatusChange?.('offline', 'supabase');
+        }
+      });
+
+    return {
+      mode: 'supabase',
+      send: async (msg) => {
+        await channel.send({
+          type: 'broadcast',
+          event: 'ebi_msg',
+          payload: msg,
+        });
+      },
+      disconnect: async () => {
+        await supabase.removeChannel(channel);
+      },
+    };
+  }
+
+  // Fallback: BroadcastChannel (same-profile instant) + /api/rooms polling (cross-browser / Incognito / LAN)
+  onStatusChange?.('connected', 'local_broadcast');
+  const bc =
+    typeof window !== 'undefined' && 'BroadcastChannel' in window
+      ? new BroadcastChannel(`ebi-room:${code}`)
+      : null;
+
+  let disposed = false;
+  let lastSeenHash = '';
+
+  if (bc) {
+    bc.onmessage = (event) => {
+      const msg = event.data as RoomWireMessage | undefined;
+      if (msg && msg.senderId !== localPlayerId) {
+        onMessage(msg);
+      }
+    };
+    bc.postMessage({ type: 'room:request_sync', senderId: localPlayerId } satisfies RoomWireMessage);
+  }
+
+  const pollServerRoom = async () => {
+    if (disposed) return;
+    const serverRoom = await fetchRoomFromLocalServer(code);
+    if (disposed || !serverRoom) return;
+    const hash = `${serverRoom.updatedAt}:${serverRoom.players.length}:${serverRoom.phase}:${serverRoom.hostId}`;
+    if (hash !== lastSeenHash) {
+      lastSeenHash = hash;
+      onMessage({
+        type: 'room:state',
+        room: serverRoom,
+        senderId: '__local_server__',
+      });
+    }
+  };
+
+  const pollTimer =
+    typeof window !== 'undefined'
+      ? window.setInterval(() => {
+          void pollServerRoom();
+        }, 1200)
+      : null;
+
+  // Trigger an immediate initial poll
+  void pollServerRoom();
+
+  return {
+    mode: 'local_broadcast',
+    send: async (msg) => {
+      bc?.postMessage(msg);
+      if (typeof window === 'undefined') return;
+
+      try {
+        if (msg.type === 'room:state') {
+          lastSeenHash = `${msg.room.updatedAt}:${msg.room.players.length}:${msg.room.phase}:${msg.room.hostId}`;
+          await fetch('/api/rooms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'sync',
+              code,
+              room: msg.room,
+            }),
+          });
+        } else if (msg.type === 'player:upsert') {
+          const res = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'join',
+              code,
+              player: msg.player,
+            }),
+          });
+          if (res.ok) {
+            const payload = (await res.json()) as { room?: RoomState | null };
+            if (payload.room) {
+              onMessage({
+                type: 'room:state',
+                room: payload.room,
+                senderId: '__local_server__',
+              });
+            }
+          }
+        } else if (msg.type === 'player:leave') {
+          await fetch('/api/rooms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'leave',
+              code,
+              playerId: msg.playerId,
+            }),
+          });
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    },
+    disconnect: async () => {
+      disposed = true;
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+      }
+      bc?.close();
+    },
+  };
+}

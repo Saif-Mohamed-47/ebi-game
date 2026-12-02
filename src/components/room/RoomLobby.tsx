@@ -1,0 +1,1546 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import {
+  Check,
+  Copy,
+  Crown,
+  Dices,
+  FileWarning,
+  LogOut,
+  Play,
+  Plus,
+  RefreshCw,
+  Share2,
+  ShieldCheck,
+  Sliders,
+  Smartphone,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  Users,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { EbiLogo } from '@/components/EbiLogo';
+import { AvatarBuilder } from '@/components/avatar/AvatarBuilder';
+import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { CaseBriefingPanel } from '@/components/case/CaseBriefingPanel';
+import { InterrogationRoom } from '@/components/interrogation/InterrogationRoom';
+import { DiscussionRoom } from '@/components/investigation/DiscussionRoom';
+import { StagedRevealPanel } from '@/components/results/StagedRevealPanel';
+import { VotingPanel } from '@/components/results/VotingPanel';
+import {
+  DEFAULT_AVATAR_CONFIG,
+  EXPRESSIONS,
+  loadLocalPlayerProfile,
+  randomizeAvatar,
+  saveLocalPlayerProfile,
+} from '@/lib/avatar';
+import {
+  MAX_SUSPECTS,
+  MIN_SUSPECTS,
+  computeDifficultyProfile,
+} from '@/lib/difficulty';
+import {
+  CASE_CATEGORY_OPTIONS,
+  EGYPTIAN_SETTING_OPTIONS,
+} from '@/lib/game-options';
+import {
+  connectRoomTransport,
+  fetchRoomFromLocalServer,
+  loadRoomSnapshotLocal,
+  saveRoomSnapshotLocal,
+  type RoomTransportHandle,
+  type RoomWireMessage,
+} from '@/lib/realtime/room-transport';
+import { generateCaseSeed, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import {
+  addLocalPassAndPlayPlayer,
+  adjustDiscussionDuration,
+  applyConfirmedHintToRoom,
+  castPlayerVote,
+  closeVotingAndStartReveal,
+  createInitialInterrogationState,
+  createInitialInvestigationProgress,
+  createInitialRoomState,
+  recordInterrogationExchange,
+  removePlayerFromRoom,
+  setAllPlayersExpression,
+  setRevealStep,
+  skipInterrogationTurn,
+  startDiscussionPhase,
+  startVotingPhase,
+  togglePlayerReady,
+  unlockNextClueRound,
+  updateRoomSettings,
+  upsertPlayerInRoom,
+  upsertPlayerTheory,
+} from '@/lib/room-state';
+import type { GeneratedCase } from '@/types/cases';
+import type {
+  AvatarConfig,
+  AvatarExpression,
+  ConnectionStatus,
+  HintRecord,
+  InterrogationReplyMode,
+  LocalPlayerProfile,
+  RevealStep,
+  RoomMode,
+  RoomSettings,
+  RoomState,
+  TransportMode,
+} from '@/types/game';
+
+export interface HistoricalCaseOption {
+  id: string;
+  year: number;
+  country: string;
+  category: string;
+  trick_ar: string;
+}
+
+interface RoomLobbyProps {
+  rawCode: string;
+  initialMode: RoomMode;
+  isJoinFlow?: boolean;
+  enabledRealOldCount: number;
+  caveatDisabledCount: number;
+  enabledHistoricalOptions?: HistoricalCaseOption[];
+}
+
+export const RoomLobby: React.FC<RoomLobbyProps> = ({
+  rawCode,
+  initialMode,
+  isJoinFlow = false,
+  enabledRealOldCount,
+  caveatDisabledCount,
+  enabledHistoricalOptions = [],
+}) => {
+  const router = useRouter();
+  const code = normalizeRoomCode(rawCode);
+  const validCode = isValidRoomCode(code);
+
+  const [profile, setProfile] = useState<LocalPlayerProfile | null>(null);
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [onboardingName, setOnboardingName] = useState('');
+  const [onboardingAvatar, setOnboardingAvatar] = useState<AvatarConfig>(
+    DEFAULT_AVATAR_CONFIG,
+  );
+
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const [transportMode, setTransportMode] = useState<TransportMode>(
+    initialMode === 'single_phone' ? 'single_device' : 'local_broadcast',
+  );
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>('connecting');
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  // Single-phone local player creation state
+  const [showAddLocalModal, setShowAddLocalModal] = useState(false);
+  const [newLocalName, setNewLocalName] = useState('');
+  const [newLocalAvatar, setNewLocalAvatar] = useState<AvatarConfig>(
+    DEFAULT_AVATAR_CONFIG,
+  );
+
+  // Phase 2 case generation state
+  const [isGeneratingCase, setIsGeneratingCase] = useState(false);
+  const [generationError, setGenerationError] = useState('');
+  const [forceFallbackMode, setForceFallbackMode] = useState(false);
+  const [selectedHistoricalId, setSelectedHistoricalId] = useState('');
+
+  const transportRef = useRef<RoomTransportHandle | null>(null);
+  const roomRef = useRef<RoomState | null>(null);
+
+  useEffect(() => {
+    roomRef.current = room;
+    if (room) {
+      saveRoomSnapshotLocal(room);
+    }
+  }, [room]);
+
+  // Load local player profile
+  useEffect(() => {
+    const loaded = loadLocalPlayerProfile();
+    setProfile(loaded);
+    setOnboardingName(loaded.name);
+    setOnboardingAvatar(loaded.avatar);
+    if (!loaded.name.trim()) {
+      setNeedsOnboarding(true);
+    }
+  }, []);
+
+  // Initialize room & transport once profile is ready and onboarded
+  useEffect(() => {
+    if (!validCode || !profile || needsOnboarding) return;
+
+    let cancelled = false;
+    let activeHandle: RoomTransportHandle | null = null;
+
+    const bootstrap = async () => {
+      const localSnapshot = loadRoomSnapshotLocal(code);
+      const isSinglePhoneMode =
+        initialMode === 'single_phone' ||
+        localSnapshot?.settings.mode === 'single_phone';
+
+      let initialRoom: RoomState | null = null;
+
+      if (isSinglePhoneMode) {
+        initialRoom =
+          localSnapshot && localSnapshot.code === code
+            ? localSnapshot
+            : createInitialRoomState({
+                code,
+                mode: 'single_phone',
+                hostPlayer: {
+                  id: profile.id,
+                  name: profile.name,
+                  avatar: profile.avatar,
+                },
+              });
+      } else {
+        // Check local server room registry first so Incognito / other browsers join the real host
+        const serverRoom = await fetchRoomFromLocalServer(code);
+        if (cancelled) return;
+
+        if (serverRoom && serverRoom.code === code) {
+          initialRoom = upsertPlayerInRoom(serverRoom, {
+            id: profile.id,
+            name: profile.name,
+            avatar: profile.avatar,
+            isReady: serverRoom.hostId === profile.id,
+          });
+        } else if (localSnapshot && localSnapshot.code === code && !isJoinFlow) {
+          initialRoom = upsertPlayerInRoom(localSnapshot, {
+            id: profile.id,
+            name: profile.name,
+            avatar: profile.avatar,
+            isReady: localSnapshot.hostId === profile.id,
+          });
+        } else if (isJoinFlow) {
+          // Wait for host sync via Supabase Realtime / BroadcastChannel without claiming host
+          const base = createInitialRoomState({
+            code,
+            mode: 'online',
+            hostPlayer: {
+              id: profile.id,
+              name: profile.name,
+              avatar: profile.avatar,
+            },
+          });
+          initialRoom = {
+            ...base,
+            hostId: '__waiting_host__',
+            players: base.players.map((p) => ({
+              ...p,
+              isHost: false,
+              isReady: false,
+            })),
+            createdAt: Date.now() + 86_400_000,
+          };
+        } else {
+          initialRoom = createInitialRoomState({
+            code,
+            mode: 'online',
+            hostPlayer: {
+              id: profile.id,
+              name: profile.name,
+              avatar: profile.avatar,
+            },
+          });
+        }
+
+        // Register host room on local server registry if this client is the host
+        if (initialRoom.hostId === profile.id) {
+          try {
+            await fetch('/api/rooms', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'sync',
+                code,
+                room: initialRoom,
+              }),
+            });
+          } catch {
+            // Ignore transient error
+          }
+        }
+      }
+
+      if (cancelled) return;
+
+      setRoom(initialRoom);
+      roomRef.current = initialRoom;
+      saveRoomSnapshotLocal(initialRoom);
+
+      const handleMessage = (msg: RoomWireMessage) => {
+        const current = roomRef.current;
+        if (!current) return;
+
+        if (msg.type === 'room:state') {
+          const isDifferentHost = msg.room.hostId !== current.hostId;
+          const shouldAdoptHost =
+            isDifferentHost &&
+            (current.hostId === '__waiting_host__' ||
+              isJoinFlow ||
+              msg.room.createdAt <= current.createdAt);
+
+          const shouldUpdateSameHost =
+            !isDifferentHost &&
+            (msg.room.updatedAt >= current.updatedAt ||
+              msg.room.players.length !== current.players.length ||
+              msg.room.phase !== current.phase);
+
+          if (shouldAdoptHost || shouldUpdateSameHost) {
+            const existingSelf = msg.room.players.find(
+              (p) => p.id === profile.id,
+            );
+            const withSelf = upsertPlayerInRoom(msg.room, {
+              id: profile.id,
+              name: profile.name,
+              avatar: profile.avatar,
+              isReady: existingSelf?.isReady ?? msg.room.hostId === profile.id,
+            });
+            // Preserve local vote if we already cast one in parallel during online voting
+            const localVote = current.voting?.votes.find(
+              (v) => v.playerId === profile.id,
+            );
+            if (
+              localVote &&
+              withSelf.phase === 'voting' &&
+              !withSelf.voting?.votes.some((v) => v.playerId === profile.id)
+            ) {
+              setRoom({
+                ...withSelf,
+                voting: {
+                  startedAt: withSelf.voting?.startedAt ?? Date.now(),
+                  votes: [...(withSelf.voting?.votes ?? []), localVote],
+                  closedAt: withSelf.voting?.closedAt ?? null,
+                },
+              });
+            } else {
+              setRoom(withSelf);
+            }
+          }
+          return;
+        }
+
+        if (msg.type === 'room:request_sync') {
+          if (current.hostId === profile.id) {
+            void transportRef.current?.send({
+              type: 'room:state',
+              room: current,
+              senderId: profile.id,
+            });
+          }
+          return;
+        }
+
+        if (msg.type === 'player:upsert') {
+          const next = upsertPlayerInRoom(current, msg.player);
+          setRoom(next);
+          if (current.hostId === profile.id) {
+            void transportRef.current?.send({
+              type: 'room:state',
+              room: next,
+              senderId: profile.id,
+            });
+          }
+          return;
+        }
+
+        if (msg.type === 'player:toggle_ready') {
+          const next = togglePlayerReady(current, msg.playerId);
+          setRoom(next);
+          if (current.hostId === profile.id) {
+            void transportRef.current?.send({
+              type: 'room:state',
+              room: next,
+              senderId: profile.id,
+            });
+          }
+          return;
+        }
+
+        if (msg.type === 'player:leave') {
+          const next = removePlayerFromRoom(current, msg.playerId);
+          setRoom(next);
+        }
+      };
+
+      activeHandle = connectRoomTransport({
+        code,
+        localPlayerId: profile.id,
+        isSinglePhone: isSinglePhoneMode,
+        onMessage: handleMessage,
+        onStatusChange: (status, mode) => {
+          setConnectionStatus(status);
+          setTransportMode(mode);
+          if (status === 'connected' && !isSinglePhoneMode) {
+            queueMicrotask(() => {
+              void transportRef.current?.send({
+                type: 'player:upsert',
+                senderId: profile.id,
+                player: {
+                  id: profile.id,
+                  name: profile.name,
+                  avatar: profile.avatar,
+                  expression: 'neutral',
+                  isReady: initialRoom?.hostId === profile.id,
+                },
+              });
+            });
+          }
+        },
+      });
+
+      transportRef.current = activeHandle;
+    };
+
+    void bootstrap();
+
+    return () => {
+      cancelled = true;
+      if (activeHandle) {
+        void activeHandle.send({
+          type: 'player:leave',
+          playerId: profile.id,
+          senderId: profile.id,
+        });
+        void activeHandle.disconnect();
+      }
+      transportRef.current = null;
+    };
+  }, [code, initialMode, isJoinFlow, needsOnboarding, profile, validCode]);
+
+  const broadcastRoomUpdate = useCallback(
+    (nextRoom: RoomState) => {
+      setRoom(nextRoom);
+      if (profile && nextRoom.settings.mode === 'online') {
+        void transportRef.current?.send({
+          type: 'room:state',
+          room: nextRoom,
+          senderId: profile.id,
+        });
+      }
+    },
+    [profile],
+  );
+
+  const isHost = Boolean(room && profile && room.hostId === profile.id);
+  const isSinglePhone = room?.settings.mode === 'single_phone';
+
+  const difficulty = useMemo(
+    () => computeDifficultyProfile(room?.settings.suspectCount ?? 5),
+    [room?.settings.suspectCount],
+  );
+
+  const handleCompleteOnboarding = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const clean = onboardingName.trim();
+    if (clean.length < 2) return;
+    const updated: LocalPlayerProfile = {
+      id: profile.id,
+      name: clean.slice(0, 24),
+      avatar: onboardingAvatar,
+    };
+    saveLocalPlayerProfile(updated);
+    setProfile(updated);
+    setNeedsOnboarding(false);
+  };
+
+  const handleSettingsPatch = (patch: Partial<RoomSettings>) => {
+    if (!room || !isHost) return;
+    const next = updateRoomSettings(room, patch);
+    broadcastRoomUpdate(next);
+  };
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleCopyInviteLink = async () => {
+    try {
+      const url = `${window.location.origin}/room/${code}?mode=online&join=1`;
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
+
+  const handleAddLocalPlayer = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!room) return;
+    const clean = newLocalName.trim();
+    if (clean.length < 2) return;
+    const next = addLocalPassAndPlayPlayer(room, clean, newLocalAvatar);
+    broadcastRoomUpdate(next);
+    setNewLocalName('');
+    setNewLocalAvatar(randomizeAvatar());
+    setShowAddLocalModal(false);
+  };
+
+  const handleRemovePlayer = (playerId: string) => {
+    if (!room || !isHost || playerId === room.hostId) return;
+    const next = removePlayerFromRoom(room, playerId);
+    broadcastRoomUpdate(next);
+  };
+
+  const handleToggleReady = () => {
+    if (!room || !profile) return;
+    const next = togglePlayerReady(room, profile.id);
+    broadcastRoomUpdate(next);
+    void transportRef.current?.send({
+      type: 'player:toggle_ready',
+      playerId: profile.id,
+      senderId: profile.id,
+    });
+  };
+
+  const handlePreviewRoomExpression = (expression: AvatarExpression) => {
+    if (!room) return;
+    const next = setAllPlayersExpression(room, expression);
+    broadcastRoomUpdate(next);
+  };
+
+  const requestAndStartCase = async (overrideSeed?: string) => {
+    if (!room || !isHost) return;
+    setIsGeneratingCase(true);
+    setGenerationError('');
+
+    const targetSeed = overrideSeed ?? room.settings.seed;
+    const nextSettings: RoomSettings = {
+      ...room.settings,
+      seed: targetSeed,
+    };
+
+    try {
+      const clientCacheKey = `ebi_case_v2_${targetSeed}_${nextSettings.category}_${nextSettings.egyptianSetting}_${nextSettings.suspectCount}_${selectedHistoricalId || 'auto'}_${forceFallbackMode ? 'fb' : 'ai'}`;
+      let caseData: GeneratedCase | null = null;
+
+      if (typeof window !== 'undefined' && !overrideSeed) {
+        try {
+          const cachedRaw = window.localStorage.getItem(clientCacheKey);
+          if (cachedRaw) {
+            const parsed = JSON.parse(cachedRaw) as GeneratedCase;
+            caseData = {
+              ...parsed,
+              generationMeta: {
+                ...parsed.generationMeta,
+                cached: true,
+              },
+            };
+          }
+        } catch {
+          // Ignore corrupted client cache
+        }
+      }
+
+      if (!caseData) {
+        const res = await fetch('/api/cases/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            seed: targetSeed,
+            category: nextSettings.category,
+            egyptianSetting: nextSettings.egyptianSetting,
+            suspectCount: nextSettings.suspectCount,
+            preferredHistoricalCaseId:
+              nextSettings.category === 'real_old' && selectedHistoricalId
+                ? selectedHistoricalId
+                : undefined,
+            forceFallback: forceFallbackMode,
+          }),
+        });
+
+        const payload = (await res.json()) as {
+          ok?: boolean;
+          caseData?: GeneratedCase;
+          error?: string;
+        };
+
+        if (!res.ok || !payload.ok || !payload.caseData) {
+          throw new Error(payload.error || 'تعذر تجهيز القضية حالياً.');
+        }
+
+        caseData = payload.caseData;
+
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(clientCacheKey, JSON.stringify(caseData));
+          } catch {
+            // Ignore storage limits
+          }
+        }
+      }
+
+      const nextRoom: RoomState = {
+        ...setAllPlayersExpression(room, 'confident'),
+        settings: nextSettings,
+        phase: 'case_briefing',
+        activeCase: caseData,
+        interrogation: createInitialInterrogationState(
+          caseData.suspects.map((s) => s.id),
+        ),
+        investigation: createInitialInvestigationProgress(
+          nextSettings.discussionMinutes,
+        ),
+        updatedAt: Date.now(),
+      };
+      broadcastRoomUpdate(nextRoom);
+    } catch (err) {
+      setGenerationError(
+        err instanceof Error ? err.message : 'حصل خطأ أثناء توليد القضية.',
+      );
+    } finally {
+      setIsGeneratingCase(false);
+    }
+  };
+
+  const handleRegenerateNewSeed = () => {
+    const freshSeed = generateCaseSeed();
+    void requestAndStartCase(freshSeed);
+  };
+
+  const handleStartInterrogation = () => {
+    if (!room || !room.activeCase || !isHost) return;
+    const next: RoomState = {
+      ...room,
+      phase: 'interrogation',
+      interrogation:
+        room.interrogation ??
+        createInitialInterrogationState(
+          room.activeCase.suspects.map((s) => s.id),
+        ),
+      updatedAt: Date.now(),
+    };
+    broadcastRoomUpdate(next);
+  };
+
+  const handleRecordExchange = (exchange: {
+    playerId: string;
+    playerName: string;
+    playerAvatar: AvatarConfig;
+    suspectId: string;
+    suspectName: string;
+    question: string;
+    answer: string;
+    suspectExpression: AvatarExpression;
+    mode: InterrogationReplyMode;
+  }) => {
+    if (!room) return;
+    const next = recordInterrogationExchange(room, exchange);
+    broadcastRoomUpdate(next);
+  };
+
+  const handleSkipTurn = () => {
+    if (!room || !isHost) return;
+    const next = skipInterrogationTurn(room);
+    broadcastRoomUpdate(next);
+  };
+
+  const handleViewBriefingFromInterrogation = () => {
+    if (!room || !isHost) return;
+    const next: RoomState = {
+      ...room,
+      phase: 'case_briefing',
+      updatedAt: Date.now(),
+    };
+    broadcastRoomUpdate(next);
+  };
+
+  const handleUnlockNextClueRound = () => {
+    if (!room || !isHost) return;
+    broadcastRoomUpdate(unlockNextClueRound(room));
+  };
+
+  const handleHintConfirmed = (hint: HintRecord) => {
+    if (!room) return;
+    broadcastRoomUpdate(applyConfirmedHintToRoom(room, hint));
+  };
+
+  const handleEnterDiscussion = () => {
+    if (!room || !isHost) return;
+    broadcastRoomUpdate(startDiscussionPhase(room));
+  };
+
+  const handleSubmitTheory = (payload: {
+    playerId: string;
+    playerName: string;
+    playerAvatar: AvatarConfig;
+    suspectedId?: string;
+    suspectedName?: string;
+    theoryText: string;
+  }) => {
+    if (!room) return;
+    broadcastRoomUpdate(upsertPlayerTheory(room, payload));
+  };
+
+  const handleAdjustDiscussionTime = (deltaSeconds: number) => {
+    if (!room || !isHost) return;
+    broadcastRoomUpdate(adjustDiscussionDuration(room, deltaSeconds));
+  };
+
+  const handleReturnToInterrogation = () => {
+    if (!room || !isHost) return;
+    broadcastRoomUpdate({
+      ...room,
+      phase: 'interrogation',
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleStartVoting = () => {
+    if (!room || !isHost) return;
+    broadcastRoomUpdate(startVotingPhase(room));
+  };
+
+  const handleCastVote = (payload: {
+    playerId: string;
+    playerName: string;
+    suspectId: string;
+    suspectName: string;
+    reactionMs?: number;
+  }) => {
+    if (!room) return;
+    broadcastRoomUpdate(castPlayerVote(room, payload));
+  };
+
+  const handleCloseVotingAndReveal = () => {
+    if (!room || !isHost) return;
+    broadcastRoomUpdate(closeVotingAndStartReveal(room));
+  };
+
+  const handleChangeRevealStep = (step: RevealStep) => {
+    if (!room || !isHost) return;
+    broadcastRoomUpdate(setRevealStep(room, step));
+  };
+
+  const handlePlayNewCase = () => {
+    if (!room || !isHost) return;
+    const next: RoomState = {
+      ...setAllPlayersExpression(room, 'neutral'),
+      settings: {
+        ...room.settings,
+        seed: generateCaseSeed(),
+      },
+      phase: 'lobby',
+      activeCase: null,
+      interrogation: null,
+      investigation: null,
+      voting: null,
+      revealStep: 1,
+      updatedAt: Date.now(),
+    };
+    broadcastRoomUpdate(next);
+  };
+
+  const handleReplaySameSeed = () => {
+    if (!room || !isHost) return;
+    const next: RoomState = {
+      ...setAllPlayersExpression(room, 'neutral'),
+      phase: 'lobby',
+      activeCase: null,
+      interrogation: null,
+      investigation: null,
+      voting: null,
+      revealStep: 1,
+      updatedAt: Date.now(),
+    };
+    broadcastRoomUpdate(next);
+  };
+
+  const handleBackToLobby = () => {
+    if (!room || !isHost) return;
+    const next: RoomState = {
+      ...setAllPlayersExpression(room, 'neutral'),
+      phase: 'lobby',
+      updatedAt: Date.now(),
+    };
+    broadcastRoomUpdate(next);
+  };
+
+  if (!validCode) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-xl flex-col items-center justify-center px-4 text-center">
+        <div className="rounded-3xl border border-red-500/30 bg-slate-900/80 p-8">
+          <h1 className="mb-2 text-2xl font-black text-red-300">
+            كود الغرفة غير صحيح
+          </h1>
+          <p className="mb-6 text-sm text-slate-300">
+            كود الغرفة في <span className="font-mono text-amber-400">EBI</span>{' '}
+            لازم يكون من 4 حروف إنجليزية (مثال: KMPW).
+          </p>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-black text-slate-950"
+          >
+            الرجوع للصفحة الرئيسية
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  if (needsOnboarding) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-3xl flex-col justify-center px-4 py-8">
+        <div className="mb-6 flex items-center justify-between">
+          <EbiLogo compact />
+          <span className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-mono text-sm font-bold text-amber-300">
+            غرفة {code}
+          </span>
+        </div>
+
+        <form
+          onSubmit={handleCompleteOnboarding}
+          className="space-y-5 rounded-3xl border border-amber-500/25 bg-slate-900/85 p-6 shadow-2xl"
+        >
+          <div>
+            <h1 className="text-xl font-black text-white">
+              سجّل اسمك وظبّط أفاتارك قبل دخول الغرفة
+            </h1>
+            <p className="mt-1 text-xs text-slate-400">
+              بيتحفظ على جهازك عشان يظهر جنب اسمك في التحقيق والنقاش والتصويت.
+            </p>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-bold text-slate-300">
+              اسم المحقق
+            </label>
+            <input
+              type="text"
+              required
+              minLength={2}
+              maxLength={24}
+              value={onboardingName}
+              onChange={(e) => setOnboardingName(e.target.value)}
+              placeholder="اكتب اسمك هنا..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm font-semibold text-white focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+
+          <AvatarBuilder value={onboardingAvatar} onChange={setOnboardingAvatar} />
+
+          <button
+            type="submit"
+            className="w-full rounded-2xl bg-amber-500 py-3.5 text-base font-black text-slate-950 transition hover:bg-amber-400"
+          >
+            ادخل غرفة {code}
+          </button>
+        </form>
+      </main>
+    );
+  }
+
+  if (!room || !profile) {
+    return (
+      <main className="flex min-h-screen items-center justify-center">
+        <div className="flex items-center gap-3 text-sm font-bold text-amber-300">
+          <RefreshCw className="h-5 w-5 animate-spin" />
+          <span>جاري تجهيز ملف الغرفة...</span>
+        </div>
+      </main>
+    );
+  }
+
+  const currentCategoryInfo = CASE_CATEGORY_OPTIONS.find(
+    (c) => c.id === room.settings.category,
+  );
+
+  return (
+    <main className="mx-auto min-h-screen max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
+      {/* Top Bar */}
+      <header className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3 backdrop-blur">
+        <div className="flex items-center gap-4">
+          <Link href="/" className="transition hover:opacity-85">
+            <EbiLogo compact />
+          </Link>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Connection Pill */}
+          <div className="flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950 px-3 py-1 text-xs">
+            {transportMode === 'single_device' ? (
+              <>
+                <Smartphone className="h-3.5 w-3.5 text-amber-400" />
+                <span className="text-amber-200">وضع موبايل واحد</span>
+              </>
+            ) : transportMode === 'supabase' ? (
+              <>
+                {connectionStatus === 'connected' ? (
+                  <Wifi className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5 text-red-400" />
+                )}
+                <span className="text-slate-200">
+                  {connectionStatus === 'connected'
+                    ? 'متصل لايف (Supabase)'
+                    : 'جاري الاتصال...'}
+                </span>
+              </>
+            ) : (
+              <>
+                <Wifi className="h-3.5 w-3.5 text-sky-400" />
+                <span className="text-sky-200">مزامنة محلية (لايف)</span>
+              </>
+            )}
+          </div>
+
+          {/* Room Code Pill */}
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            className="flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25"
+            title="نسخ كود الغرفة"
+          >
+            <span>الكود:</span>
+            <span dir="ltr" className="font-mono text-sm font-black tracking-widest text-amber-300">
+              {room.code}
+            </span>
+            {copiedCode ? (
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          {!isSinglePhone && (
+            <button
+              type="button"
+              onClick={handleCopyInviteLink}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-amber-400/40"
+            >
+              {copiedLink ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>اتنسخ الرابط</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3.5 w-3.5 text-amber-400" />
+                  <span>رابط الدعوة</span>
+                </>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => router.push('/')}
+            className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-400 transition hover:border-red-500/40 hover:text-red-300"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>خروج</span>
+          </button>
+        </div>
+      </header>
+
+      {transportMode === 'local_broadcast' &&
+        typeof window !== 'undefined' &&
+        !['localhost', '127.0.0.1'].includes(window.location.hostname) && (
+          <div className="mb-5 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+            ملاحظة: غرف الأونلاين بين أجهزة مختلفة على Vercel بتحتاج مفاتيح{' '}
+            <code className="font-mono text-amber-300">Supabase</code> في إعدادات
+            الموقع — أو تقدروا تلعبوا فوراً بوضع{' '}
+            <span className="font-bold">موبايل واحد على الترابيزة</span>.
+          </div>
+        )}
+
+      {/* Phase 5 Reveal & Leaderboard View */}
+      {room.phase === 'reveal' && room.activeCase ? (
+        <StagedRevealPanel
+          room={room}
+          caseData={room.activeCase}
+          isHost={isHost}
+          onChangeRevealStep={handleChangeRevealStep}
+          onPlayNewCase={handlePlayNewCase}
+          onReplaySameSeed={handleReplaySameSeed}
+        />
+      ) : room.phase === 'voting' && room.activeCase ? (
+        <VotingPanel
+          room={room}
+          caseData={room.activeCase}
+          localPlayerId={profile.id}
+          isHost={isHost}
+          onCastVote={handleCastVote}
+          onCloseVotingAndReveal={handleCloseVotingAndReveal}
+        />
+      ) : room.phase === 'discussion' && room.activeCase ? (
+        <DiscussionRoom
+          room={room}
+          caseData={room.activeCase}
+          localPlayerId={profile.id}
+          isHost={isHost}
+          investigation={
+            room.investigation ??
+            createInitialInvestigationProgress(room.settings.discussionMinutes)
+          }
+          onUnlockNextClueRound={handleUnlockNextClueRound}
+          onHintConfirmed={handleHintConfirmed}
+          onSubmitTheory={handleSubmitTheory}
+          onAdjustTime={handleAdjustDiscussionTime}
+          onBackToInterrogation={handleReturnToInterrogation}
+          onStartVoting={handleStartVoting}
+        />
+      ) : room.phase === 'interrogation' && room.activeCase ? (
+        <InterrogationRoom
+          room={room}
+          caseData={room.activeCase}
+          localPlayerId={profile.id}
+          isHost={isHost}
+          onRecordExchange={handleRecordExchange}
+          onSkipTurn={handleSkipTurn}
+          onViewBriefing={handleViewBriefingFromInterrogation}
+          onUnlockNextClueRound={handleUnlockNextClueRound}
+          onHintConfirmed={handleHintConfirmed}
+          onEnterDiscussion={handleEnterDiscussion}
+          onStartVoting={handleStartVoting}
+        />
+      ) : room.phase === 'case_briefing' && room.activeCase ? (
+        <CaseBriefingPanel
+          caseData={room.activeCase}
+          players={room.players}
+          isHost={isHost}
+          isRegenerating={isGeneratingCase}
+          hasActiveInterrogation={Boolean(room.interrogation?.messages.length)}
+          onStartInterrogation={handleStartInterrogation}
+          onRegenerateNewSeed={handleRegenerateNewSeed}
+          onBackToLobby={handleBackToLobby}
+        />
+      ) : room.phase === 'briefing_preview' ? (
+        <section className="space-y-6 rounded-3xl border border-amber-500/30 bg-slate-900/85 p-6 shadow-2xl sm:p-8">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>جاهز للمرحلة 2: توليد والتحقق من القضية</span>
+              </span>
+              <h1 className="mt-3 text-2xl font-black text-white sm:text-3xl">
+                ملف التحقيق اتقفل ومستني القضية!
+              </h1>
+              <p className="mt-1 text-sm text-slate-300">
+                تم تثبيت فريق المحققين وإعدادات القضية والـ Seed بنجاح في المرحلة 1.
+              </p>
+            </div>
+            {isHost && (
+              <button
+                type="button"
+                onClick={handleBackToLobby}
+                className="rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 text-xs font-bold text-slate-200 hover:border-amber-400/50"
+              >
+                الرجوع لتعديل الغرفة
+              </button>
+            )}
+          </div>
+
+          {/* Category Banner */}
+          {room.settings.category === 'real_old' && (
+            <div className="rounded-2xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-sm font-bold text-amber-200">
+              لافتة القضية: &quot;مستوحاة من قضية حقيقية قديمة، الأسماء متغيرة&quot;
+            </div>
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
+              <div className="text-xs text-slate-400">قسم القضية</div>
+              <div className="mt-1 text-sm font-black text-amber-300">
+                {currentCategoryInfo?.title}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
+              <div className="text-xs text-slate-400">عدد المشتبه فيهم ومستوى التعقيد</div>
+              <div className="mt-1 text-sm font-black text-white">
+                {difficulty.suspectCount} مشتبه فيهم ({difficulty.levelLabel})
+              </div>
+              <div className="mt-1 text-[11px] text-slate-400">{difficulty.summaryAr}</div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
+              <div className="text-xs text-slate-400">Seed القضية</div>
+              <div dir="ltr" className="mt-1 font-mono text-base font-black text-amber-300">
+                {room.settings.seed}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
+              <div className="text-xs text-slate-400">وضع اللعب</div>
+              <div className="mt-1 text-sm font-black text-white">
+                {isSinglePhone ? 'موبايل واحد على الترابيزة' : `غرفة أونلاين (${room.code})`}
+              </div>
+            </div>
+          </div>
+
+          {/* Players Lineup */}
+          <div>
+            <h2 className="mb-3 text-sm font-bold text-slate-300">
+              فريق التحقيق ({room.players.length})
+            </h2>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              {room.players.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-col items-center rounded-2xl border border-slate-800 bg-slate-950/75 p-3 text-center"
+                >
+                  <PlayerAvatar config={p.avatar} expression={p.expression} size={74} />
+                  <div className="mt-2 flex items-center gap-1 text-sm font-bold text-white">
+                    <span>{p.name}</span>
+                    {p.isHost && <Crown className="h-3.5 w-3.5 text-amber-400" />}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-12">
+          {/* Players Roster Column */}
+          <section className="space-y-4 lg:col-span-5">
+            <div className="rounded-3xl border border-slate-800 bg-slate-900/70 p-5">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="h-5 w-5 text-amber-400" />
+                  <h2 className="text-lg font-black text-white">
+                    فريق المحققين ({room.players.length})
+                  </h2>
+                </div>
+
+                {isSinglePhone ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewLocalAvatar(randomizeAvatar());
+                      setShowAddLocalModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-slate-950 transition hover:bg-amber-400"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    <span>إضافة صاحب</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleToggleReady}
+                    className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25"
+                  >
+                    {room.players.find((p) => p.id === profile.id)?.isReady
+                      ? 'جاهز ✓'
+                      : 'اضغط لو جاهز'}
+                  </button>
+                )}
+              </div>
+
+              {/* Players List */}
+              <div className="space-y-2.5">
+                {room.players.map((p) => {
+                  const isMe = p.id === profile.id;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`flex items-center justify-between gap-3 rounded-2xl border p-2.5 transition ${
+                        isMe
+                          ? 'border-amber-500/40 bg-amber-500/5'
+                          : 'border-slate-800 bg-slate-950/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <PlayerAvatar
+                          config={p.avatar}
+                          expression={p.expression}
+                          size={54}
+                        />
+                        <div>
+                          <div className="flex items-center gap-1.5 text-sm font-extrabold text-white">
+                            <span>{p.name}</span>
+                            {p.isHost && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                                <Crown className="h-3 w-3" />
+                                المضيف
+                              </span>
+                            )}
+                            {isMe && !isSinglePhone && (
+                              <span className="text-[11px] font-semibold text-slate-400">
+                                (أنت)
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            {p.isReady ? 'جاهز للتحقيق' : 'لسه بيستعد...'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {isHost && !p.isHost && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePlayer(p.id)}
+                          className="rounded-lg p-1.5 text-slate-500 transition hover:bg-red-500/10 hover:text-red-400"
+                          title="إزالة من الغرفة"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Expression Preview Bar */}
+              <div className="mt-4 rounded-2xl border border-slate-800 bg-slate-950/70 p-3">
+                <p className="mb-2 text-[11px] font-semibold text-slate-400">
+                  معاينة تعابير الأفاتار في اللحظات الحاسمة (اتهام / كشف):
+                </p>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {EXPRESSIONS.map((exp) => (
+                    <button
+                      key={exp.id}
+                      type="button"
+                      onClick={() => handlePreviewRoomExpression(exp.id)}
+                      className="rounded-lg border border-slate-800 bg-slate-900 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-amber-400/50 hover:text-amber-200"
+                    >
+                      {exp.badge} {exp.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Add Local Player Inline Card */}
+            {isSinglePhone && showAddLocalModal && (
+              <form
+                onSubmit={handleAddLocalPlayer}
+                className="space-y-4 rounded-3xl border border-amber-500/40 bg-slate-900/95 p-5 shadow-2xl"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="flex items-center gap-2 text-base font-black text-amber-300">
+                    <Plus className="h-4 w-4" />
+                    <span>محقق جديد على نفس الموبايل</span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddLocalModal(false)}
+                    className="text-xs text-slate-400 hover:text-white"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={24}
+                  value={newLocalName}
+                  onChange={(e) => setNewLocalName(e.target.value)}
+                  placeholder="اسم صاحبك..."
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white focus:border-amber-400 focus:outline-none"
+                />
+
+                <AvatarBuilder
+                  value={newLocalAvatar}
+                  onChange={setNewLocalAvatar}
+                  compact
+                />
+
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-amber-500 py-2.5 text-sm font-black text-slate-950 hover:bg-amber-400"
+                >
+                  تثبيت المحقق في القعدة
+                </button>
+              </form>
+            )}
+          </section>
+
+          {/* Game Setup Column */}
+          <section className="space-y-5 lg:col-span-7">
+            <div className="rounded-3xl border border-slate-800 bg-slate-900/70 p-5 sm:p-6">
+              <div className="mb-5 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Sliders className="h-5 w-5 text-amber-400" />
+                  <h2 className="text-lg font-black text-white">
+                    إعدادات القضية والصعوبة
+                  </h2>
+                </div>
+                {!isHost && (
+                  <span className="rounded-full border border-slate-700 bg-slate-950 px-3 py-1 text-[11px] text-slate-400">
+                    المضيف هو اللي بيعدل الإعدادات
+                  </span>
+                )}
+              </div>
+
+              {/* Suspect Count & Auto-scaled Difficulty */}
+              <div className="mb-6 rounded-2xl border border-amber-500/20 bg-slate-950/80 p-4">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="suspect-slider"
+                    className="text-sm font-extrabold text-white"
+                  >
+                    عدد المشتبه فيهم:{' '}
+                    <span className="font-mono text-lg text-amber-400">
+                      {room.settings.suspectCount}
+                    </span>
+                  </label>
+                  <span className="rounded-full border border-amber-400/30 bg-amber-500/15 px-3 py-0.5 text-xs font-bold text-amber-200">
+                    مستوى الصعوبة: {difficulty.levelLabel}
+                  </span>
+                </div>
+
+                <input
+                  id="suspect-slider"
+                  type="range"
+                  min={MIN_SUSPECTS}
+                  max={MAX_SUSPECTS}
+                  disabled={!isHost}
+                  value={room.settings.suspectCount}
+                  onChange={(e) =>
+                    handleSettingsPatch({
+                      suspectCount: Number(e.target.value),
+                    })
+                  }
+                  className="mb-3 w-full accent-amber-500 disabled:opacity-60"
+                />
+
+                {/* 4 Auto-Scaled Complexity Metrics */}
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-center">
+                    <div className="font-mono text-lg font-black text-amber-300">
+                      {difficulty.cluesCount}
+                    </div>
+                    <div className="text-[11px] text-slate-400">أدلة مترابطة</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-center">
+                    <div className="font-mono text-lg font-black text-red-300">
+                      {difficulty.contradictionsCount}
+                    </div>
+                    <div className="text-[11px] text-slate-400">تناقضات مخفية</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-center">
+                    <div className="font-mono text-lg font-black text-sky-300">
+                      {difficulty.redHerringsCount}
+                    </div>
+                    <div className="text-[11px] text-slate-400">أدلة مضللة</div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 text-center">
+                    <div className="font-mono text-lg font-black text-emerald-300">
+                      {difficulty.connectionsDepth}
+                    </div>
+                    <div className="text-[11px] text-slate-400">خطوات استنتاج</div>
+                  </div>
+                </div>
+                <p className="mt-2.5 text-[11px] text-slate-400">
+                  كل ما تزود عدد المشتبه فيهم، الأدلة والتناقضات والأدلة المضللة
+                  بتزيد تلقائياً عشان التحقيق يبقى أعمق بجد مش مجرد شخصيات أكتر.
+                </p>
+              </div>
+
+              {/* Case Category */}
+              <div className="mb-6 space-y-2.5">
+                <label className="block text-sm font-extrabold text-white">
+                  قسم القضية
+                </label>
+                <div className="grid gap-2.5">
+                  {CASE_CATEGORY_OPTIONS.map((cat) => {
+                    const selected = room.settings.category === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => handleSettingsPatch({ category: cat.id })}
+                        className={`rounded-2xl border p-3.5 text-right transition disabled:cursor-not-allowed ${
+                          selected
+                            ? 'border-amber-400 bg-amber-500/10'
+                            : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-black text-white">
+                            {cat.title}
+                          </span>
+                          <span className="rounded-full border border-amber-500/30 bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold text-amber-300">
+                            {cat.badge}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                          {cat.description}
+                        </p>
+                        {cat.id === 'real_old' && (
+                          <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-emerald-300">
+                            <FileWarning className="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                              متاح {enabledRealOldCount} قضية موثقة جاهزة (و{caveatDisabledCount} قضية
+                              عليها caveat معطلة من الإعدادات لحين المراجعة).
+                            </span>
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Historical Case Selector when real_old */}
+              {room.settings.category === 'real_old' &&
+                enabledHistoricalOptions.length > 0 && (
+                  <div className="mb-6">
+                    <label
+                      htmlFor="historical-case-select"
+                      className="mb-2 block text-sm font-extrabold text-white"
+                    >
+                      اختيار قضية تاريخية معيّنة (أو عشوائي حسب الـ Seed)
+                    </label>
+                    <select
+                      id="historical-case-select"
+                      disabled={!isHost}
+                      value={selectedHistoricalId}
+                      onChange={(e) => setSelectedHistoricalId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs font-bold text-slate-200 focus:border-amber-400 focus:outline-none disabled:opacity-70"
+                    >
+                      <option value="">اختيار تلقائي حسب الـ Seed</option>
+                      {enabledHistoricalOptions.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          [{c.id}] {c.country} ({c.year}) — {c.category} ({c.trick_ar})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+              {/* Egyptian Setting selector when fictional or inspired */}
+              {room.settings.category !== 'real_old' && (
+                <div className="mb-6">
+                  <label className="mb-2 block text-sm font-extrabold text-white">
+                    مكان وأجواء القضية
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {EGYPTIAN_SETTING_OPTIONS.map((loc) => {
+                      const active = room.settings.egyptianSetting === loc.id;
+                      return (
+                        <button
+                          key={loc.id}
+                          type="button"
+                          disabled={!isHost}
+                          onClick={() =>
+                            handleSettingsPatch({ egyptianSetting: loc.id })
+                          }
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                            active
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          {loc.emoji} {loc.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Seed Input */}
+              <div className="mb-6 flex flex-wrap items-end gap-3 rounded-2xl border border-slate-800 bg-slate-950/70 p-3.5">
+                <div className="min-w-[180px] flex-1">
+                  <label
+                    htmlFor="case-seed"
+                    className="mb-1 block text-xs font-bold text-slate-300"
+                  >
+                    كود القضية (Seed) للمشاركة أو الإعادة
+                  </label>
+                  <input
+                    id="case-seed"
+                    type="text"
+                    disabled={!isHost}
+                    dir="ltr"
+                    value={room.settings.seed}
+                    onChange={(e) =>
+                      handleSettingsPatch({
+                        seed: e.target.value.toUpperCase().slice(0, 16),
+                      })
+                    }
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-sm font-bold text-amber-300 focus:border-amber-400 focus:outline-none disabled:opacity-70"
+                  />
+                </div>
+                {isHost && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSettingsPatch({ seed: generateCaseSeed() })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs font-bold text-slate-200 transition hover:border-amber-400/50 hover:text-amber-300"
+                  >
+                    <Dices className="h-4 w-4 text-amber-400" />
+                    <span>Seed جديد</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Offline Fallback Toggle for Testing / Saving Quota */}
+              {isHost && room.settings.category !== 'real_old' && (
+                <label className="mb-4 flex cursor-pointer items-center gap-2.5 rounded-2xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={forceFallbackMode}
+                    onChange={(e) => setForceFallbackMode(e.target.checked)}
+                    className="h-4 w-4 rounded accent-amber-500"
+                  />
+                  <span>
+                    استخدام الوضع الاحتياطي (5 قضايا مكتوبة بدون AI — لتجربة سريعة أو توفير الحصة)
+                  </span>
+                </label>
+              )}
+
+              {generationError && (
+                <div
+                  role="alert"
+                  className="mb-4 rounded-2xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-xs font-bold text-red-200"
+                >
+                  {generationError}
+                </div>
+              )}
+
+              {/* Start Action */}
+              {isHost ? (
+                <button
+                  type="button"
+                  disabled={isGeneratingCase}
+                  onClick={() => void requestAndStartCase()}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-l from-amber-500 to-amber-600 py-4 text-base font-black text-slate-950 shadow-lg transition hover:brightness-105 active:scale-[0.99] disabled:opacity-70"
+                >
+                  {isGeneratingCase ? (
+                    <>
+                      <RefreshCw className="h-5 w-5 animate-spin" />
+                      <span>جاري توليد القضية والتحقق المنطقي...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-5 w-5 fill-current" />
+                      <span>بدء التحقيق وتجهيز القضية</span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-800 bg-slate-950/70 py-3.5 text-sm font-semibold text-slate-300">
+                  <Sparkles className="h-4 w-4 text-amber-400" />
+                  <span>في انتظار المضيف يبدأ القضية...</span>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </main>
+  );
+};

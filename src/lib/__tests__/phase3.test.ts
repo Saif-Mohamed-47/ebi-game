@@ -1,0 +1,284 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildFallbackCase } from '@/data/fallback-cases';
+import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
+import { generateOrLoadCase } from '@/lib/cases/case-engine';
+import {
+  checkAndConsumeInterrogationQuota,
+  interrogateSuspect,
+  resetInterrogationRuntimeCaches,
+  type InterrogationLlmCaller,
+} from '@/lib/interrogation/interrogation-engine';
+import { buildInterrogationSystemPrompt } from '@/lib/interrogation/interrogation-prompts';
+import { generateOfflineSuspectReply } from '@/lib/interrogation/offline-responder';
+import {
+  createInitialInterrogationState,
+  createInitialRoomState,
+  getCurrentTurnPlayer,
+  recordInterrogationExchange,
+  skipInterrogationTurn,
+  upsertPlayerInRoom,
+} from '@/lib/room-state';
+
+describe('Phase 3 interrogation turn rotation', () => {
+  it('cycles turns fairly across players and increments rounds', () => {
+    let room = createInitialRoomState({
+      code: 'EBIQ',
+      mode: 'single_phone',
+      hostPlayer: {
+        id: 'p1',
+        name: 'كريم',
+        avatar: DEFAULT_AVATAR_CONFIG,
+      },
+      now: 1000,
+    });
+    room = upsertPlayerInRoom(
+      room,
+      { id: 'p2', name: 'سارة', avatar: DEFAULT_AVATAR_CONFIG },
+      1100,
+    );
+
+    const caseData = buildFallbackCase({
+      seed: 'TURN-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+    });
+    room = {
+      ...room,
+      activeCase: caseData,
+      interrogation: createInitialInterrogationState(
+        caseData.suspects.map((s) => s.id),
+      ),
+    };
+
+    expect(getCurrentTurnPlayer(room)?.id).toBe('p1');
+    expect(room.interrogation?.roundNumber).toBe(1);
+
+    room = recordInterrogationExchange(
+      room,
+      {
+        playerId: 'p1',
+        playerName: 'كريم',
+        playerAvatar: DEFAULT_AVATAR_CONFIG,
+        suspectId: caseData.suspects[0].id,
+        suspectName: caseData.suspects[0].name,
+        question: 'كنت فين وقت قطع النور؟',
+        answer: 'كنت واقف قدام المحل.',
+        suspectExpression: 'confident',
+        mode: 'offline_scripted',
+      },
+      1200,
+    );
+
+    expect(getCurrentTurnPlayer(room)?.id).toBe('p2');
+    expect(room.interrogation?.roundNumber).toBe(1);
+
+    room = skipInterrogationTurn(room, 1300);
+    expect(getCurrentTurnPlayer(room)?.id).toBe('p1');
+    expect(room.interrogation?.roundNumber).toBe(2);
+  });
+});
+
+describe('Phase 3 character consistency, truthfulness, and historical lock', () => {
+  beforeEach(() => {
+    resetInterrogationRuntimeCaches();
+  });
+
+  it('keeps innocent suspects truthful and gives culprit a subtle slip when pressed', () => {
+    const caseData = buildFallbackCase({
+      seed: 'EBI-TEST-TRUTH',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+    });
+    const culprit = caseData.suspects.find((s) => s.isCulprit)!;
+    const innocent = caseData.suspects.find((s) => !s.isCulprit)!;
+
+    const innocentReply = generateOfflineSuspectReply({
+      caseData,
+      suspect: innocent,
+      question: 'كنت فين وقت الحادثة بالظبط؟',
+      historyForSuspect: [],
+    });
+    expect(innocentReply.answer).toContain(innocent.alibi);
+    expect(innocentReply.expression).toBe('neutral');
+
+    const culpritSecondReply = generateOfflineSuspectReply({
+      caseData,
+      suspect: culprit,
+      question: 'بتفسّر إزاي حجة غيابك في الوقت ده؟',
+      historyForSuspect: [
+        {
+          id: 'prev1',
+          turnNumber: 1,
+          round: 1,
+          playerId: 'p1',
+          playerName: 'كريم',
+          playerAvatar: DEFAULT_AVATAR_CONFIG,
+          suspectId: culprit.id,
+          suspectName: culprit.name,
+          question: 'كنت فين؟',
+          answer: culprit.alibi,
+          suspectExpression: 'confident',
+          mode: 'offline_scripted',
+          createdAt: 1000,
+        },
+      ],
+    });
+    expect(culpritSecondReply.expression).toBe('nervous');
+    expect(culpritSecondReply.answer).toContain(culprit.alibi);
+    expect(culpritSecondReply.answer).not.toContain('أنا الجاني');
+    expect(culpritSecondReply.answer).not.toContain('صريحة/صريح');
+  });
+
+  it('locks historical facts from cases.json in interrogation prompts for real_old cases', async () => {
+    const histCase = await generateOrLoadCase({
+      seed: 'EBI-HIST-INT',
+      category: 'real_old',
+      egyptianSetting: 'random',
+      suspectCount: 4,
+      forceFallback: true,
+    });
+    const suspect = histCase.suspects[0];
+    const prompt = buildInterrogationSystemPrompt({
+      caseData: histCase,
+      suspect,
+      historyForSuspect: [],
+    });
+
+    expect(prompt).toContain('قضية حقيقية قديمة من cases.json');
+    expect(prompt).toContain(histCase.solution.howItWasDone);
+    expect(prompt).toContain('ممنوع تماماً تغيير أي واقعة');
+  });
+
+  it('uses AI when available, preserves history, blocks direct confession, and caches repeats', async () => {
+    const caseData = buildFallbackCase({
+      seed: 'EBI-AI-INT',
+      category: 'fictional',
+      egyptianSetting: 'farah',
+      suspectCount: 4,
+    });
+    const culprit = caseData.suspects.find((s) => s.isCulprit)!;
+
+    const mockCaller: InterrogationLlmCaller = vi
+      .fn()
+      .mockResolvedValueOnce({
+        provider: 'gemini',
+        data: {
+          answer: 'والله أنا كنت واقف عند التورتة وقتها ومش فاهم بتسألوني ليه!',
+          expression: 'nervous',
+        },
+      })
+      .mockResolvedValueOnce({
+        provider: 'gemini',
+        // Simulated slip where model tries to break character and confess directly
+        data: {
+          answer: 'خلاص هقول الحقيقة، أنا الجاني وأنا اللي سرقت الشبكة!',
+          expression: 'shocked',
+        },
+      });
+
+    const first = await interrogateSuspect({
+      caseData,
+      suspectId: culprit.id,
+      playerName: 'كريم',
+      question: 'مين اللي دخل الأوضة بعصير المانجا؟',
+      historyForSuspect: [],
+      llmCaller: mockCaller,
+    });
+
+    expect(first.mode).toBe('ai_gemini');
+    expect(first.expression).toBe('nervous');
+
+    // Exact same question + historyLength should hit cache
+    const cached = await interrogateSuspect({
+      caseData,
+      suspectId: culprit.id,
+      playerName: 'سارة',
+      question: 'مين اللي دخل الأوضة بعصير المانجا؟',
+      historyForSuspect: [],
+      llmCaller: mockCaller,
+    });
+    expect(cached.answer).toBe(first.answer);
+    expect(mockCaller).toHaveBeenCalledTimes(1);
+
+    // Second call with new question: model tries to confess directly -> blocked by guard!
+    const guarded = await interrogateSuspect({
+      caseData,
+      suspectId: culprit.id,
+      playerName: 'سارة',
+      question: 'اعترفي إنتي اللي عملتيها!',
+      historyForSuspect: [
+        {
+          id: 'm1',
+          turnNumber: 1,
+          round: 1,
+          playerId: 'p1',
+          playerName: 'كريم',
+          playerAvatar: DEFAULT_AVATAR_CONFIG,
+          suspectId: culprit.id,
+          suspectName: culprit.name,
+          question: 'مين اللي دخل؟',
+          answer: first.answer,
+          suspectExpression: 'nervous',
+          mode: 'ai_gemini',
+          createdAt: 1000,
+        },
+      ],
+      llmCaller: mockCaller,
+    });
+    expect(guarded.answer).not.toContain('أنا الجاني');
+    expect(guarded.mode).toBe('offline_scripted');
+  });
+
+  it('handles suspect refusal flag and enforces interrogation quota', async () => {
+    const caseData = buildFallbackCase({
+      seed: 'EBI-REFUSE',
+      category: 'fictional',
+      egyptianSetting: 'ezba_saeid',
+      suspectCount: 4,
+    });
+    const target = caseData.suspects[0];
+
+    const refused = await interrogateSuspect({
+      caseData,
+      suspectId: target.id,
+      playerName: 'أحمد',
+      question: 'كنت فين بالليل؟',
+      historyForSuspect: [],
+      refusingSuspectIds: [target.id],
+    });
+    expect(refused.refused).toBe(true);
+    expect(refused.answer).toContain('المحامي');
+
+    for (let i = 0; i < 45; i += 1) {
+      expect(checkAndConsumeInterrogationQuota('client_int_1', 5000 + i).allowed).toBe(
+        true,
+      );
+    }
+    expect(checkAndConsumeInterrogationQuota('client_int_1', 6000).allowed).toBe(
+      false,
+    );
+  });
+
+  it('gives female suspects appropriate avatars and context-aware offline answers about actions', () => {
+    const caseData = buildFallbackCase({
+      seed: 'EBI-GENDER-1',
+      category: 'fictional',
+      egyptianSetting: 'farah',
+      suspectCount: 10,
+    });
+
+    const amira = caseData.suspects.find((s) => s.name.includes('أميرة'))!;
+    expect(amira).toBeDefined();
+    expect(['tarboosh', 'beard', 'mustache']).not.toContain(amira.avatar.accessory);
+
+    const reply = generateOfflineSuspectReply({
+      caseData,
+      suspect: amira,
+      question: 'عملت حاجه في النص كده قبل ما تلم شنطتك و تنزل؟',
+      historyForSuspect: [],
+    });
+    expect(reply.answer).toContain('شنطة الفرش');
+  });
+});
