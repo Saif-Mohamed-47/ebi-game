@@ -33,12 +33,12 @@ export function buildInterrogationSystemPrompt(params: {
   const historicalLock =
     caseData.category === 'real_old'
       ? suspect.isCulprit
-        ? `\nقضية حقيقية قديمة من cases.json (التزام تام بالوقائع — سياق الجاني فقط):
+        ? `\nقضية حقيقية قديمة من الأرشيف الموثّق (التزام تام بالوقائع — سياق الجاني فقط):
 - ملخص الواقعة الفعلي: ${caseData.incidentSummary}
 - الأدلة الفعلية: ${caseData.clues.map((c) => c.description).join(' | ')}
 - الحل الفعلي الموثق: ${caseData.solution.howItWasDone}
 - ممنوع تماماً تغيير أي واقعة أو تاريخ أو إضافة أسماء حقيقية.\n`
-        : `\nقضية حقيقية قديمة من cases.json (التزام تام بالوقائع):
+        : `\nقضية حقيقية قديمة من الأرشيف الموثّق (التزام تام بالوقائع):
 - ملخص الواقعة الفعلي: ${caseData.incidentSummary}
 - الأدلة الفعلية: ${caseData.clues.map((c) => c.description).join(' | ')}
 - ممنوع تماماً تغيير أي واقعة أو تاريخ أو إضافة أسماء حقيقية.\n`

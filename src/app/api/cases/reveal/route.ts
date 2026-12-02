@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { buildRevealPayload } from '@/lib/cases/case-sanitizer';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { parseJsonBodySafe } from '@/lib/security/http';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
@@ -25,13 +26,17 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = (await req.json()) as {
+    const parsedBody = await parseJsonBodySafe<{
       roomCode?: string;
       roomToken?: string;
       revealToken?: string;
       caseId?: string;
       caseSeal?: string | null;
-    };
+    }>(req);
+    if (!parsedBody.ok) {
+      return parsedBody.response;
+    }
+    const body = parsedBody.data;
 
     const roomCode = normalizeRoomCode(body.roomCode ?? '');
     if (!isValidRoomCode(roomCode)) {

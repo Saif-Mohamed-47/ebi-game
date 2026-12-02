@@ -1,3 +1,4 @@
+import { formatArabicClues } from '@/lib/format-arabic';
 import type { DifficultyProfile } from '@/types/game';
 
 export const MIN_SUSPECTS = 3;
@@ -41,6 +42,6 @@ export function computeDifficultyProfile(rawCount: number): DifficultyProfile {
     contradictionsCount,
     redHerringsCount,
     connectionsDepth,
-    summaryAr: `${cluesCount} أدلة • ${contradictionsCount} تناقضات • ${redHerringsCount} خيوط مضللة • ربط من ${connectionsDepth} خطوات`,
+    summaryAr: `${formatArabicClues(cluesCount)} • ${contradictionsCount} تناقضات • ${redHerringsCount} خيوط مضللة • ربط من ${connectionsDepth} خطوات`,
   };
 }

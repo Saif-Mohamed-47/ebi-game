@@ -131,13 +131,26 @@ export function validateGeneratedCaseStructure(
   }
 
   const seenSuspectIds = new Set<string>();
+  const seenSuspectNames = new Set<string>();
   for (const s of candidate.suspects) {
     if (!s.id || seenSuspectIds.has(s.id)) {
       errors.push(`Duplicate or missing suspect id: ${s.id}`);
     }
     seenSuspectIds.add(s.id);
+    const normName = s.name.trim().toLowerCase();
+    if (seenSuspectNames.has(normName)) {
+      errors.push(`Duplicate suspect name: ${s.name}`);
+    }
+    seenSuspectNames.add(normName);
     if (!s.name.trim() || !s.alibi.trim() || !s.role.trim()) {
       errors.push(`Suspect ${s.id} is missing name, role, or alibi.`);
+    }
+    if (/الشاهد رقم\s*\d+/i.test(s.name)) {
+      errors.push(`Suspect ${s.id} uses disallowed generic witness name: ${s.name}`);
+    }
+    const publicFields = `${s.name} ${s.role} ${s.personality} ${s.alibi} ${s.motive}`;
+    if (/(المتهم الرئيسي|الجاني الحقيقي|غير متورط|مرتبط مباشرة بحيلة)/.test(publicFields)) {
+      errors.push(`Suspect ${s.id} public fields leak culprit status.`);
     }
   }
 
@@ -147,8 +160,9 @@ export function validateGeneratedCaseStructure(
     }
   }
 
-  if (!Array.isArray(candidate.clues) || candidate.clues.length < 3) {
-    errors.push('Case must contain at least 3 clues.');
+  const minRequiredClues = Math.max(5, Math.max(3, candidate.suspects.length) - 2);
+  if (!Array.isArray(candidate.clues) || candidate.clues.length < minRequiredClues) {
+    errors.push(`Case must contain at least ${minRequiredClues} clues.`);
   } else {
     const round1Clues = candidate.clues.filter((c) => c.round === 1);
     if (round1Clues.length === 0) {

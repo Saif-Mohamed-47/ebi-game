@@ -7,6 +7,8 @@ import { POST as revealCaseRoute } from '@/app/api/cases/reveal/route';
 import { POST as hintsRoute } from '@/app/api/hints/route';
 import { POST as interrogateRoute } from '@/app/api/interrogate/route';
 import { GET as getRoomsRoute, POST as roomsRoute } from '@/app/api/rooms/route';
+import { getEnabledRealOldCases, loadCasesDatabase } from '@/lib/cases-loader';
+import { adaptHistoricalCaseOffline } from '@/lib/cases/case-engine';
 import { resetAiHealthCacheForTests } from '@/lib/llm/provider';
 import { buildFallbackCase } from '@/data/fallback-cases';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
@@ -71,7 +73,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
 
   it('requires host roomToken for /api/cases/generate, hides solution, and gates /api/cases/reveal until after voting', async () => {
     const room = createInitialRoomState({
-      code: 'SECR',
+      code: 'SECRAB',
       mode: 'online',
       hostPlayer: {
         id: 'host-1',
@@ -85,7 +87,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     const createRes = await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {
         action: 'create',
-        code: 'SECR',
+        code: 'SECRAB',
         room,
       }),
     );
@@ -99,7 +101,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     // 2. Non-host / missing token cannot generate cases
     const unauthGen = await generateCaseRoute(
       makeJsonReq('http://localhost/api/cases/generate', {
-        roomCode: 'SECR',
+        roomCode: 'SECRAB',
         seed: 'EBI-TEST-SEED',
         forceFallback: true,
       }),
@@ -110,7 +112,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     const joinRes = await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {
         action: 'join',
-        code: 'SECR',
+        code: 'SECRAB',
         player: { id: 'guest-2', name: 'سارة', avatar: DEFAULT_AVATAR_CONFIG },
       }),
     );
@@ -119,7 +121,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
 
     const guestGen = await generateCaseRoute(
       makeJsonReq('http://localhost/api/cases/generate', {
-        roomCode: 'SECR',
+        roomCode: 'SECRAB',
         roomToken: joinJson.roomToken,
         seed: 'EBI-TEST-SEED',
         forceFallback: true,
@@ -130,7 +132,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     // 4. Host generates case -> gets sanitized public case + encrypted caseSeal, ZERO solution fields
     const genRes = await generateCaseRoute(
       makeJsonReq('http://localhost/api/cases/generate', {
-        roomCode: 'SECR',
+        roomCode: 'SECRAB',
         roomToken: createJson.roomToken,
         seed: 'EBI-TEST-SEED',
         category: 'fictional',
@@ -142,7 +144,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     expect(genRes.status).toBe(200);
     const genJson = (await genRes.json()) as {
       ok: boolean;
-      caseData: Record<string, unknown> & { id: string };
+      caseData: Record<string, unknown> & { id: string; suspects: Array<{ id: string }> };
       caseSeal: string;
     };
     expect(genJson.ok).toBe(true);
@@ -154,7 +156,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     // 5. Attempting reveal BEFORE voting must fail with 403
     const earlyReveal = await revealCaseRoute(
       makeJsonReq('http://localhost/api/cases/reveal', {
-        roomCode: 'SECR',
+        roomCode: 'SECRAB',
         roomToken: createJson.roomToken,
         caseId: genJson.caseData.id,
         caseSeal: genJson.caseSeal,
@@ -163,11 +165,41 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     );
     expect(earlyReveal.status).toBe(403);
 
-    // 6. Attempting to close voting with 0 votes must fail with 400
+    // 6. Start voting (guest blocked with 403, host succeeds)
+    const guestStartVote = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'start_voting',
+        code: 'SECRAB',
+        roomToken: joinJson.roomToken,
+      }),
+    );
+    expect(guestStartVote.status).toBe(403);
+
+    // Sync activeCase briefly as host first so server has suspects list for server-validated voting
+    const hostSyncOk = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'sync',
+        code: 'SECRAB',
+        roomToken: createJson.roomToken,
+        room: { ...room, activeCase: genJson.caseData },
+      }),
+    );
+    expect(hostSyncOk.status).toBe(200);
+
+    const hostStartVote = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'start_voting',
+        code: 'SECRAB',
+        roomToken: createJson.roomToken,
+      }),
+    );
+    expect(hostStartVote.status).toBe(200);
+
+    // 7. Attempting to close voting with 0 votes must fail with 400
     const zeroVoteClose = await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {
         action: 'close_voting',
-        code: 'SECR',
+        code: 'SECRAB',
         roomToken: createJson.roomToken,
         caseId: genJson.caseData.id,
         votesCount: 0,
@@ -176,14 +208,37 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     );
     expect(zeroVoteClose.status).toBe(400);
 
-    // 7. After voting with recorded votes, host closes voting -> reveal endpoint returns 200 with full solution
+    // Cast valid votes via server-enforced cast_vote (rejects impersonation with 403)
+    const impersonateVote = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'cast_vote',
+        code: 'SECRAB',
+        roomToken: joinJson.roomToken,
+        playerId: 'host-1',
+        suspectId: genJson.caseData.suspects[0].id,
+      }),
+    );
+    expect(impersonateVote.status).toBe(403);
+
+    const realGuestVote = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'cast_vote',
+        code: 'SECRAB',
+        roomToken: joinJson.roomToken,
+        playerId: 'guest-2',
+        suspectId: genJson.caseData.suspects[0].id,
+      }),
+    );
+    expect(realGuestVote.status).toBe(200);
+
+    // 8. After voting with recorded votes, host closes voting -> reveal endpoint returns 200 with full solution
     const closeRes = await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {
         action: 'close_voting',
-        code: 'SECR',
+        code: 'SECRAB',
         roomToken: createJson.roomToken,
         caseId: genJson.caseData.id,
-        votesCount: 2,
+        votesCount: 1,
         eligibleVotersCount: 2,
       }),
     );
@@ -193,7 +248,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
 
     const revealRes = await revealCaseRoute(
       makeJsonReq('http://localhost/api/cases/reveal', {
-        roomCode: 'SECR',
+        roomCode: 'SECRAB',
         roomToken: joinJson.roomToken,
         revealToken: closeJson.revealToken,
         caseId: genJson.caseData.id,
@@ -295,7 +350,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
   it('guarantees zero pre-reveal API endpoint response leaks culprit or solution fields', async () => {
     resetAiHealthCacheForTests();
     const room = createInitialRoomState({
-      code: 'APIL',
+      code: 'APILXY',
       mode: 'online',
       hostPlayer: {
         id: 'host-api',
@@ -308,7 +363,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     const createRes = await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {
         action: 'create',
-        code: 'APIL',
+        code: 'APILXY',
         room,
       }),
     );
@@ -316,7 +371,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
 
     const genRes = await generateCaseRoute(
       makeJsonReq('http://localhost/api/cases/generate', {
-        roomCode: 'APIL',
+        roomCode: 'APILXY',
         roomToken,
         seed: 'EBI-LEAK-CHECK',
         category: 'fictional',
@@ -332,15 +387,18 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     };
 
     const getRoomRes = await getRoomsRoute(
-      new NextRequest('http://localhost/api/rooms?code=APIL', {
-        headers: { 'x-forwarded-for': '203.0.113.10' },
+      new NextRequest('http://localhost/api/rooms?code=APILXY', {
+        headers: {
+          'x-forwarded-for': '203.0.113.10',
+          'x-ebi-room-token': roomToken,
+        },
       }),
     );
     const getRoomText = await getRoomRes.text();
 
     const intRes = await interrogateRoute(
       makeJsonReq('http://localhost/api/interrogate', {
-        roomCode: 'APIL',
+        roomCode: 'APILXY',
         roomToken,
         caseId: genObj.caseData.id,
         caseSeal: genObj.caseSeal,
@@ -355,7 +413,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     const previewRes = await hintsRoute(
       makeJsonReq('http://localhost/api/hints', {
         action: 'preview',
-        roomCode: 'APIL',
+        roomCode: 'APILXY',
         roomToken,
         caseId: genObj.caseData.id,
         caseSeal: genObj.caseSeal,
@@ -395,6 +453,198 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       expect(lower).not.toContain('isculprit');
       expect(lower).not.toContain('howitwasdone');
       expect(lower).not.toContain('telltaleflaw');
+    }
+  });
+
+  it('enforces sync host-token auth, GET player-token auth, bad-code brute-force rate limits (10/min), and HTTP 400 on malformed/empty JSON', async () => {
+    const room = createInitialRoomState({
+      code: 'AUTHXY',
+      mode: 'online',
+      hostPlayer: { id: 'h-1', name: 'كريم', avatar: DEFAULT_AVATAR_CONFIG },
+    });
+
+    const createRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'create',
+        code: 'AUTHXY',
+        room,
+      }),
+    );
+    const { roomToken: hostToken } = (await createRes.json()) as { roomToken: string };
+
+    const joinRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'join',
+        code: 'AUTHXY',
+        player: { id: 'g-1', name: 'منة', avatar: DEFAULT_AVATAR_CONFIG },
+      }),
+    );
+    const { roomToken: guestToken } = (await joinRes.json()) as { roomToken: string };
+
+    // sync without token or with guest token must return 403
+    expect(
+      (
+        await roomsRoute(
+          makeJsonReq('http://localhost/api/rooms', {
+            action: 'sync',
+            code: 'AUTHXY',
+            room,
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await roomsRoute(
+          makeJsonReq('http://localhost/api/rooms', {
+            action: 'sync',
+            code: 'AUTHXY',
+            roomToken: guestToken,
+            room,
+          }),
+        )
+      ).status,
+    ).toBe(403);
+
+    // Host cannot skip voting to reveal directly via sync (403)
+    expect(
+      (
+        await roomsRoute(
+          makeJsonReq('http://localhost/api/rooms', {
+            action: 'sync',
+            code: 'AUTHXY',
+            roomToken: hostToken,
+            room: { ...room, phase: 'reveal' },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+
+    // Valid host sync returns 200
+    expect(
+      (
+        await roomsRoute(
+          makeJsonReq('http://localhost/api/rooms', {
+            action: 'sync',
+            code: 'AUTHXY',
+            roomToken: hostToken,
+            room,
+          }),
+        )
+      ).status,
+    ).toBe(200);
+
+    // GET /api/rooms rejects missing/foreign tokens (403) and accepts member token (200)
+    expect(
+      (
+        await getRoomsRoute(
+          new NextRequest('http://localhost/api/rooms?code=AUTHXY', {
+            headers: { 'x-forwarded-for': '203.0.113.10' },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await getRoomsRoute(
+          new NextRequest('http://localhost/api/rooms?code=AUTHXY', {
+            headers: {
+              'x-forwarded-for': '203.0.113.10',
+              'x-ebi-room-token': guestToken,
+            },
+          }),
+        )
+      ).status,
+    ).toBe(200);
+
+    // Brute-force wrong code join limit: 10 attempts per min -> 11th returns 429
+    for (let i = 0; i < 10; i += 1) {
+      const missRes = await roomsRoute(
+        new NextRequest('http://localhost/api/rooms', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.88',
+          },
+          body: JSON.stringify({
+            action: 'join',
+            code: 'ZZZZZZ',
+            player: { id: 'x', name: 'متسلل', avatar: DEFAULT_AVATAR_CONFIG },
+          }),
+        }),
+      );
+      expect(missRes.status).toBe(404);
+    }
+    const blockedJoin = await roomsRoute(
+      new NextRequest('http://localhost/api/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': '198.51.100.88',
+        },
+        body: JSON.stringify({
+          action: 'join',
+          code: 'ZZZZZZ',
+          player: { id: 'x', name: 'متسلل', avatar: DEFAULT_AVATAR_CONFIG },
+        }),
+      }),
+    );
+    expect(blockedJoin.status).toBe(429);
+
+    // Empty body or invalid JSON across all POST routes returns 400 (never 500)
+    for (const [handler, url] of [
+      [roomsRoute, 'http://localhost/api/rooms'],
+      [generateCaseRoute, 'http://localhost/api/cases/generate'],
+      [revealCaseRoute, 'http://localhost/api/cases/reveal'],
+      [interrogateRoute, 'http://localhost/api/interrogate'],
+      [hintsRoute, 'http://localhost/api/hints'],
+    ] as const) {
+      const emptyRes = await handler(
+        new NextRequest(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.99' },
+          body: '',
+        }),
+      );
+      expect(emptyRes.status).toBe(400);
+
+      const badJsonRes = await handler(
+        new NextRequest(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.99' },
+          body: '{broken-json',
+        }),
+      );
+      expect(badJsonRes.status).toBe(400);
+    }
+  });
+
+  it('strips all culprit hints from real_old historical cases before reveal', () => {
+    const db = loadCasesDatabase();
+    const enabled = getEnabledRealOldCases(db);
+    expect(enabled.length).toBeGreaterThan(0);
+
+    for (const record of enabled) {
+      const fullHist = adaptHistoricalCaseOffline({
+        record,
+        seed: `HIST-AUDIT-${record.id}`,
+        suspectCount: 6,
+      });
+      const sanitized = sanitizeCaseForClient(fullHist);
+
+      for (const s of sanitized.suspects) {
+        expect(s.name).not.toContain('المتهم الرئيسي');
+        expect(s.name).not.toContain('الجاني');
+        expect(s.name).not.toContain('(');
+        expect(s.motive).not.toContain('غير متورط');
+        expect(s.motive).not.toContain('مرتبط مباشرة بحيلة');
+        expect(s.alibi).not.toContain('يدّعي');
+        expect(record.summary_ar).not.toContain(s.name.split(' ')[0]);
+      }
+
+      const serialized = JSON.stringify(sanitized);
+      expect(serialized).not.toContain('culprit');
+      expect(serialized).not.toContain('isCulprit');
     }
   });
 });

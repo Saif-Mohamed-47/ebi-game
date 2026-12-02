@@ -4,12 +4,15 @@ import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import { clampSuspectCount } from '@/lib/difficulty';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
+import { parseJsonBodySafe } from '@/lib/security/http';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
   getClientIpKey,
 } from '@/lib/security/rate-limit';
 import {
+  getRoomUsedCaseTemplates,
+  recordRoomUsedCaseTemplate,
   sealCaseForServer,
   verifyRoomSessionToken,
 } from '@/lib/security/server-vault';
@@ -44,7 +47,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = (await req.json()) as {
+    const parsedBody = await parseJsonBodySafe<{
       roomCode?: string;
       roomToken?: string;
       seed?: string;
@@ -52,14 +55,19 @@ export async function POST(req: NextRequest) {
       egyptianSetting?: string;
       suspectCount?: number;
       preferredHistoricalCaseId?: string;
+      excludeCaseIds?: string[];
       forceFallback?: boolean;
       bypassCache?: boolean;
-    };
+    }>(req);
+    if (!parsedBody.ok) {
+      return parsedBody.response;
+    }
+    const body = parsedBody.data;
 
     const roomCode = normalizeRoomCode(body.roomCode ?? '');
     if (!isValidRoomCode(roomCode)) {
       return NextResponse.json(
-        { ok: false, error: 'كود الغرفة مطلوب ومكون من 4 حروف.' },
+        { ok: false, error: 'كود الغرفة مطلوب ومكون من 6 حروف.' },
         { status: 400 },
       );
     }
@@ -95,16 +103,31 @@ export async function POST(req: NextRequest) {
 
     const suspectCount = clampSuspectCount(Number(body.suspectCount ?? 5));
 
+    const clientExcluded = Array.isArray(body.excludeCaseIds)
+      ? body.excludeCaseIds
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .slice(0, 40)
+      : [];
+    const combinedExcluded = Array.from(
+      new Set([...getRoomUsedCaseTemplates(roomCode), ...clientExcluded]),
+    );
+
     const fullCase = await generateOrLoadCase({
       seed,
       category,
       egyptianSetting,
       suspectCount,
       preferredHistoricalCaseId: body.preferredHistoricalCaseId,
+      excludeCaseIds: combinedExcluded,
       forceFallback: Boolean(body.forceFallback),
       bypassCache: Boolean(body.bypassCache),
       clientKey,
     });
+
+    const fallbackMatch = fullCase.id.match(/^(FB-[A-Z]+-\d+)/);
+    const usedTemplateId =
+      fullCase.historicalMeta?.sourceCaseId ?? fallbackMatch?.[1] ?? null;
+    recordRoomUsedCaseTemplate(roomCode, usedTemplateId);
 
     // Store complete case on server only & seal ciphertext for stateless serverless hops
     const caseSeal = sealCaseForServer(fullCase, roomCode);

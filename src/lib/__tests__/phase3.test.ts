@@ -147,7 +147,7 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
       suspect: innocent,
       historyForSuspect: [],
     });
-    expect(innocentPrompt).toContain('قضية حقيقية قديمة من cases.json');
+    expect(innocentPrompt).toContain('قضية حقيقية قديمة من الأرشيف الموثّق');
     expect(innocentPrompt).toContain('ممنوع تماماً تغيير أي واقعة');
     expect(innocentPrompt).not.toContain(histCase.solution.howItWasDone);
 
@@ -156,7 +156,7 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
       suspect: culprit,
       historyForSuspect: [],
     });
-    expect(culpritPrompt).toContain('قضية حقيقية قديمة من cases.json');
+    expect(culpritPrompt).toContain('قضية حقيقية قديمة من الأرشيف الموثّق');
     expect(culpritPrompt).toContain(histCase.solution.howItWasDone);
     expect(culpritPrompt).toContain('ممنوع تماماً تغيير أي واقعة');
   });

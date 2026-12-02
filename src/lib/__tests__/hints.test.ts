@@ -37,7 +37,7 @@ describe('Fix 2 Hints API & Confirm/Cancel Safety', () => {
 
   it('completes preview + confirm via /api/hints using roomToken and server caseSeal without exposing solution on client', async () => {
     const hostRoom = createInitialRoomState({
-      code: 'HNTX',
+      code: 'HNTXAB',
       mode: 'single_phone',
       hostPlayer: {
         id: 'host-hint',
@@ -50,7 +50,7 @@ describe('Fix 2 Hints API & Confirm/Cancel Safety', () => {
     const createRes = await roomsRoute(
       makePost('http://localhost/api/rooms', {
         action: 'create',
-        code: 'HNTX',
+        code: 'HNTXAB',
         room: hostRoom,
       }),
     );
@@ -58,7 +58,7 @@ describe('Fix 2 Hints API & Confirm/Cancel Safety', () => {
 
     const genRes = await generateCaseRoute(
       makePost('http://localhost/api/cases/generate', {
-        roomCode: 'HNTX',
+        roomCode: 'HNTXAB',
         roomToken,
         seed: 'EBI-HINT-API-1',
         category: 'fictional',
@@ -77,7 +77,7 @@ describe('Fix 2 Hints API & Confirm/Cancel Safety', () => {
     const badPreview = await hintsRoute(
       makePost('http://localhost/api/hints', {
         action: 'preview',
-        roomCode: 'HNTX',
+        roomCode: 'HNTXAB',
         caseId: genJson.caseData.id,
         caseSeal: genJson.caseSeal,
         tier: 1,
@@ -89,7 +89,7 @@ describe('Fix 2 Hints API & Confirm/Cancel Safety', () => {
     const previewRes = await hintsRoute(
       makePost('http://localhost/api/hints', {
         action: 'preview',
-        roomCode: 'HNTX',
+        roomCode: 'HNTXAB',
         roomToken,
         caseId: genJson.caseData.id,
         caseSeal: genJson.caseSeal,
@@ -113,7 +113,7 @@ describe('Fix 2 Hints API & Confirm/Cancel Safety', () => {
     const confirmRes = await hintsRoute(
       makePost('http://localhost/api/hints', {
         action: 'confirm',
-        roomCode: 'HNTX',
+        roomCode: 'HNTXAB',
         roomToken,
         caseId: genJson.caseData.id,
         caseSeal: genJson.caseSeal,

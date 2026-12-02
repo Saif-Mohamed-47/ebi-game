@@ -182,10 +182,13 @@ async function callGeminiSingleAttempt<T>(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
+      const isHardQuotaExhausted =
+        res.status === 429 &&
+        /(exceeded your current quota|free_tier_requests|limit:\s*0)/i.test(errText);
       return {
         status: res.status,
-        retryable: isRetryableHttpStatus(res.status),
-        errorMessage: `Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        retryable: !isHardQuotaExhausted && isRetryableHttpStatus(res.status),
+        errorMessage: `Gemini HTTP ${res.status} (${model}): ${errText.slice(0, 220)}`,
       };
     }
 
@@ -218,8 +221,9 @@ async function callGeminiJson<T>(
     new Set(
       [
         configured,
+        'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
         'gemini-3-flash-preview',
-        'gemini-2.5-flash',
       ].filter((m): m is string => Boolean(m)),
     ),
   );
@@ -231,7 +235,7 @@ async function callGeminiJson<T>(
   let lastErr = 'Gemini request failed.';
   for (let idx = 0; idx < candidateModels.length; idx += 1) {
     const model = candidateModels[idx];
-    // Retry primary model with exponential backoff; secondary Gemini model gets a single fallback try
+    // Retry primary model with exponential backoff; secondary Gemini models get a fast fallback try
     const modelRetries = idx === 0 ? maxRetries : 0;
     const result = await runWithBackoffRetries<T>(
       () => callGeminiSingleAttempt<T>(model, apiKey, options),
@@ -246,6 +250,7 @@ async function callGeminiJson<T>(
       return result.data;
     }
     lastErr = result.errorMessage ?? lastErr;
+    console.warn(`[EBI Gemini] model "${model}" failed: ${lastErr}`);
   }
 
   throw new Error(lastErr);
@@ -375,6 +380,9 @@ export async function checkAiReadiness(options?: {
 
   const providers = getAvailableProviders();
   if (providers.length === 0) {
+    console.warn(
+      '[EBI AI Health] Unavailable: Neither GEMINI_API_KEY nor GROQ_API_KEY is configured in environment variables.',
+    );
     const result: AiReadinessResult = {
       ready: false,
       status: 'unavailable',
@@ -397,7 +405,7 @@ export async function checkAiReadiness(options?: {
         systemPrompt: 'Return {"ok":true} as JSON only.',
         userPrompt: '{"ping":1}',
         temperature: 0,
-        maxTokens: 64,
+        maxTokens: 256,
         timeoutMs: pingTimeout,
         maxRetries: 0,
       };
@@ -420,10 +428,17 @@ export async function checkAiReadiness(options?: {
       globalForHealth.__ebiAiHealthCache = result;
       return result;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[EBI AI Health] provider="${provider}" failed:`, msg);
       lastErr = err;
     }
   }
 
+  const unavailableReason =
+    lastErr instanceof Error ? lastErr.message : String(lastErr ?? 'unknown');
+  console.warn(
+    `[EBI AI Health] Unavailable after checking [${providers.join(', ')}]: ${unavailableReason}`,
+  );
   const unavailable: AiReadinessResult = {
     ready: false,
     status: 'unavailable',

@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { getArabicPointsLabelOnly } from '@/lib/format-arabic';
 import { computeGameScoreSummary } from '@/lib/scoring/scoring';
 import { generateResultShareCardPng } from '@/lib/share/result-card-canvas';
 import type { GeneratedCase } from '@/types/cases';
@@ -483,7 +484,9 @@ export const StagedRevealPanel: React.FC<StagedRevealPanelProps> = ({
                       <div className="font-mono text-xl font-black text-amber-300">
                         {entry.totalPoints}
                       </div>
-                      <div className="text-[10px] text-slate-400">نقطة</div>
+                      <div className="text-[10px] text-slate-400">
+                        {getArabicPointsLabelOnly(entry.totalPoints)}
+                      </div>
                     </div>
                   </div>
                 ))}

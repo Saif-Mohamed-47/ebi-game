@@ -1,6 +1,7 @@
 'use client';
 
 import { avatarSvgToDataUrl } from '@/lib/avatar-svg';
+import { formatArabicPoints } from '@/lib/format-arabic';
 import type { GeneratedCase } from '@/types/cases';
 import type { GameScoreSummary } from '@/types/game';
 
@@ -236,7 +237,7 @@ export async function generateResultShareCardPng(params: {
     ctx.textAlign = 'left';
     ctx.fillStyle = '#fbbf24';
     ctx.font = '900 28px Cairo, sans-serif';
-    ctx.fillText(`${entry.totalPoints} نقطة`, 112, rowY + 50);
+    ctx.fillText(formatArabicPoints(entry.totalPoints), 112, rowY + 50);
   });
 
   // Footer

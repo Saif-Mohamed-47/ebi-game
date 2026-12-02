@@ -119,7 +119,7 @@ export default function HomePage() {
 
     const normalized = normalizeRoomCode(joinCode);
     if (!isValidRoomCode(normalized)) {
-      setErrorMsg('كود الغرفة لازم يكون 4 حروف إنجليزية بالظبط (مثال: KMPW).');
+      setErrorMsg('كود الغرفة لازم يكون 6 حروف إنجليزية بالظبط (مثال: KMPWRT).');
       return;
     }
     router.push(`/room/${normalized}?mode=online&join=1`);
@@ -278,7 +278,7 @@ export default function HomePage() {
                 <div>
                   <div className="text-base font-black">افتح غرفة بكود</div>
                   <p className="mt-1 text-xs font-bold text-slate-900/80">
-                    كل واحد من موبايله بكود من 4 حروف
+                    كل واحد من موبايله بكود من 6 حروف
                   </p>
                 </div>
               </button>
@@ -323,15 +323,15 @@ export default function HomePage() {
                 type="text"
                 inputMode="text"
                 autoCapitalize="characters"
-                maxLength={4}
+                maxLength={6}
                 value={joinCode}
                 onChange={(e) => {
                   setJoinCode(normalizeRoomCode(e.target.value));
                   if (errorMsg) setErrorMsg('');
                 }}
-                placeholder="ABCD"
+                placeholder="KMPWRT"
                 dir="ltr"
-                className="w-full rounded-2xl border-2 border-dashed border-amber-500/45 bg-slate-950 px-4 py-3 text-center font-mono text-2xl font-black tracking-[0.4em] text-amber-300 placeholder:tracking-normal placeholder:text-slate-600 focus:border-amber-400 focus:outline-none sm:w-48"
+                className="w-full rounded-2xl border-2 border-dashed border-amber-500/45 bg-slate-950 px-4 py-3 text-center font-mono text-xl font-black tracking-[0.28em] text-amber-300 placeholder:tracking-normal placeholder:text-slate-600 focus:border-amber-400 focus:outline-none sm:w-52"
               />
               <button
                 type="submit"

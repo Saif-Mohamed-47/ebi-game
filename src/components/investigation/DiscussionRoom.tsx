@@ -15,6 +15,7 @@ import {
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
+import { formatArabicPoints } from '@/lib/format-arabic';
 import type { ClientCaseData } from '@/types/cases';
 import type {
   HintRecord,
@@ -210,7 +211,7 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
             <span className="font-bold">تكاليف التلميحات النشطة:</span>
             {investigation.roomPointsPenalty > 0 && (
               <span className="rounded-full bg-red-950/80 px-2.5 py-0.5 font-bold">
-                خصم {investigation.roomPointsPenalty} نقطة من الغرفة
+                خصم {formatArabicPoints(investigation.roomPointsPenalty)} من الغرفة
               </span>
             )}
             {investigation.lostClueIds.length > 0 && (

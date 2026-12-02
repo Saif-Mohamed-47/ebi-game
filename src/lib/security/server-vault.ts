@@ -44,11 +44,37 @@ interface SealedCaseEnvelope {
 const globalForVault = globalThis as unknown as {
   __ebiSecretKey?: Buffer;
   __ebiCaseVault?: Map<string, VaultCaseEntry>;
+  __ebiRoomUsedCases?: Map<string, Set<string>>;
 };
 
 const caseVault =
   globalForVault.__ebiCaseVault ?? new Map<string, VaultCaseEntry>();
 globalForVault.__ebiCaseVault = caseVault;
+
+const roomUsedCases =
+  globalForVault.__ebiRoomUsedCases ?? new Map<string, Set<string>>();
+globalForVault.__ebiRoomUsedCases = roomUsedCases;
+
+export function getRoomUsedCaseTemplates(roomCode: string): string[] {
+  const key = roomCode.trim().toUpperCase();
+  const set = roomUsedCases.get(key);
+  return set ? Array.from(set) : [];
+}
+
+export function recordRoomUsedCaseTemplate(
+  roomCode: string,
+  templateId?: string | null,
+): void {
+  const cleanId = templateId?.trim();
+  if (!cleanId) return;
+  const key = roomCode.trim().toUpperCase();
+  let set = roomUsedCases.get(key);
+  if (!set) {
+    set = new Set<string>();
+    roomUsedCases.set(key, set);
+  }
+  set.add(cleanId);
+}
 
 function getServerSecretBytes(): Buffer {
   const configuredSecret =
@@ -292,4 +318,7 @@ export function verifyRevealAuthorizationToken(params: {
 
 export function resetServerVaultForTests(): void {
   caseVault.clear();
+  roomUsedCases.clear();
+  const g = globalThis as unknown as { __ebiRoomsStore?: Map<string, unknown> };
+  g.__ebiRoomsStore?.clear();
 }

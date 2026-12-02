@@ -115,7 +115,7 @@ export function buildHintPreviewOffer(params: {
       : {
           type: 'room_points_penalty',
           titleAr: 'خصم نقاط استعانة',
-          descriptionAr: 'خصم 1 نقطة من رصيد الغرفة في لوحة الترتيب.',
+          descriptionAr: 'خصم نقطة واحدة من رصيد الغرفة في لوحة الترتيب.',
           pointsPenalty: 1,
           timeCutSeconds: 0,
         };
@@ -127,7 +127,7 @@ export function buildHintPreviewOffer(params: {
       consequence = {
         type: 'suspect_lawyer',
         titleAr: 'المشتبه فيه جاب محامي!',
-        descriptionAr: `"${targetSuspect.name}" اتنبه إنكم بتضغطوا عليه وجاب محامي: هيرفض يتكلم في الدور الجاي + خصم 2 نقطة من الغرفة.`,
+        descriptionAr: `"${targetSuspect.name}" اتنبه إنكم بتضغطوا عليه وجاب محامي: هيرفض يتكلم في الدور الجاي + خصم نقطتين من الغرفة.`,
         pointsPenalty: 2,
         timeCutSeconds: 0,
         affectedSuspectId: targetSuspect.id,
@@ -137,7 +137,7 @@ export function buildHintPreviewOffer(params: {
       consequence = {
         type: 'clue_lost',
         titleAr: 'دليل بيبرد ويضيع!',
-        descriptionAr: `عشان نجيب التلميح ده بسرعة، الدليل "${disposableClue.title}" هيبرد ويتمسح من اللوحة + خصم 2 نقطة من الغرفة.`,
+        descriptionAr: `عشان نجيب التلميح ده بسرعة، الدليل "${disposableClue.title}" هيبرد ويتمسح من اللوحة + خصم نقطتين من الغرفة.`,
         pointsPenalty: 2,
         timeCutSeconds: 0,
         affectedClueId: disposableClue.id,
@@ -148,7 +148,7 @@ export function buildHintPreviewOffer(params: {
         type: 'time_cut',
         titleAr: 'تأخير إداري وضغط وقت',
         descriptionAr:
-          'خصم 40 ثانية من وقت النقاش + خصم 2 نقطة من رصيد الغرفة بالكامل.',
+          'خصم 40 ثانية من وقت النقاش + خصم نقطتين من رصيد الغرفة بالكامل.',
         pointsPenalty: 2,
         timeCutSeconds: 40,
       };

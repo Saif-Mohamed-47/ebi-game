@@ -15,6 +15,8 @@ export interface RoomTransportOptions {
   code: string;
   localPlayerId: string;
   isSinglePhone: boolean;
+  getRoomToken?: () => string | null;
+  onTokenReceived?: (token: string) => void;
   onMessage: (msg: RoomWireMessage) => void;
   onStatusChange?: (status: ConnectionStatus, mode: TransportMode) => void;
 }
@@ -50,10 +52,17 @@ export function loadRoomSnapshotLocal(code: string): RoomState | null {
   }
 }
 
-export async function fetchRoomFromLocalServer(code: string): Promise<RoomState | null> {
+export async function fetchRoomFromLocalServer(
+  code: string,
+  roomToken?: string | null,
+): Promise<RoomState | null> {
+  if (!roomToken) return null;
   try {
     const res = await fetch(`/api/rooms?code=${encodeURIComponent(code)}`, {
       cache: 'no-store',
+      headers: {
+        'x-ebi-room-token': roomToken,
+      },
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { ok?: boolean; room?: RoomState | null };
@@ -67,10 +76,18 @@ export async function fetchRoomFromLocalServer(code: string): Promise<RoomState 
  * Connects a room to either:
  * 1) Single-device local mode (pass-and-play)
  * 2) Supabase Realtime Broadcast + Presence (when env keys exist)
- * 3) Local Server (/api/rooms) + BroadcastChannel fallback (works across tabs, Incognito, and local browsers)
+ * 3) Authenticated Local Server (/api/rooms) + BroadcastChannel fallback
  */
 export function connectRoomTransport(options: RoomTransportOptions): RoomTransportHandle {
-  const { code, localPlayerId, isSinglePhone, onMessage, onStatusChange } = options;
+  const {
+    code,
+    localPlayerId,
+    isSinglePhone,
+    getRoomToken,
+    onTokenReceived,
+    onMessage,
+    onStatusChange,
+  } = options;
 
   if (isSinglePhone) {
     onStatusChange?.('connected', 'single_device');
@@ -132,7 +149,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
     };
   }
 
-  // Fallback: BroadcastChannel (same-profile instant) + /api/rooms polling (cross-browser / Incognito / LAN)
+  // Fallback: BroadcastChannel (same-profile instant) + authenticated /api/rooms polling
   onStatusChange?.('connected', 'local_broadcast');
   const bc =
     typeof window !== 'undefined' && 'BroadcastChannel' in window
@@ -154,7 +171,9 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
 
   const pollServerRoom = async () => {
     if (disposed) return;
-    const serverRoom = await fetchRoomFromLocalServer(code);
+    const token = getRoomToken?.() ?? null;
+    if (!token) return;
+    const serverRoom = await fetchRoomFromLocalServer(code, token);
     if (disposed || !serverRoom) return;
     const hash = `${serverRoom.updatedAt}:${serverRoom.players.length}:${serverRoom.phase}:${serverRoom.hostId}`;
     if (hash !== lastSeenHash) {
@@ -183,30 +202,47 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
       bc?.postMessage(msg);
       if (typeof window === 'undefined') return;
 
+      const token = getRoomToken?.() ?? null;
+
       try {
         if (msg.type === 'room:state') {
+          if (!token) return;
           lastSeenHash = `${msg.room.updatedAt}:${msg.room.players.length}:${msg.room.phase}:${msg.room.hostId}`;
           await fetch('/api/rooms', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-ebi-room-token': token,
+            },
             body: JSON.stringify({
               action: 'sync',
               code,
               room: msg.room,
+              roomToken: token,
             }),
           });
         } else if (msg.type === 'player:upsert') {
           const res = await fetch('/api/rooms', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { 'x-ebi-room-token': token } : {}),
+            },
             body: JSON.stringify({
               action: 'join',
               code,
+              roomToken: token ?? undefined,
               player: msg.player,
             }),
           });
           if (res.ok) {
-            const payload = (await res.json()) as { room?: RoomState | null };
+            const payload = (await res.json()) as {
+              room?: RoomState | null;
+              roomToken?: string;
+            };
+            if (payload.roomToken) {
+              onTokenReceived?.(payload.roomToken);
+            }
             if (payload.room) {
               onMessage({
                 type: 'room:state',
@@ -216,12 +252,17 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
             }
           }
         } else if (msg.type === 'player:leave') {
+          if (!token) return;
           await fetch('/api/rooms', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-ebi-room-token': token,
+            },
             body: JSON.stringify({
               action: 'leave',
               code,
+              roomToken: token,
               playerId: msg.playerId,
             }),
           });

@@ -105,25 +105,34 @@ function normalizeClues(rawClues: RawAiCasePayload['clues']): CaseClue[] {
   });
 }
 
+function sanitizePublicSuspectName(rawName: string): string {
+  return rawName
+    .replace(/\((?:المتهم الرئيسي|الجاني|البريء|المشتبه الرئيسي)[^)]*\)/gi, '')
+    .trim();
+}
+
 function normalizeSuspects(
   rawSuspects: RawAiCasePayload['suspects'],
   seed: string,
 ): CaseSuspect[] {
   return (rawSuspects ?? []).map((s, idx) => {
     const id = s.id?.trim() || `s${idx + 1}`;
+    const cleanName = sanitizePublicSuspectName(
+      s.name?.trim() || `مشتبه فيه ${idx + 1}`,
+    );
     return {
       id,
-      name: s.name?.trim() || `مشتبه فيه ${idx + 1}`,
+      name: cleanName || `مشتبه فيه ${idx + 1}`,
       role: s.role?.trim() || 'حاضر في المكان',
       personality: s.personality?.trim() || 'متحفظ وحذر في الكلام.',
-      alibi: s.alibi?.trim() || 'يقول إنه كان بعيد عن مكان الواقعة.',
-      motive: s.motive?.trim() || 'خلاف قديم بسيط.',
+      alibi: s.alibi?.trim() || 'كنت بعيد عن مكان الواقعة وفيه ناس شافتني.',
+      motive: s.motive?.trim() || 'خلاف قديم على حسابات ومصالح مؤجلة.',
       secret: s.secret?.trim() || 'يخفي تفصيلة شخصية محرجة.',
       isCulprit: Boolean(s.isCulprit),
       telltaleFlaw: s.telltaleFlaw?.trim() || 'توتر واضح أثناء الأسئلة.',
       avatar: generateSeededSuspectAvatar(
         `${seed}:${id}`,
-        s.name?.trim(),
+        cleanName,
         s.role?.trim(),
       ),
     };
@@ -165,10 +174,331 @@ export async function verifyCaseWithAi(
   };
 }
 
+interface HistoricalAlibiTemplate {
+  locationLabel: string;
+  claimedWindow: string;
+  alibiText: string;
+  innocentFollowupClue: string;
+  culpritContradictionClue: string;
+  witnessName: string;
+  witnessRole: string;
+}
+
+const HISTORICAL_ALIBI_TEMPLATES: HistoricalAlibiTemplate[] = [
+  {
+    locationLabel: 'المخزن الشرقي بالسوق',
+    claimedWindow: 'من الساعة 9:30 لحد 11:30 بالليل',
+    alibiText:
+      'كنت في المخزن الشرقي بالسوق برتب الدفاتر وجرد البضاعة من الساعة 9:30 لحد 11:30 بالليل، وما اتحركتش ناحية موقع الواقعة.',
+    innocentFollowupClue:
+      'أمين العهدة في السوق أكد إنه شاف أنوار المخزن الشرقي مفتوحة في الفترة دي وصوت ترتيب الصناديق.',
+    culpritContradictionClue:
+      'سجل الدخول والخروج في السوق أثبت إن اللي وقع باسم المخزن الشرقي استلم المفتاح 9:35 بس الباب اتقفل من بره 10:05 لحد 10:55، على عكس كلام بقائه طول الليل.',
+    witnessName: 'محمود العطار',
+    witnessRole: 'حارس بوابة السوق المسائي',
+  },
+  {
+    locationLabel: 'مقهى الميدان القديم',
+    claimedWindow: 'من الساعة 9:00 لحد 11:15 مساءً',
+    alibiText:
+      'كنت قاعد في مقهى الميدان القديم بشرب شاي وبقرا الجرايد من الساعة 9:00 لحد 11:15 مساءً مع معارف من الحي.',
+    innocentFollowupClue:
+      'القهوجي افتكر إن أحد المعارف دفع حساب كوبايتين شاي وفضل على الرصيف وسط الزبائن.',
+    culpritContradictionClue:
+      'صاحب المقهى أكد إن الترابيزة اللي في الركن فضيت لمدة 45 دقيقة في نص الليل بحجة مكالمة مستعجلة، عكس رواية الجلوس المتواصل حتى 11:15.',
+    witnessName: 'سعيد الدمنهوري',
+    witnessRole: 'معلم مقهى الميدان',
+  },
+  {
+    locationLabel: 'مكتب التوثيق والأوراق بالحي',
+    claimedWindow: 'من الساعة 8:45 لحد 10:45 مساءً',
+    alibiText:
+      'كنت في مكتب التوثيق بالأوراق المالية براجع إيصالات الشهر من الساعة 8:45 لحد 10:45 مساءً، ومفيش حاجة طلعتني بره.',
+    innocentFollowupClue:
+      'كاتب الأرشيف سمع خطوات هادية جوه المكتب لحد قرب نهاية المساء بدون أي حركة على السلم.',
+    culpritContradictionClue:
+      'حبر الختم الزمني على آخر ورقة في مكتب التوثيق نشف الساعة 9:20، والشباك الخلفي اتفتح بعديها مباشرة ناحية الزقاق المؤدي للواقعة.',
+    witnessName: 'فريد الحلواني',
+    witnessRole: 'بواب مبنى المكاتب',
+  },
+  {
+    locationLabel: 'ورشة التجليد والصيانة بالشارع الخلفي',
+    claimedWindow: 'من الساعة 9:15 لحد منتصف الليل',
+    alibiText:
+      'كنت في ورشة الصيانة بالشارع الخلفي بصلّح شنطة ودفاتر قديمة من الساعة 9:15 لحد منتصف الليل، وإيدي كانت في الشغل.',
+    innocentFollowupClue:
+      'مساعد الورشة لقى أداة الصيانة محطوطة في مكانها الطبيعي على الترابيزة من بدري.',
+    culpritContradictionClue:
+      'مفتاح عداد الورشة كان مفصول من الساعة 10:00 لـ 10:40، وجارة الدور الأرضي شافت ظل شخص خارج بسرعة ناحية الشارع الرئيسي.',
+    witnessName: 'نجوى السويفي',
+    witnessRole: 'خياطة بالدور الأرضي',
+  },
+  {
+    locationLabel: 'رصيف المحطة القديمة',
+    claimedWindow: 'من الساعة 9:00 لحد 11:00 بالليل',
+    alibiText:
+      'كنت مستني طرد مهم على رصيف المحطة القديمة من الساعة 9:00 لحد 11:00 بالليل بسبب تأخر العربية.',
+    innocentFollowupClue:
+      'موظف التذاكر لمح حد شبه الوصف واقف بعيد عند كشك الأمانات في الميعاد المحدد.',
+    culpritContradictionClue:
+      'دفتر الأمانات في المحطة سجل إن الطرد اتسلم الساعة 9:25 مش 11:00، يعني كان فيه أكتر من ساعة كاملة غير مبررة.',
+    witnessName: 'رأفت الطوخي',
+    witnessRole: 'موظف كشك المحطة',
+  },
+  {
+    locationLabel: 'منزل العائلة بالناحية البحرية',
+    claimedWindow: 'من الساعة 8:30 لحد 11:30 مساءً',
+    alibiText:
+      'كنت في البيت في الناحية البحرية براجع فواتير البيت وما خرجتش من الباب من الساعة 8:30 لحد 11:30 مساءً.',
+    innocentFollowupClue:
+      'بواب العمارة لاحظ إن لمبة الصالون في الشقة البحرية فضلت منورة جزء كبير من السهرة.',
+    culpritContradictionClue:
+      'جارة العمارة لاحظت إن البوابة الحديد الخلفية اتقفلت بتكة غير معتادة الساعة 10:15 وعليها أثر طين حديث من شارع الواقعة.',
+    witnessName: 'سعاد المليجي',
+    witnessRole: 'جارة بالعمارة المقابلة',
+  },
+  {
+    locationLabel: 'صيدلية الناصية القريبة',
+    claimedWindow: 'من الساعة 9:30 لحد 10:50 مساءً',
+    alibiText:
+      'كنت عند صيدلية الناصية بجيب دواء ومستلزمات طبية ومستني التركيبة من 9:30 لـ 10:50 مساءً.',
+    innocentFollowupClue:
+      'دفتر الصيدلية سجل صرف وصفة عادية بدون استعجال في بداية الفترة المسائية.',
+    culpritContradictionClue:
+      'الصيدلي المناوب أكد إن الشخص اللي جه عنده ساب التذكرة وخرج الساعة 9:45 مستعجل وما استناش التركيبة لحد 10:50.',
+    witnessName: 'د. حاتم الشربيني',
+    witnessRole: 'صيدلي المناوبة المسائية',
+  },
+  {
+    locationLabel: 'دكان البقالة والمخزن الغربي',
+    claimedWindow: 'من الساعة 9:10 لحد 11:20 مساءً',
+    alibiText:
+      'كنت في دكان الناصية الغربي بخلّص حساب قديم مع التاجر من الساعة 9:10 لحد 11:20 مساءً.',
+    innocentFollowupClue:
+      'صاحب الدكان ذكر إن الحساب اتراجع بهدوء على نور الفانوس الخارجي.',
+    culpritContradictionClue:
+      'فواتير الدكان بتقول إن المحل قفل مصاريعه الساعة 9:50 مش 11:20، يعني فيه فترة طويلة بعد القفل بلا شاهد.',
+    witnessName: 'الحاج بيومي النشار',
+    witnessRole: 'تاجر بقالة بالشارع الغربي',
+  },
+  {
+    locationLabel: 'ساحة المسجد والميدان الشرقي',
+    claimedWindow: 'من الساعة 9:00 لحد 11:00 مساءً',
+    alibiText:
+      'كنت واقف مع معارف في الساحة الشرقية بنتناقش في أوضاع السوق من 9:00 لـ 11:00 مساءً.',
+    innocentFollowupClue:
+      'أحد جيران الساحة افتكر وجود نقاش مفتوح عن أسعار التجارة في أول السهرة.',
+    culpritContradictionClue:
+      'عامل النظافة بالساحة أكد إن الناس اتفرقت الساعة 9:40 بالظبط وإن طرف الحديث انسحب بسرعة ناحية الحارة الخلفية.',
+    witnessName: 'عم عباس الدسوقي',
+    witnessRole: 'خادم ساحة الحي',
+  },
+  {
+    locationLabel: 'مكتب السمسرة العقارية بالشارع الرئيسي',
+    claimedWindow: 'من الساعة 9:20 لحد 11:40 مساءً',
+    alibiText:
+      'كنت في مكتب السمسرة بالشارع الرئيسي براجع خرائط وعقود إيجار من 9:20 لـ 11:40 مساءً.',
+    innocentFollowupClue:
+      'ظرف مغلق عليه ختم المكتب اتلقى فوق الترابيزة بنفس تاريخ الأمسية.',
+    culpritContradictionClue:
+      'المفتاح الماستر لمكتب السمسرة رجع للبواب الساعة 10:00 قبل نهاية السهرة بساعة و40 دقيقة، عكس ما اتقال.',
+    witnessName: 'الأستاذ تامر البهنساوي',
+    witnessRole: 'محصل إيجارات الممر',
+  },
+  {
+    locationLabel: 'مكتبة الصحف والأوراق بالعمارة المجاورة',
+    claimedWindow: 'من الساعة 8:50 لحد 10:40 مساءً',
+    alibiText:
+      'كنت في مكتبة الأوراق المجاورة بفرز مجلات ومطبوعات قديمة من 8:50 لـ 10:40 مساءً.',
+    innocentFollowupClue:
+      'بائع الكتب قال إنه شاف كراسة ملاحظات مرمية على الرف من أول السهرة.',
+    culpritContradictionClue:
+      'تاجر المكتبة قفل الباب الساعة 9:35 عشان ظرف عائلي وما فضلش حد جوه لحد 10:40.',
+    witnessName: 'أشرف القباري',
+    witnessRole: 'صاحب مكتبة الجرايد',
+  },
+  {
+    locationLabel: 'حديقة المرسى القريبة',
+    claimedWindow: 'من الساعة 9:30 لحد 11:10 مساءً',
+    alibiText:
+      'كنت بتمشى في ممر حديقة المرسى القريبة بهوّي على نفسي من 9:30 لـ 11:10 مساءً وما عدّيتش على مكان الحادثة.',
+    innocentFollowupClue:
+      'بائع الذرة على المرسى شاف كذا زائر ماشيين على الكورنيش في بداية السهرة.',
+    culpritContradictionClue:
+      'تذكرة دخول مرسى الزوارق كانت مختومة بالخروج المبكر الساعة 10:00 ومفيش إثبات وجود بعديها في الحديقة.',
+    witnessName: 'الأسطى طه المراكبي',
+    witnessRole: 'مراقب رصيف المرسى',
+  },
+];
+
+function buildHistoricalWitnessClues(params: {
+  record: HistoricalCaseRecord;
+  suspects: CaseSuspect[];
+  culprit: CaseSuspect;
+  culpritAlibiTemplate: HistoricalAlibiTemplate;
+  innocentAlibiTemplates: Map<string, HistoricalAlibiTemplate>;
+  desiredCount: number;
+  rng: () => number;
+}): CaseClue[] {
+  const {
+    record,
+    suspects,
+    culprit,
+    culpritAlibiTemplate,
+    innocentAlibiTemplates,
+    desiredCount,
+    rng,
+  } = params;
+
+  const clues: CaseClue[] = [];
+  const usedKeys = new Set<string>();
+
+  const pushClue = (item: Omit<CaseClue, 'id'>) => {
+    const key = item.description.trim();
+    if (!key || usedKeys.has(key)) return;
+    usedKeys.add(key);
+    clues.push({
+      ...item,
+      id: `c${clues.length + 1}`,
+    });
+  };
+
+  // 1) Core archival clues directly from record.clues_ar
+  const baseTitles = [
+    'التقرير الميداني الأول في الملف',
+    'المعاينة المادية لمسرح الواقعة',
+    'الشهادة الزمنية الموثّقة',
+    'الفحص الفني في السجلات',
+  ];
+  record.clues_ar.forEach((text, idx) => {
+    pushClue({
+      round: idx < 2 ? 1 : idx === 2 ? 2 : 3,
+      title: baseTitles[idx] ?? `وقائع الأرشيف #${idx + 1}`,
+      description: text,
+      isRedHerring: false,
+      innocentExplanation:
+        'في التحقيق الأولي، الدفاع حاول يفسّر النقطة دي كصدفة أو ملابسة غير حاسمة.',
+      culpritConnection: `يرتبط مباشرة بكشف الواقعة (${record.trick_ar}).`,
+    });
+  });
+
+  // 2) Crucial clue exposing the subtle contradiction ONLY in the culprit's alibi location/time
+  pushClue({
+    round: 2,
+    title: `فحص توقيت ${culpritAlibiTemplate.locationLabel}`,
+    description: `شهادة ${culpritAlibiTemplate.witnessName} (${culpritAlibiTemplate.witnessRole}): ${culpritAlibiTemplate.culpritContradictionClue}`,
+    isRedHerring: false,
+    innocentExplanation:
+      'ربما يكون الشخص نسي الساعة بالظبط أو خلط بين معاد الخروج ومعاد تاني.',
+    culpritConnection: `يناقض رواية ${culprit.name} (${culprit.role}) اللي أكد بقاءه في ${culpritAlibiTemplate.locationLabel} ${culpritAlibiTemplate.claimedWindow}.`,
+  });
+
+  // 3) Named-witness red herring clues pointing plausibly toward 1-2 innocent suspects so culprit isn't obvious
+  const innocents = suspects.filter((s) => s.id !== culprit.id);
+  const redHerringWitnesses = [
+    { name: 'الأستاذ صبحي الفقي', role: 'محصل إيجارات قديم بالحي' },
+    { name: 'الست هناء الجوهري', role: 'خياطة ومراقبة لحركة الشارع' },
+    { name: 'الأستاذ عاطف البربري', role: 'بائع جرائد على ناصية الميدان' },
+  ];
+
+  for (let i = 0; i < Math.min(2, innocents.length); i += 1) {
+    if (clues.length >= desiredCount) break;
+    const inn = innocents[i];
+    const innTemplate = innocentAlibiTemplates.get(inn.id);
+    const rw = redHerringWitnesses[i % redHerringWitnesses.length];
+    pushClue({
+      round: i === 0 ? 1 : 2,
+      title: `ملاحظة حول تحركات ${inn.name}`,
+      description: `شهادة ${rw.name} (${rw.role}): لاحظت إن ${inn.name} (${inn.role}) كان متوتر قبل الواقعة بسبب (${inn.motive}) وكان قريب من ${innTemplate?.locationLabel ?? 'المنطقة'} في بداية السهرة.`,
+      isRedHerring: true,
+      innocentExplanation:
+        'وجود دافع وخروج في بداية السهرة لا يكفي للإدانة لأن توقيته سليم وشهادته متطابقة.',
+      culpritConnection:
+        'دليل مضلل يشتت الانتباه ناحية مشتبه بريء له دافع مالي واضح لكنه ما كانش في موقع الجريمة وقت التنفيذ.',
+    });
+  }
+
+  // 4) Additional forensic / witness / archival context clues until minRequiredClues is met
+  const extraCluesPool: Array<Omit<CaseClue, 'id'>> = [
+    {
+      round: 1,
+      title: `سياق الحيلة (${record.trick_ar})`,
+      description: `التحليل المبدئي لمسرح الحادثة في ${record.country} (${record.year}) بيوضح إن التنفيذ اعتمد على أسلوب "${record.trick_ar}" واستغلال الثقة أو انشغال الشهود.`,
+      isRedHerring: false,
+      innocentExplanation:
+        'التنفيذ البسيط في ظاهره خلى كذا حد يشتبه في ظروف الحادثة قبل التدقيق.',
+      culpritConnection: `يوضح طبيعة التنفيذ المنسوب للجاني حسب ملف عام ${record.year}.`,
+    },
+    {
+      round: 2,
+      title: 'مراجعة دفاتر الحسابات والمعاملات',
+      description: `شهادة الأستاذ مرسي الغندور (مراجع دفاتر محلي): فحص المعاملات الأخيرة أظهر تراكم ضغوط مالية على أكتر من طرف في الدائرة القريبة من الضحية قبل واقعة ${record.year}.`,
+      isRedHerring: true,
+      innocentExplanation:
+        'أكثر من مشتبه فيه عنده حسابات متأخرة، وده لوحده مش دليل إدانة.',
+      culpritConnection:
+        'يفسّر وجود دوافع متعددة بين المشتبه فيهم ويرجع المحقق للاعتماد على التناقض الزمني.',
+    },
+    {
+      round: 3,
+      title: 'تطابق المسافات ومسار الحركة',
+      description: `معاينة العم حسنين الساعاتي (خبير طرق بالمنطقة): المسافة بين مسرح الواقعة والمواقع القريبة بتستلزم غياب لا يقل عن 35 دقيقة، وهو ما لا ينطبق على من ثبت بقاؤهم بمشاهدات كاملة.`,
+      isRedHerring: false,
+      innocentExplanation: 'أي مشوار سريع جانبي ممكن يشبه التحرك المريب لو ما اتقاسش بالوقت.',
+      culpritConnection: `يُضيّق الدائرة على من ظهرت فجوة 35–45 دقيقة في توقيت وجوده الفعلي.`,
+    },
+    {
+      round: 3,
+      title: 'تقرير المعاينة التكميلي للأدوات',
+      description: `شهادة الأسطى رجب الحداد (فني أقفال وأدوات): آثار التنفيذ في واقعة "${record.category}" بتشير إن الفاعل اتصرف بهدوء ومن غير ارتجال عشوائي أو كسر عنيف غير مبرر.`,
+      isRedHerring: false,
+      innocentExplanation: 'الهدوء الظاهري ساعات بيخلي القريبين يستبعدوا الجاني في البداية.',
+      culpritConnection: `يتوافق مع الأسلوب المدروس الموصوف في ملف الواقعة.`,
+    },
+    {
+      round: 1,
+      title: 'ملاحظات الجيران على الإضاءة والحركة',
+      description:
+        'شهادة أم إبراهيم الخبازة (جارة الشارع الخلفي): الشارع فضل شبه فاضي في نص السهرة ما عدا خطوات سريعة لشخص متلثم أو متسربل بمعطف غامق مش باينة ملامحه.',
+      isRedHerring: false,
+      innocentExplanation: 'ممكن يكون عابر سبيل ما يخصش القضية.',
+      culpritConnection: 'يدعم وجود ثغرة زمنية لدى صاحب الرواية المتعارضة.',
+    },
+    {
+      round: 2,
+      title: 'توثيق شهادة الحاضرين الأبرياء',
+      description:
+        'شهادة الأستاذ وجيه القوصي (كاتب محكمة سابق): أقوال باقي الحاضرين عن مواقعهم البعيدة تطابقت مع العلامات الزمنية للشارع دون فجوات مريبة.',
+      isRedHerring: false,
+      innocentExplanation: 'الاتساق مع الزمن العام ينفي التواجد في لحظة التنفيذ.',
+      culpritConnection: 'يعزل رواية الجاني الوحيد اللي فيه ثغرة زمنية متناقضة.',
+    },
+  ];
+
+  // Deterministic order of extra clues
+  const shuffledExtras = [...extraCluesPool].sort(() => rng() - 0.5);
+  for (const extra of shuffledExtras) {
+    if (clues.length >= desiredCount) break;
+    pushClue(extra);
+  }
+
+  // Ensure at least 2 round-1 clues and non-empty round distribution
+  if (clues.filter((c) => c.round === 1).length < 2 && clues.length >= 2) {
+    clues[0].round = 1;
+    clues[1].round = 1;
+  }
+  if (clues.filter((c) => c.round === 3).length === 0 && clues.length >= 5) {
+    clues[clues.length - 1].round = 3;
+  }
+
+  return clues;
+}
+
 /**
- * Deterministic offline adapter for verified historical cases from `data/cases.json`.
+ * Deterministic offline adapter for verified historical cases from the archive.
  * Preserves the exact summary, clues, resolution, trick, and sources from the file
- * while building a suspect cast of `suspectCount` fictionalized characters.
+ * while building a suspect cast of `suspectCount` fictionalized characters with distinct
+ * victim relationships, alibi locations, motives, and one subtle culprit-only alibi contradiction.
  */
 export function adaptHistoricalCaseOffline(params: {
   record: HistoricalCaseRecord;
@@ -178,88 +508,152 @@ export function adaptHistoricalCaseOffline(params: {
 }): GeneratedCase {
   const targetCount = clampSuspectCount(params.suspectCount);
   const difficulty = computeDifficultyProfile(targetCount);
+  const requiredMinClues = Math.max(5, targetCount - 2);
+  const desiredCluesCount = Math.max(
+    requiredMinClues,
+    Math.min(12, difficulty.cluesCount),
+  );
   const rng = createSeededRng(`${params.seed}:${params.record.id}`);
 
-  const fictionalNames = [
-    'فؤاد',
-    'رشدي',
-    'ماهر',
-    'جلال',
-    'رضا',
-    'نبيل',
-    'حلمي',
-    'صادق',
-    'عزيز',
-    'توفيق',
-    'سمير',
-    'شكري',
+  // Clean two-part Arabic names guaranteed unique & non-colliding with historical summaries
+  const firstNamesPool = [
+    'كامل',
+    'بدير',
+    'سراج',
+    'حسني',
+    'عزت',
+    'شوقي',
+    'إيهاب',
+    'مختار',
+    'زهير',
+    'ناجي',
+    'عطية',
+    'فهمي',
+  ];
+
+  const lastNamesPool = [
+    'المنياوي',
+    'الشامي',
+    'النجار',
+    'القاضي',
+    'الرفاعي',
+    'الديب',
+    'البنا',
+    'الحداد',
+    'الخطيب',
+    'السيد',
+    'الشهابي',
+    'الوكيل',
   ];
 
   const rolesPool = [
-    'شريك تجاري قديم',
-    'شاهد عيان من الجيران',
-    'موظف حسابات قريب',
-    'تاجر منافس في السوق',
-    'طبيب / خبير فني في المنطقة',
-    'حارس ليلي للمكان',
-    'مقرض أموال ودائن',
-    'معارف قدامى من نفس الحي',
-    'عامل توصيل كان بالجوار',
-    'قريب من العائلة',
-    'كاتب عقود محلي',
+    'شريك تجاري قديم للضحية',
+    'جار مباشر من المبنى المقابل',
+    'موظف حسابات قريب من الضحية',
+    'تاجر منافس للضحية في السوق',
+    'خبير فني استعان به الضحية',
+    'حارس ليلي لبوابة المكان',
+    'مقرض أموال ودائن للضحية',
+    'صديق دراسة قديم للضحية',
+    'مندوب توصيل اعتاد زيارة الضحية',
+    'قريب من العائلة ووكيل معاملات',
+    'كاتب عقود ومحرّر أوراق للضحية',
+    'مشرف صيانة للمبنى منذ سنوات',
   ];
 
-  const culpritName = `${fictionalNames[Math.floor(rng() * fictionalNames.length)]} (المتهم الرئيسي في ملف الواقعة)`;
-  const culprit: CaseSuspect = {
-    id: 's1',
-    name: culpritName,
-    role: `طرف مباشر في واقعة ${params.record.category}`,
-    personality: 'حذر جداً ويدّعي البراءة الكاملة مستنداً لظاهر القصة.',
-    alibi: 'يدّعي إنه مكانش قريب من مسرح الواقعة لحظة الحسم وإن الموضوع مجرد صدفة.',
-    motive: `مرتبط مباشرة بحيلة: ${params.record.trick_ar}`,
-    secret: 'كل الأدلة الأرشيفية في الملف بتتقاطع عنده.',
-    isCulprit: true,
-    telltaleFlaw: 'تفاصيل الأدلة الجنائية والأوراق في الملف بتناقض روايته.',
-    avatar: generateSeededSuspectAvatar(
-      `${params.seed}:${params.record.id}:s1`,
-      culpritName,
-      params.record.category,
-    ),
-  };
+  const personalitiesPool = [
+    'هادئ وحريص جداً في كلامه وبيوزن الألفاظ.',
+    'متوتر من جو التحقيق وبيركز في أدق التفاصيل.',
+    'واثق من نفسه وبيرد باختصار وحسم رسمي.',
+    'دقيق الملاحظة وبيتكلم بحذر شديد ونبرة باردة.',
+    'مندفع أحياناً لكنه بيحاول يبان متعاون وبسيط.',
+    'دبلوماسي ولطيف وبيتكلم بنبرة هادية متزنة.',
+  ];
 
-  const suspects: CaseSuspect[] = [culprit];
-  for (let i = 1; i < targetCount; i += 1) {
+  const motivesPool = [
+    'خلاف قديم على حسابات وشراكة مؤجلة مع الضحية.',
+    'مديونية متأخرة وضغط مالي حاد خلال الفترة الأخيرة.',
+    'منافسة شرسة على نفس الزبائن والعقود في السوق.',
+    'خوف من انكشاف معاملة قديمة مسجلة في أوراق الضحية.',
+    'وعد مؤجل بمكافأة أو عمولة كبيرة ما اتسلمتش.',
+    'نزاع على ميراث أو مستندات مالية مؤمّن عليها.',
+    'غضب من فسخ اتفاق عمل مفاجئ بدون تعويض.',
+    'رغبة في الاستحواذ على أصل أو صفقة معطّلة.',
+    'رفض الضحية تجديد كفالة مالية مستعجلة.',
+    'تسوية خسارة سابقة تحمّلها لوحده دون باقي الشركاء.',
+    'تضارب مصالح على موقع إداري ومورد دخل ثابت.',
+    'تهديد بكشف سر مهني قديم يضر سمعته في الحي.',
+  ];
+
+  const nameOffset = Math.floor(rng() * firstNamesPool.length);
+  const roleOffset = Math.floor(rng() * rolesPool.length);
+  const alibiOffset = Math.floor(rng() * HISTORICAL_ALIBI_TEMPLATES.length);
+  const motiveOffset = Math.floor(rng() * motivesPool.length);
+
+  // Pick a random index for culprit position, keeping every public field style identical
+  const culpritSlot = Math.floor(rng() * targetCount);
+  const suspects: CaseSuspect[] = [];
+  let culprit: CaseSuspect | null = null;
+  let culpritAlibiTemplate: HistoricalAlibiTemplate =
+    HISTORICAL_ALIBI_TEMPLATES[0];
+  const innocentAlibiTemplates = new Map<string, HistoricalAlibiTemplate>();
+
+  for (let i = 0; i < targetCount; i += 1) {
     const id = `s${i + 1}`;
-    const name = `${fictionalNames[(i * 3) % fictionalNames.length]} ${rolesPool[i % rolesPool.length].split(' ')[0]}`;
-    suspects.push({
+    const isCulprit = i === culpritSlot;
+    const fName = firstNamesPool[(nameOffset + i) % firstNamesPool.length];
+    const lName = lastNamesPool[(nameOffset + i * 5) % lastNamesPool.length];
+    const fullName = `${fName} ${lName}`;
+    const role = rolesPool[(roleOffset + i) % rolesPool.length];
+    const alibiTemplate =
+      HISTORICAL_ALIBI_TEMPLATES[
+        (alibiOffset + i) % HISTORICAL_ALIBI_TEMPLATES.length
+      ];
+    const motive = motivesPool[(motiveOffset + i) % motivesPool.length];
+
+    const suspectObj: CaseSuspect = {
       id,
-      name,
-      role: rolesPool[i % rolesPool.length],
-      personality: 'متوتر من التحقيق التاريخي وبيحاول يبعد الشبهة عن نفسه.',
-      alibi: 'كان في مكان تاني وقت الواقعة وشهد معارف بوجوده.',
-      motive: 'ممكن يبان عنده مصلحة ثانوية لكنه غير متورط في الحيلة الأساسية.',
-      secret: 'عارف تفصيلة صغيرة من الجيران تساعد المحققين.',
-      isCulprit: false,
-      telltaleFlaw: 'كلامه بيفسر جانب من الملابسات من غير ما يدينه.',
+      name: fullName,
+      role,
+      personality:
+        personalitiesPool[(i + nameOffset) % personalitiesPool.length],
+      alibi: alibiTemplate.alibiText,
+      motive,
+      secret: isCulprit
+        ? `اضطر يسيب ${alibiTemplate.locationLabel} حوالي نص ساعة في نص السهرة وما ذكرش التفصيلة دي في الأول.`
+        : `كان عنده شوية تصفية أوراق أو خلاف عادي في ${alibiTemplate.locationLabel} بس شاهد الحي شافه هناك.`,
+      isCulprit,
+      telltaleFlaw: isCulprit
+        ? `توقيت وجوده في ${alibiTemplate.locationLabel} (${alibiTemplate.claimedWindow}) متعارض مع شهادة ${alibiTemplate.witnessName}.`
+        : 'كلامه متسق زمنياً مع شهادة الجيران في موقعه رغم وجود دافع ظاهر.',
       avatar: generateSeededSuspectAvatar(
         `${params.seed}:${params.record.id}:${id}`,
-        name,
-        rolesPool[i % rolesPool.length],
+        fullName,
+        role,
       ),
-    });
+    };
+
+    if (isCulprit) {
+      culprit = suspectObj;
+      culpritAlibiTemplate = alibiTemplate;
+    } else {
+      innocentAlibiTemplates.set(suspectObj.id, alibiTemplate);
+    }
+    suspects.push(suspectObj);
   }
 
   suspects.sort(() => rng() - 0.5);
+  const resolvedCulprit = culprit ?? suspects[0];
 
-  const clues: CaseClue[] = params.record.clues_ar.map((text, idx) => ({
-    id: `c${idx + 1}`,
-    round: idx < 2 ? 1 : idx < 3 ? 2 : 3,
-    title: `دليل أرشيفي #${idx + 1}`,
-    description: text,
-    isRedHerring: false,
-    innocentExplanation: 'في البداية، الدفاع حاول يفسر الدليل ده إنه خطأ أو صدفة غير حاسمة.',
-    culpritConnection: `يرتبط مباشرة بالحل الموثق: ${params.record.trick_ar}`,
-  }));
+  const clues = buildHistoricalWitnessClues({
+    record: params.record,
+    suspects,
+    culprit: resolvedCulprit,
+    culpritAlibiTemplate,
+    innocentAlibiTemplates,
+    desiredCount: desiredCluesCount,
+    rng,
+  });
 
   return {
     id: `HIST-${params.record.id}-${params.seed}`,
@@ -276,24 +670,26 @@ export function adaptHistoricalCaseOffline(params: {
     suspects,
     clues,
     contradictions: [
-      `تعارض رواية المتهم الرئيسي مع الأدلة المادية في ملف عام ${params.record.year}.`,
-      'محاولة التضليل بتفسير بديل للأدلة ما صمدتش قدام الفحص.',
+      `مراجعة التوقيت في ${culpritAlibiTemplate.locationLabel} كشفت غياب فترة حرجة لم يذكرها صاحبها في كلامه الأول.`,
+      `حجة الغياب في الواقعة ما صمدتش قدام تطابق السجلات والمشاهدات الموثّقة في ملف عام ${params.record.year}.`,
     ],
     discussionPrompts: [
-      'إيه الدليل الأرشيفي اللي قلب مسار القضية فعلاً؟',
-      'مين كان عنده الفرصة والدافع حسب ملخص الواقعة؟',
-      'إزاي الحيلة اتنفذت من غير ما الناس تلاحظ في البداية؟',
+      'إيه التناقض الزمني اللي كشفته شهادة الشهود مقارنة بحجة غياب المشتبه فيهم؟',
+      'مين كان عنده فرصة حقيقية يسيب مكانه المعلن في نص السهرة؟',
+      'ليه بعض المشتبه فيهم عندهم دوافع قوية بس توقيتهم سليم؟',
     ],
     solution: {
-      culpritId: culprit.id,
-      culpritName: culprit.name,
+      culpritId: resolvedCulprit.id,
+      culpritName: resolvedCulprit.name,
       timeline: [
         `ملخص الواقعة (${params.record.year}): ${params.record.summary_ar}`,
+        `التناقض في الرواية: ${resolvedCulprit.name} ادّعى البقاء في ${culpritAlibiTemplate.locationLabel} (${culpritAlibiTemplate.claimedWindow})، لكن ${culpritAlibiTemplate.culpritContradictionClue}`,
         `الأدلة الحاسمة: ${params.record.clues_ar.join(' — ')}`,
       ],
       howItWasDone: params.record.resolution_ar,
-      keyCluesUsed: params.record.clues_ar,
-      commonMistakes: 'الاعتماد على المظاهر الأولية أو الشهادات المتسرعة قبل فحص الأدلة الفنية.',
+      keyCluesUsed: clues.filter((c) => !c.isRedHerring).map((c) => c.title),
+      commonMistakes:
+        'الانخداع بالدافع المالي القوي للمشتبه فيهم الأبرياء بدل مقارنة حجة غيابهم مع الشهود والأوقات.',
       trickExplanation: `${params.record.trick_ar} — قضية تاريخية مقفولة من ${params.record.country} (${params.record.year}).`,
     },
     historicalMeta: {
@@ -305,7 +701,7 @@ export function adaptHistoricalCaseOffline(params: {
     generationMeta: {
       mode: 'historical_direct',
       verifiedByAi: false,
-      verifierConclusion: 'مبنية مباشرة على وقائع ومصادر ملف cases.json الموثّق.',
+      verifierConclusion: 'مبنية مباشرة على وقائع ومصادر ملف الأرشيف الموثّق.',
       attempts: 1,
       cached: false,
       fallbackReason: params.fallbackReason,
@@ -320,6 +716,7 @@ export interface GenerateCaseParams {
   egyptianSetting: EgyptianSetting;
   suspectCount: number;
   preferredHistoricalCaseId?: string;
+  excludeCaseIds?: string[];
   clientKey?: string;
   forceFallback?: boolean;
   bypassCache?: boolean;
@@ -329,9 +726,9 @@ export interface GenerateCaseParams {
 /**
  * Main Phase 2 Case Orchestrator:
  * 1) Serves cached cases for identical seed+settings
- * 2) For `real_old`, loads strictly non-caveat cases from `data/cases.json` (never AI memory)
+ * 2) For `real_old`, loads strictly non-caveat cases from the verified archive (never AI memory)
  * 3) For `fictional` / `inspired_by_real`, generates via Gemini/Groq and runs Step 6 AI verification
- * 4) Falls back gracefully to the 5 handcrafted Egyptian offline cases if keys are absent or quota/verification fails
+ * 4) Falls back gracefully to the 12+ handcrafted Egyptian offline cases if keys are absent or quota/verification fails
  */
 export async function generateOrLoadCase(
   params: GenerateCaseParams,
@@ -339,12 +736,13 @@ export async function generateOrLoadCase(
   const suspectCount = clampSuspectCount(params.suspectCount);
   const difficulty = computeDifficultyProfile(suspectCount);
   const cleanSeed = params.seed.trim().toUpperCase() || 'EBI-DEFAULT';
-  const cacheKey = buildCaseCacheKey({
+  const excludeKey = (params.excludeCaseIds ?? []).slice().sort().join(',');
+  const cacheKey = `${buildCaseCacheKey({
     seed: cleanSeed,
     category: params.category,
     egyptianSetting: params.egyptianSetting,
     suspectCount,
-  });
+  })}:${params.preferredHistoricalCaseId ?? ''}:${excludeKey}`;
 
   if (!params.bypassCache && !params.forceFallback) {
     const cached = getCachedCase(cacheKey);
@@ -358,6 +756,7 @@ export async function generateOrLoadCase(
   const llmCaller = params.llmCaller ?? callLlmJson;
   const hasCustomCaller = Boolean(params.llmCaller);
   const providersAvailable = hasCustomCaller || getAvailableProviders().length > 0;
+  const excludeSet = new Set(params.excludeCaseIds ?? []);
 
   // --- Mode B: Historical Closed Cases (`real_old`) ---
   if (params.category === 'real_old') {
@@ -368,14 +767,18 @@ export async function generateOrLoadCase(
         category: params.category,
         egyptianSetting: params.egyptianSetting,
         suspectCount,
-        fallbackReason: 'لا توجد قضايا تاريخية مفعّلة حالياً بدون caveat.',
+        excludeCaseIds: params.excludeCaseIds,
+        fallbackReason: 'لا توجد قضايا تاريخية مفعّلة حالياً في الأرشيف.',
       });
     }
+
+    const unusedRecords = enabledRecords.filter((r) => !excludeSet.has(r.id));
+    const candidateRecords = unusedRecords.length > 0 ? unusedRecords : enabledRecords;
 
     const chosenRecord =
       (params.preferredHistoricalCaseId &&
         enabledRecords.find((r) => r.id === params.preferredHistoricalCaseId)) ||
-      enabledRecords[Math.floor(rng() * enabledRecords.length)];
+      candidateRecords[Math.floor(rng() * candidateRecords.length)];
 
     if (!providersAvailable || params.forceFallback) {
       const adapted = adaptHistoricalCaseOffline({
@@ -420,7 +823,24 @@ export async function generateOrLoadCase(
         if (s.id !== culprit?.id) s.isCulprit = false;
       }
 
-      const clues = normalizeClues(data.clues);
+      const offlineBaseline = adaptHistoricalCaseOffline({
+        record: chosenRecord,
+        seed: cleanSeed,
+        suspectCount,
+      });
+      const minRequiredClues = Math.max(5, suspectCount - 2);
+      const rawAiClues = normalizeClues(data.clues);
+      const mergedClues = [...rawAiClues];
+      for (const fallbackClue of offlineBaseline.clues) {
+        if (mergedClues.length >= minRequiredClues) break;
+        if (!mergedClues.some((c) => c.description.trim() === fallbackClue.description.trim())) {
+          mergedClues.push({
+            ...fallbackClue,
+            id: `c${mergedClues.length + 1}`,
+          });
+        }
+      }
+
       const adapted: GeneratedCase = {
         id: `HIST-${chosenRecord.id}-${cleanSeed}`,
         seed: cleanSeed,
@@ -434,7 +854,7 @@ export async function generateOrLoadCase(
         suspectCount: suspects.length,
         difficulty,
         suspects,
-        clues: clues.length > 0 ? clues : adaptHistoricalCaseOffline({ record: chosenRecord, seed: cleanSeed, suspectCount }).clues,
+        clues: mergedClues.length > 0 ? mergedClues : offlineBaseline.clues,
         contradictions: data.contradictions?.length
           ? data.contradictions
           : ['تعارض حجة الغياب مع الأدلة الأرشيفية.'],
@@ -475,12 +895,12 @@ export async function generateOrLoadCase(
       // Fall through cleanly to offline historical adapter
     }
 
-    const offlineHist = adaptHistoricalCaseOffline({
-      record: chosenRecord,
-      seed: cleanSeed,
-      suspectCount,
-      fallbackReason: 'تم استخدام العرض الأرشيفي المباشر من cases.json.',
-    });
+      const offlineHist = adaptHistoricalCaseOffline({
+        record: chosenRecord,
+        seed: cleanSeed,
+        suspectCount,
+        fallbackReason: 'تم عرض القضية التاريخية مباشرة من الأرشيف الموثّق.',
+      });
     setCachedCase(cacheKey, offlineHist);
     return offlineHist;
   }
@@ -492,6 +912,7 @@ export async function generateOrLoadCase(
       category: params.category,
       egyptianSetting: params.egyptianSetting,
       suspectCount,
+      excludeCaseIds: params.excludeCaseIds,
       fallbackReason: params.forceFallback
         ? 'تم تشغيل الوضع الاحتياطي بدون AI.'
         : 'مفيش مفتاح Gemini أو Groq في .env — شغالين بالوضع الاحتياطي.',
@@ -507,6 +928,7 @@ export async function generateOrLoadCase(
       category: params.category,
       egyptianSetting: params.egyptianSetting,
       suspectCount,
+      excludeCaseIds: params.excludeCaseIds,
       fallbackReason: quota.reason,
     });
     setCachedCase(cacheKey, fb);
@@ -632,6 +1054,7 @@ export async function generateOrLoadCase(
     category: params.category,
     egyptianSetting: params.egyptianSetting,
     suspectCount,
+    excludeCaseIds: params.excludeCaseIds,
     fallbackReason: `تم التحويل للوضع الاحتياطي بعد ${MAX_GENERATION_ATTEMPTS} محاولات: ${lastErrorReason}`,
   });
   setCachedCase(cacheKey, fallback);

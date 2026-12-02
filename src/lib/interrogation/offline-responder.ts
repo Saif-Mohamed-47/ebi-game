@@ -10,18 +10,75 @@ export interface OfflineReplyResult {
 export type QuestionTopic =
   | 'alibi_time'
   | 'motive_conflict'
+  | 'relationship_victim'
   | 'suspicion_others'
   | 'evidence_clue'
   | 'secret_pressure'
   | 'action_movement'
   | 'off_topic'
+  | 'unclear'
   | 'general';
+
+type PersonalityStyle =
+  | 'calm_formal'
+  | 'nervous_tense'
+  | 'confident_bold'
+  | 'impulsive_warm';
 
 function isFemaleSuspect(suspect: CaseSuspect): boolean {
   const combined = `${suspect.name} ${suspect.role}`;
-  return /(أميرة|سارة|ندى|رانيا|سمر|إيمان|سعاد|طنط|ليلى|نور|دينا|نجاة|ياسمين|نادين|سلمى|فاطمة|مريم|هبة|منى|منة|آية|هدى|داليا|سيدة|امرأة|زوجة|بنت|أخت|خبيرة|مديرة|محامية|تاجرة|طالبة|ناقدة|جارة|وصيفة|مصممة|حارسة|سكرتيرة|ضيفة)/.test(
+  return /(أميرة|سارة|ندى|رانيا|سمر|إيمان|سعاد|طنط|ليلى|نور|دينا|نجاة|ياسمين|نادين|سلمى|فاطمة|مريم|هبة|منى|منة|آية|هدى|داليا|سلوى|نهى|سهام|منال|شيرين|سنية|نرمين|مها|نجلاء|سماح|عفاف|ماجدة|ثريا|ميرفت|سيدة|امرأة|زوجة|بنت|أخت|شقيقة|خبيرة|مديرة|محامية|تاجرة|طالبة|ناقدة|جارة|وصيفة|مصممة|حارسة|سكرتيرة|ضيفة|عمة|مضيفة|باحثة|كاتبة|منسقة|أمينة)/.test(
     combined,
   );
+}
+
+function detectPersonalityStyle(personality: string): PersonalityStyle {
+  const p = normalizeArabicText(personality);
+  if (/(متوتر|حساس|قلقان|خايف|متحفظ|بكاء|انطوائي)/.test(p)) {
+    return 'nervous_tense';
+  }
+  if (/(واثق|ساخر|مغرور|متعالي|حازم|جري|ماكر|متكبر|بارد)/.test(p)) {
+    return 'confident_bold';
+  }
+  if (/(مندفع|عصبي|بسيط|طيب|مرح|متحمس|سريع|عاطفي|جدع)/.test(p)) {
+    return 'impulsive_warm';
+  }
+  return 'calm_formal';
+}
+
+function getPersonalityFlavor(
+  style: PersonalityStyle,
+  fem: boolean,
+): { opener: string; defensive: string } {
+  switch (style) {
+    case 'nervous_tense':
+      return {
+        opener: fem ? 'بصراحة ومن غير توتر...' : 'بصراحة أنا مش ناقص توتر...',
+        defensive: fem
+          ? 'أنا إيدي بترتعش من قعدة التحقيق دي بس والله ما ليا ذنب!'
+          : 'كتر الأسئلة بيوترني لكن كلامي واضح والله!',
+      };
+    case 'confident_bold':
+      return {
+        opener: 'بهدوء كده ومن الآخر:',
+        defensive: fem
+          ? 'استنتاجاتكم ظريفة بس مش راكبة عليا تماماً.'
+          : 'حاول تدور على دليل حقيقي بدل تضييع الوقت هنا.',
+      };
+    case 'impulsive_warm':
+      return {
+        opener: fem ? 'وحياة ربنا هقولك الصراحة:' : 'يا باشا هقولك الدغري ومن القلب:',
+        defensive: fem
+          ? 'أنا مش بتاعة لف ودوران واللي في قلبي على لساني!'
+          : 'أنا راجل دوغري واللي عنده حاجة يواجهني بدليل!',
+      };
+    case 'calm_formal':
+    default:
+      return {
+        opener: 'خلّينا نرجع للوقائع بهدوء:',
+        defensive: 'أنا ملتزم بالحقائق المثبتة فقط ومفيش حاجة تدينني.',
+      };
+  }
 }
 
 function normalizeArabicText(text: string): string {
@@ -120,16 +177,73 @@ function findMentionedSuspect(
   return null;
 }
 
+function simpleNameHash(str: string): number {
+  let h = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    h = (h * 31 + str.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
+/**
+ * Detects incomprehensible, gibberish, empty, or symbol-only inputs so the suspect
+ * asks the investigator to clarify instead of repeating their alibi blindly.
+ */
+export function isUnclearQuestion(question: string): boolean {
+  const trimmed = question.trim();
+  if (!trimmed || trimmed.length < 3) return true;
+
+  // Strip punctuation/digits; require at least 2 letter characters
+  const lettersOnly = trimmed.replace(/[^\p{L}]/gu, '');
+  if (lettersOnly.length < 2) return true;
+
+  const hasArabic = /[\u0600-\u06FF]/.test(trimmed);
+  if (!hasArabic) {
+    // Unrecognized Latin gibberish (except known short inquiry words)
+    if (!/\b(who|what|where|when|why|how|alibi|motive|clue|suspect)\b/i.test(trimmed)) {
+      return true;
+    }
+  }
+
+  const normalized = normalizeArabicText(trimmed);
+  const words = normalized.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+
+  // Keyboard mashing / repeated letter gibberish like "شسشسشس" or "اااااا"
+  if (/(.)\1{3,}/.test(lettersOnly)) return true;
+  if (words.length === 1) {
+    const w = words[0];
+    const knownShortWords =
+      /^(الالبي|حجتك|دافعك|علاقتك|ادله|دليل|بصمه|شاهد|مخبي|فين|مين|ليه|ازاي|امتي|ساعه|فلوس)$/;
+    if (!knownShortWords.test(w)) {
+      // Single random Arabic cluster > 8 chars or < 4 chars with no spaces is unclear
+      if (w.length < 4 || w.length > 9) return true;
+      // Check character variety for mashings like "ثقثقثق"
+      const uniqueChars = new Set(w.split('')).size;
+      if (uniqueChars <= 2 && w.length >= 4) return true;
+    }
+  }
+
+  // Random disconnected letters/words check: if average word length > 10 with no vowel/space breaks -> mash
+  if (words.some((w) => w.length >= 13)) return true;
+
+  return false;
+}
+
 export function detectQuestionTopic(
   question: string,
   suspect: CaseSuspect,
   caseData?: GeneratedCase,
 ): QuestionTopic {
+  if (isUnclearQuestion(question)) {
+    return 'unclear';
+  }
+
   const q = normalizeArabicText(question);
 
   // Explicit off-topic detection (weather, sports, food, random chit-chat with no investigation terms)
   const investigationKeywords =
-    /(جريمه|حادث|حادثه|سرق|اختف|اتهام|متهم|جاني|قت|تزوير|عقد|شبكه|خزنه|صك|لوحه|دليل|ادله|بصم|كاميرا|شاهد|حجه|غياب|دافع|خلاف|فلوس|مصلح|سر|مخبي|كدب|اعترف|شك|تتهم|عملت|فين|وقت|ساعه|مين|ليه|ايه رايك|المكان|الأوضه|الاوضه|الباب|الشباك|الورق|الشمع|العصير|العربيه|الجلابيه|الورنيش|الباسورد|المفتاح)/;
+    /(جريمه|حادث|حادثه|سرق|اختف|اتهام|متهم|جاني|قت|تزوير|عقد|شبكه|خزنه|صك|لوحه|دليل|ادله|بصم|كاميرا|شاهد|حجه|غياب|دافع|خلاف|فلوس|مصلح|سر|مخبي|كدب|اعترف|شك|تتهم|عملت|فين|وقت|ساعه|مين|ليه|علاقت|الضحيه|المكان|الأوضه|الاوضه|الباب|الشباك|الورق|الشمع|العصير|العربيه|الجلابيه|الورنيش|الباسورد|المفتاح|دفتر|تورته|مخطوط|صابون)/;
 
   const explicitOffTopic =
     /(الطقس|الجو عامل|درجه الحراره|مباراه|الاهلي|الزمالك|كوره|تتغدى|هناكل|اكله|بيتزا|سينما|فيلم|اغنيه|برمجه|نكته|صباح الخير|مساء الخير|ازيك|اخبارك ايه|عامل ايه النهارده|بتحب اللون|رقمك كام|هوايتك)/;
@@ -143,10 +257,24 @@ export function detectQuestionTopic(
     return 'alibi_time';
   }
 
-  // Secret pressure or suspect-specific action overlap
-  if (/(مخبي|تخبي|سر|حقيقه|كدب|بتكدب|اعترف|خايف|متوتر|الحقيقه)/.test(q)) {
+  // Relationship to the victim
+  if (
+    /(علاقتك|علاقته|تعرف الضحيه|بينك وبين|تخصه|صاحبك|شريكك|قريبك|بتشتغل معاه|من امتي تعرف)/.test(
+      q,
+    )
+  ) {
+    return 'relationship_victim';
+  }
+
+  // Secret pressure or confronting contradictions
+  if (
+    /(مخبي|تخبي|سر|حقيقه|كدب|بتكدب|كداب|اعترف|متناقض|تناقض|غلطت|اتلخبط|مش منطقي|الحقيقه)/.test(
+      q,
+    )
+  ) {
     return 'secret_pressure';
   }
+
   if (
     overlapsWords(question, suspect.secret) ||
     /(عملت|حصل|في النص|قبل ما|بعد ما|رجعت|دخلت|نزلت|طلعت|خرجت|شنطه|تليفون|سلك|موتور)/.test(
@@ -160,14 +288,14 @@ export function detectQuestionTopic(
   const matchedClue = caseData ? findMatchingClue(question, caseData.clues) : null;
   if (
     matchedClue ||
-    /(دليل|ادله|كاميرا|بصمه|ورق|شمع|مفتاح|منوم|عصير|لوحه|صك|جلباب|جلابيه|زرار|عقد|توقيع|روج|منديل|علبه|فيديو|كوبايه|ازاز|بلاستيك|فاتوره|انبوب|طين)/.test(
+    /(دليل|ادله|كاميرا|بصمه|ورق|شمع|مفتاح|منوم|عصير|لوحه|صك|جلباب|جلابيه|زرار|عقد|توقيع|روج|منديل|علبه|فيديو|كوبايه|ازاز|بلاستيك|فاتوره|انبوب|طين|صابون|مخطوط|فنجان)/.test(
       q,
     )
   ) {
     return 'evidence_clue';
   }
 
-  // Suspicion / pointing toward other suspects (check before loose motive word matching)
+  // Suspicion / pointing toward other suspects
   if (
     (caseData && findMentionedSuspect(question, caseData.suspects, suspect.id)) ||
     /(شكك|شاكك|شكوك|تتهم|غيرك|تفتكر مين|مين عملها|متورط|رايح لمين)/.test(q)
@@ -175,10 +303,10 @@ export function detectQuestionTopic(
     return 'suspicion_others';
   }
 
-  // Motive & financial/personal conflict (keep "دين" space-bounded so "الموجودين" does not match)
+  // Motive & financial/personal conflict
   if (
     overlapsWords(question, suspect.motive) ||
-    /(خلاف|فلوس|(?:^|\s)دين(?:\s|$)|ديون|مصلحه|دافع|كره|مشاكل|مشكله|حساب|سلف|عموله|ترقيه|غيره|تهديد)/.test(
+    /(خلاف|فلوس|(?:^|\s)دين(?:\s|$)|ديون|مصلحه|دافع|كره|مشاكل|مشكله|حساب|سلف|عموله|ترقيه|غيره|تهديد|انتقام)/.test(
       q,
     )
   ) {
@@ -186,24 +314,40 @@ export function detectQuestionTopic(
   }
 
   // Alibi / time / whereabouts
-  if (
-    /(فين|وقت|ساعه|كنت|حجه|الغياب|موجود|امتي|متي|شهد|معاك|تفسر)/.test(q)
-  ) {
+  if (/(فين|وقت|ساعه|كنت|حجه|الغياب|موجود|امتي|متي|شهد|معاك|تفسر)/.test(q)) {
     return 'alibi_time';
   }
 
-  // Fallback check: very short casual chatter that doesn't touch case facts -> off_topic
+  // Ambiguous short phrases unrelated to investigation
   if (!investigationKeywords.test(q) && q.split(/\s+/).length <= 5) {
-    return 'off_topic';
+    return 'unclear';
   }
 
   return 'general';
 }
 
+function isQuestionPressured(
+  question: string,
+  topic: QuestionTopic,
+  historyForSuspect: InterrogationMessage[],
+): boolean {
+  const q = normalizeArabicText(question);
+  const explicitPressure =
+    /(تناقض|متناقض|بتكدب|كداب|كدبت|تفسر ازاي|غلطت|اتلخبط|مش منطقي|دليل ضدك|اعترف|مخبي|الحقيقه)/.test(
+      q,
+    );
+  return (
+    topic === 'secret_pressure' ||
+    explicitPressure ||
+    historyForSuspect.length >= 1
+  );
+}
+
 /**
  * Generates an in-character, 1st-person Egyptian Arabic reply when running in
- * Simplified Offline Mode (`offline_scripted`), routing cleanly by question topic
- * and tying replies directly to the suspect's role, motive, secret, clues, or peers.
+ * Simplified Offline Mode (`offline_scripted`), routing cleanly by question topic,
+ * shaping tone by suspect personality, handling unclear gibberish naturally,
+ * and letting ONLY the culprit stumble on a subtle detail when explicitly pressured.
  */
 export function generateOfflineSuspectReply(params: {
   caseData: GeneratedCase;
@@ -214,17 +358,48 @@ export function generateOfflineSuspectReply(params: {
   const { caseData, suspect, question, historyForSuspect } = params;
   const topic = detectQuestionTopic(question, suspect, caseData);
   const repeatCount = historyForSuspect.length;
+  const variantSeed = (repeatCount + simpleNameHash(suspect.id + suspect.name)) % 3;
   const fem = isFemaleSuspect(suspect);
+  const personalityStyle = detectPersonalityStyle(suspect.personality);
+  const flavor = getPersonalityFlavor(personalityStyle, fem);
 
   const honestWord = fem ? 'صريحة' : 'صريح';
   const innocentWord = fem ? 'بريئة' : 'بريء';
   const sureWord = fem ? 'متأكدة' : 'متأكد';
-  const speakerWord = fem ? 'متحمسة' : 'مهتم';
+  const pressured = isQuestionPressured(question, topic, historyForSuspect);
+  const alreadySlipped = historyForSuspect.some(
+    (m) => m.suspectExpression === 'nervous',
+  );
 
   const historicalPrefix =
     caseData.category === 'real_old'
-      ? `حسب وقائع الواقعة اللي حصلت في ${caseData.settingLabel}: `
+      ? `في وقائع ${caseData.settingLabel}: `
       : '';
+
+  // Handle unclear / gibberish questions logically without repeating alibi
+  if (topic === 'unclear') {
+    if (personalityStyle === 'confident_bold') {
+      return {
+        answer: `مش فاهم قصدك إيه بالكلام ده يا حضرة المحقق! يا ريت تسأل سؤال واضح ومحدد عن مكاني أو علاقتي بالضحية أو الأدلة بدل الكلام المبهم ده.`,
+        expression: 'neutral',
+        topic,
+      };
+    }
+    if (personalityStyle === 'nervous_tense') {
+      return {
+        answer: fem
+          ? `آسفة يا حضرة المحقق مش فاهمة قصدك بالظبط... ممكن توضح سؤالك شوية وتقولي بتسألني على إيه تحديداً؟`
+          : `معلش يا حضرة المحقق مش فاهم قصدك بالظبط... ممكن تعيد السؤال بوضوح عشان أقدر أرد عليك صح؟`,
+        expression: 'neutral',
+        topic,
+      };
+    }
+    return {
+      answer: `مش فاهم قصدك بالظبط يا حضرة المحقق! لو تقصد تسألني عن مكاني وقت الحادثة أو دافعي أو دليل معين، اسألني مباشرة وأنا أرد عليك.`,
+      expression: 'neutral',
+      topic,
+    };
+  }
 
   if (topic === 'off_topic') {
     return {
@@ -237,24 +412,49 @@ export function generateOfflineSuspectReply(params: {
   }
 
   if (suspect.isCulprit) {
+    // Culprit trips subtly on ONE minor detail only under pressure (and doesn't confess)
+    if (pressured && !alreadySlipped) {
+      if (topic === 'alibi_time') {
+        return {
+          answer: `${flavor.opener} ما أنا وضحت إني ${suspect.alibi}، وبلاش تمسكوا في فرق 10 دقايق أو لخبطة ساعة الزحمة، الجو وقتها كان متلخبط ومحدش كان باصص في الساعة بالمللي.`,
+          expression: 'nervous',
+          topic,
+        };
+      }
+      const matchingClue =
+        findMatchingClue(question, caseData.clues) ?? caseData.clues[0];
+      return {
+        answer: `${flavor.opener} استنى لحظة... ${matchingClue ? `بخصوص "${matchingClue.title}"` : 'بخصوص التوقيت'}، أنا ممكن أكون عدّيت دقيقة قريبة من الممر بالغلط، بس ده مش معناه إني عملت حاجة! ${flavor.defensive}`,
+        expression: 'nervous',
+        topic,
+      };
+    }
+
     switch (topic) {
       case 'alibi_time':
         if (repeatCount === 0) {
           return {
-            answer: `${historicalPrefix}أنا ${sureWord} من مكاني بالظبط وقتها: ${suspect.alibi} والناس اللي حواليا تقدر تأكد إن ما اتحركتش ناحية مكان الحادثة.`,
+            answer: `${historicalPrefix}${flavor.opener} أنا ${sureWord} من مكاني وقتها: ${suspect.alibi} والناس اللي حواليا تقدر تأكد وجودي.`,
             expression: 'confident',
             topic,
           };
         }
         return {
-          answer: `ما أنا وضحت قبل كده إني ${suspect.alibi}! وبلاش تمسكوا في فرق دقيقة ولا لخبطة ساعة الزحمة، الجو وقتها كان متلخبط ومحدش كان باصص في الساعة بالمللي.`,
+          answer: `ما أنا وضحت قبل كده إني ${suspect.alibi}! وبلاش تمسكوا في فرق دقيقة ولا لخبطة ساعة الزحمة.`,
           expression: 'nervous',
+          topic,
+        };
+
+      case 'relationship_victim':
+        return {
+          answer: `${historicalPrefix}${flavor.opener} طبيعة علاقتي بالموضوع واضحة بحكم إني "${suspect.role}"، وعمري ما تمنيت أذى لحد حتى لو كان بينا شد وجذب في الكلام. ${flavor.defensive}`,
+          expression: 'confident',
           topic,
         };
 
       case 'motive_conflict':
         return {
-          answer: `صحيح كان فيه كلام على نقطة (${suspect.motive}) بحكم شغلي كـ ${suspect.role}، لكن دي أمور بتحصل كل يوم بين الناس! عمري ما أوصل لجريمة عشان حاجة زي دي، وممكن تسألوا اللي ليهم مصلحة أكبر في اللي حصل.`,
+          answer: `${flavor.opener} صحيح كان فيه كلام على نقطة (${suspect.motive}) بحكم إني ${suspect.role}، لكن دي أمور بتحصل كل يوم! عمري ما أوصل لجريمة عشان حاجة زي دي.`,
           expression: 'confident',
           topic,
         };
@@ -263,8 +463,8 @@ export function generateOfflineSuspectReply(params: {
         const matchingClue =
           findMatchingClue(question, caseData.clues) ?? caseData.clues[0];
         return {
-          answer: `${historicalPrefix}بخصوص "${matchingClue?.title ?? 'الدليل ده'}": ${matchingClue?.innocentExplanation ?? 'ده أثر عادي ملوش علاقة بيا'}. بطّلتوا تبصوا ليه لباقي الموجودين اللي عندهم مصلحة واضحة وماسكين في الحتة دي؟`,
-          expression: 'nervous',
+          answer: `${historicalPrefix}بخصوص "${matchingClue?.title ?? 'الدليل ده'}": ${matchingClue?.innocentExplanation ?? 'ده أثر عادي ملوش علاقة بيا'}. ليه مركزين معايا وسايبين باقي الموجودين؟`,
+          expression: alreadySlipped ? 'nervous' : 'confident',
           topic,
         };
       }
@@ -282,7 +482,7 @@ export function generateOfflineSuspectReply(params: {
         return {
           answer:
             target.id !== suspect.id
-              ? `بصراحة لو عايزين الخيط الصح، ركّزوا مع ${target.name} (${target.role}) — واضح إنه متوتر من ساعة ما التحقيق بدأ، وعنده سبب وجيه جداً (${target.motive}).`
+              ? `${flavor.opener} لو عايزين الخيط الصح، ركّزوا مع ${target.name} (${target.role}) — واضح إنه متوتر جداً من ساعة ما التحقيق بدأ، وعنده دافع وجيه (${target.motive}).`
               : `أنا ما أقدرش أجزم بحد، بس راجعوا حسابات اللي كانوا قريبين من المكان أولاً.`,
           expression: 'confident',
           topic,
@@ -291,56 +491,76 @@ export function generateOfflineSuspectReply(params: {
 
       case 'action_movement':
         return {
-          answer: `${historicalPrefix}تحركاتي كلها كانت طبيعية ومنطقية لدوري كـ ${suspect.role}! أنا ${sureWord} إني ما قرّبتش من حاجة مش بتاعتي، ولو حد لمح حركة فهي مش ليا.`,
-          expression: 'nervous',
+          answer: `${historicalPrefix}${flavor.opener} تحركاتي كلها كانت طبيعية ومنطقية لدوري كـ ${suspect.role}! أنا ${sureWord} إني ما قرّبتش من حاجة مش بتاعتي.`,
+          expression: 'confident',
           topic,
         };
 
       case 'secret_pressure':
         return {
-          answer: `أنا مش مخبي أي حاجة ليها علاقة بالجريمة! أي كلام بيتقال ضدي مجرد تشتيت، ومش هسمح لحد يربط شغلي أو تصرفاتي العادية باللي حصل.`,
-          expression: 'shocked',
+          answer: `${flavor.defensive} أنا مش مخبي حاجة ليها علاقة بالجريمة، ومش هسمح لحد يربط كلام عادي باللي حصل!`,
+          expression: 'nervous',
           topic,
         };
 
       case 'general':
       default: {
-        const variant = repeatCount % 3;
-        if (variant === 0) {
+        if (variantSeed === 0) {
           return {
-            answer: `${historicalPrefix}أنا ${suspect.name} (${suspect.role}) وتحت أمركم في التحقيق. مفيش بيني وبين أي حد نية أذى، ويا ريت تسألوني في تفصيلة محددة أو دليل بعينه.`,
+            answer: `${historicalPrefix}أنا ${suspect.name} (${suspect.role}) وتحت أمركم. ${flavor.opener} يا ريت تسألني عن تفصيلة محددة في الأدلة أو علاقتي بالواقعة.`,
             expression: 'neutral',
             topic,
           };
         }
-        if (variant === 1) {
+        if (variantSeed === 1) {
           return {
-            answer: `زي ما باين من وضعي كـ ${suspect.role}، ماليش مصلحة في تخريب المكان أصلاً. شوفوا مين اللي كلامه متناقض مع "${caseData.clues[0]?.title ?? 'أول دليل'}" أحسن.`,
-            expression: 'nervous',
+            answer: `بحكم دوري كـ ${suspect.role}، ماليش أي مصلحة في اللي حصل. شوفوا مين اللي كلامه متعارض مع "${caseData.clues[0]?.title ?? 'أول دليل'}" أحسن.`,
+            expression: 'confident',
             topic,
           };
         }
         return {
-          answer: `أنا ${innocentWord} تماماً من الاتهام ده ومش هغير كلامي. اسألوا باقي المشتبه فيهم عشان تلاقوا اللي مستفيد فعلاً!`,
-          expression: 'nervous',
+          answer: `أنا ${innocentWord} تماماً ومش هغير كلامي. اسألوا باقي المشتبه فيهم عشان تلاقوا اللي مستفيد فعلاً!`,
+          expression: 'neutral',
           topic,
         };
       }
     }
   }
 
-  // Innocent suspect: strictly truthful, reactive per question category
+  // Innocent suspect: strictly truthful, distinct per personality & topic
   switch (topic) {
     case 'alibi_time':
+      if (variantSeed === 0) {
+        return {
+          answer: `${historicalPrefix}${flavor.opener} هقولك الحقيقة كاملة من غير لف: ${suspect.alibi}، وفيه ناس هناك تقدر تشهد بكده.`,
+          expression: 'neutral',
+          topic,
+        };
+      }
       return {
-        answer: `${historicalPrefix}بقولكم الحقيقة كاملة من غير لف: ${suspect.alibi}، وفيه ناس كانت حواليا تقدر تشهد بكده لو سألتوهم.`,
+        answer: `${historicalPrefix}بالنسبة لمكاني وقتها: ${suspect.alibi}. أنا ${sureWord} من كل دقيقة وكنت بعيد تماماً عن الأذى.`,
+        expression: personalityStyle === 'nervous_tense' ? 'nervous' : 'neutral',
+        topic,
+      };
+
+    case 'relationship_victim':
+      if (personalityStyle === 'confident_bold') {
+        return {
+          answer: `${historicalPrefix}دوري واضح جداً: أنا ${suspect.role}. علاقتنا كانت في حدود الشغل أو المعرفة دي بس، ومفيش بيني وبينه دم ولا سرقة.`,
+          expression: 'confident',
+          topic,
+        };
+      }
+      return {
+        answer: `${historicalPrefix}أنا ${suspect.role}، وعلاقتي بالضحية معروفة لكل الحاضرين. صحيح أحياناً بيحصل اختلاف طبيعي، لكن عمري ما أفكر أؤذي حد.`,
         expression: 'neutral',
         topic,
       };
 
     case 'motive_conflict':
       return {
-        answer: `مش هنكر موضوع (${suspect.motive})، بس ده ظرف أو خلاف عادي جداً بحكم وجودي كـ ${suspect.role}! عمري ما أفكر أسرق أو أؤذي حد عشان كده.`,
+        answer: `${flavor.opener} مش هنكر موضوع (${suspect.motive}) بحكم إني ${suspect.role}، بس ده خلاف دنيوي عادي! عمري ما أوصل لجريمة بسببه.`,
         expression: 'confident',
         topic,
       };
@@ -351,7 +571,7 @@ export function generateOfflineSuspectReply(params: {
         caseData.clues.find((c) => !c.isRedHerring) ??
         caseData.clues[0];
       return {
-        answer: `${historicalPrefix}لو بتتكلم عن "${matchingClue?.title ?? 'الدليل'}": ${matchingClue?.innocentExplanation ?? 'ما عنديش تفاصيل قاطعة عنه'} — وبصراحة الدليل ده يفسّر حاجات كتير لو ربطتوه بتصرفات الجاني الحقيقي.`,
+        answer: `${historicalPrefix}بخصوص "${matchingClue?.title ?? 'الدليل'}": ${matchingClue?.innocentExplanation ?? 'ما عنديش تفاصيل قاطعة عنه'} — وبصراحة الدليل ده محتاج يتقارن بحجج غياب كل الموجودين.`,
         expression: 'neutral',
         topic,
       };
@@ -365,7 +585,7 @@ export function generateOfflineSuspectReply(params: {
       );
       if (mentioned) {
         return {
-          answer: `بالنسبة لـ ${mentioned.name} (${mentioned.role}): ما أقدرش أتهم حد من غير دليل، بس لاحظت إنه مش مريح في الكلام بخصوص (${mentioned.motive})، فاسألوه كويس.`,
+          answer: `بالنسبة لـ ${mentioned.name} (${mentioned.role}): ما أقدرش أتهم حد جزافاً، بس راقبوا كلامه عن (${mentioned.motive}) وقارنوه بالأدلة.`,
           expression: 'neutral',
           topic,
         };
@@ -373,7 +593,7 @@ export function generateOfflineSuspectReply(params: {
       const other =
         caseData.suspects.find((s) => s.id !== suspect.id) ?? suspect;
       return {
-        answer: `أنا مش بتاع اتهامات عشوائية، بس خليكوا مركزين مع أي حد كلامه اتعارض مع "${caseData.clues[0]?.title ?? 'أدلة الملف'}" أو شوفوا ${other.name} كان بيعمل إيه.`,
+        answer: `${flavor.opener} أنا مش بتاع اتهامات عشوائية، بس قارنوا مواعيد الكل مع "${caseData.clues[0]?.title ?? 'أدلة الملف'}" وراجعوا ${other.name} كان بيعمل إيه.`,
         expression: 'neutral',
         topic,
       };
@@ -381,37 +601,36 @@ export function generateOfflineSuspectReply(params: {
 
     case 'action_movement':
       return {
-        answer: `${historicalPrefix}عشان أكون ${honestWord} معاكم بخصوص التصرف ده: (${suspect.secret}). ده اللي حصل مني فعلاً، بس والله ماليش أي يد في الجريمة!`,
+        answer: `${historicalPrefix}عشان أكون ${honestWord} معاكم بخصوص الحركة دي: (${suspect.secret}). ده اللي حصل مني فعلاً، وماليش أي يد في الجريمة!`,
         expression: 'nervous',
         topic,
       };
 
     case 'secret_pressure':
       return {
-        answer: `بصراحة عشان أريح ضميري قدام التحقيق وما يبقاش عليا شبهة: (${suspect.secret}). ده كل اللي كنت متحرج أقوله في الأول، وماليش أي علاقة بالجريمة!`,
+        answer: `عشان أريح ضميري قدام التحقيق وما يبقاش عليا شبهة: (${suspect.secret}). ${flavor.defensive}`,
         expression: 'nervous',
         topic,
       };
 
     case 'general':
     default: {
-      const variant = repeatCount % 3;
-      if (variant === 0) {
+      if (variantSeed === 0) {
         return {
-          answer: `${historicalPrefix}أنا ${suspect.name} (${suspect.role}) وبجاوب بصراحة تامة. اسألني على الدوافع أو على أي دليل في الملف وأنا ${speakerWord} أساعدكم توصلوا للحقيقة.`,
+          answer: `${historicalPrefix}أنا ${suspect.name} (${suspect.role}). ${flavor.opener} اسألني عن الدافع أو علاقتي بالضحية أو أي دليل محيّركم وأنا هساعدكم.`,
           expression: 'neutral',
           topic,
         };
       }
-      if (variant === 1) {
+      if (variantSeed === 1) {
         return {
-          answer: `وضعي كـ ${suspect.role} يخليني أبقى صريح معاكم: كل اللي يهمني إن الحقيقة تبان بسرعة بدل ما الشبهات تقع على ناس ملهاش ذنب.`,
+          answer: `بصفتي ${suspect.role}، مصلحتي إن الجاني الحقيقي ينكشف بسرعة بدل ما الشبهات تتوزع على أبرياء.`,
           expression: 'confident',
           topic,
         };
       }
       return {
-        answer: `${historicalPrefix}اللي عندي قلته بوضوح من الأول: ${suspect.alibi}. لو في تفصيلة في الأدلة محيراكم اسألوني فيها مباشرة.`,
+        answer: `${flavor.opener} كل اللي عندي قلته بوضوح. لو شاكك في تفصيلة من الأدلة أو التوقيت قولها مباشرة.`,
         expression: 'neutral',
         topic,
       };

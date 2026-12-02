@@ -17,9 +17,9 @@ import { validateGeneratedCaseStructure } from '@/lib/cases/case-validator';
 import { extractJsonFromText } from '@/lib/llm/provider';
 import type { EgyptianSetting } from '@/types/game';
 
-describe('5 handcrafted offline fallback cases', () => {
-  it('includes 5 distinct Egyptian settings and validates across 3, 5, 10, 12 suspects', () => {
-    expect(OFFLINE_FALLBACK_CASES).toHaveLength(5);
+describe('12+ handcrafted offline fallback cases', () => {
+  it('includes at least 12 distinct cases across all Egyptian settings and validates across 3, 5, 10, 12 suspects', () => {
+    expect(OFFLINE_FALLBACK_CASES.length).toBeGreaterThanOrEqual(12);
 
     const settings: Exclude<EgyptianSetting, 'random'>[] = [
       'ahwa',
@@ -187,6 +187,24 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
                 isRedHerring: false,
                 innocentExplanation: 'تماس كهربائي',
                 culpritConnection: 'يربط طارق مباشرة',
+              },
+              {
+                id: 'c4',
+                round: 1,
+                title: 'شهادة بواب العمارة',
+                description: 'البواب شاف نور محل طارق مطفي وقت انقطاع القهوة.',
+                isRedHerring: false,
+                innocentExplanation: 'كان بره دقيقة',
+                culpritConnection: 'بيأكد خروج طارق وقت الحادثة',
+              },
+              {
+                id: 'c5',
+                round: 2,
+                title: 'بصمة كف على اللوحة',
+                description: 'آثار حديثة على غطا لوحة الكهرباء الداخلية.',
+                isRedHerring: false,
+                innocentExplanation: 'من صيانة الأسبوع اللي فات',
+                culpritConnection: 'تطابق توقيت فصل السلك',
               },
             ],
             contradictions: ['طارق قال الشارع ضلم عكس الواقع'],

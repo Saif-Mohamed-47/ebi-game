@@ -5,6 +5,7 @@ import {
 } from '@/lib/hints/hint-engine';
 import { checkAndConsumeInterrogationQuota } from '@/lib/interrogation/interrogation-engine';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { parseJsonBodySafe } from '@/lib/security/http';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = (await req.json()) as {
+    const parsedBody = await parseJsonBodySafe<{
       action?: 'preview' | 'confirm';
       roomCode?: string;
       roomToken?: string;
@@ -49,7 +50,11 @@ export async function POST(req: NextRequest) {
       requestingPlayerName?: string;
       offer?: HintPreviewOffer;
       forceOffline?: boolean;
-    };
+    }>(req);
+    if (!parsedBody.ok) {
+      return parsedBody.response;
+    }
+    const body = parsedBody.data;
 
     const roomCode = normalizeRoomCode(body.roomCode ?? '');
     if (!isValidRoomCode(roomCode)) {

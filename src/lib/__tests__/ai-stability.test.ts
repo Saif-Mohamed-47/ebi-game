@@ -127,4 +127,36 @@ describe('Fix 3 AI Stability: retries, exponential backoff, Groq fallback, readi
     expect(mTimeout).not.toContain('aborted');
     expect(mTimeout).toContain('وقت أطول');
   });
+
+  it('fails over cleanly to gemini-3.5-flash-lite when gemini-3-flash-preview quota (429) is exhausted', async () => {
+    const modelsTried: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      modelsTried.push(url);
+      if (url.includes('gemini-3-flash-preview')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'You exceeded your current quota generate_content_free_tier_requests limit: 20',
+            },
+          }),
+          { status: 429 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: JSON.stringify({ ok: true }) }] } },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const health = await checkAiReadiness({ forceRefresh: true, timeoutMs: 2000 });
+    expect(health.ready).toBe(true);
+    expect(health.activeProvider).toBe('gemini');
+    expect(modelsTried.some((u) => u.includes('gemini-3.5-flash-lite'))).toBe(true);
+  });
 });

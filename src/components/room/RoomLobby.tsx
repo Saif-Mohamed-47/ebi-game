@@ -166,12 +166,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   // Room session token & Phase 5 reveal fetch state
   const [roomToken, setRoomToken] = useState<string | null>(null);
+  const [joinError, setJoinError] = useState('');
   const [isClosingVoting, setIsClosingVoting] = useState(false);
   const [revealError, setRevealError] = useState('');
 
   const transportRef = useRef<RoomTransportHandle | null>(null);
   const roomRef = useRef<RoomState | null>(null);
   const roomTokenRef = useRef<string | null>(null);
+  const usedCaseTemplateIdsRef = useRef<string[]>([]);
 
   useEffect(() => {
     roomTokenRef.current = roomToken;
@@ -230,11 +232,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 },
               });
 
-        // Register room session token on server even in single-phone mode
+        // Register room session token on server cleanly (if sync fails with stale token after restart, create fresh)
         try {
-          const syncRes = await fetch('/api/rooms', {
+          let syncRes = await fetch('/api/rooms', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
+            },
             body: JSON.stringify({
               action: savedToken ? 'sync' : 'create',
               code,
@@ -242,6 +247,17 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               roomToken: savedToken ?? undefined,
             }),
           });
+          if (!syncRes.ok && savedToken) {
+            syncRes = await fetch('/api/rooms', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'create',
+                code,
+                room: initialRoom,
+              }),
+            });
+          }
           if (syncRes.ok) {
             const syncPayload = (await syncRes.json()) as { roomToken?: string };
             if (syncPayload.roomToken && !cancelled) {
@@ -254,46 +270,140 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           // Ignore transient bootstrap error
         }
       } else {
-        // Check local server room registry first so Incognito / other browsers join the real host
-        const serverRoom = await fetchRoomFromLocalServer(code);
-        if (cancelled) return;
+        if (isJoinFlow) {
+          // Join existing room via POST /api/rooms { action: 'join' } to receive authoritative state + player token
+          try {
+            const joinRes = await fetch('/api/rooms', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
+              },
+              body: JSON.stringify({
+                action: 'join',
+                code,
+                roomToken: savedToken ?? undefined,
+                player: {
+                  id: profile.id,
+                  name: profile.name,
+                  avatar: profile.avatar,
+                  isReady: false,
+                },
+              }),
+            });
+            const joinPayload = (await joinRes.json().catch(() => null)) as {
+              ok?: boolean;
+              room?: RoomState | null;
+              roomToken?: string;
+              error?: string;
+            } | null;
 
-        if (serverRoom && serverRoom.code === code) {
-          initialRoom = upsertPlayerInRoom(serverRoom, {
-            id: profile.id,
-            name: profile.name,
-            avatar: profile.avatar,
-            isReady: serverRoom.hostId === profile.id,
-          });
-        } else if (localSnapshot && localSnapshot.code === code && !isJoinFlow) {
-          initialRoom = upsertPlayerInRoom(localSnapshot, {
-            id: profile.id,
-            name: profile.name,
-            avatar: profile.avatar,
-            isReady: localSnapshot.hostId === profile.id,
-          });
-        } else if (isJoinFlow) {
-          // Wait for host sync via Supabase Realtime / BroadcastChannel without claiming host
-          const base = createInitialRoomState({
-            code,
-            mode: 'online',
-            hostPlayer: {
+            if (joinRes.ok && joinPayload?.ok && joinPayload.room) {
+              initialRoom = joinPayload.room;
+              if (joinPayload.roomToken && !cancelled) {
+                saveRoomTokenLocal(code, profile.id, joinPayload.roomToken);
+                setRoomToken(joinPayload.roomToken);
+                roomTokenRef.current = joinPayload.roomToken;
+              }
+            } else {
+              if (!cancelled && joinPayload?.error) {
+                setJoinError(joinPayload.error);
+              }
+              const base = createInitialRoomState({
+                code,
+                mode: 'online',
+                hostPlayer: {
+                  id: profile.id,
+                  name: profile.name,
+                  avatar: profile.avatar,
+                },
+              });
+              initialRoom = {
+                ...base,
+                hostId: '__waiting_host__',
+                players: base.players.map((p) => ({
+                  ...p,
+                  isHost: false,
+                  isReady: false,
+                })),
+                createdAt: Date.now() + 86_400_000,
+              };
+            }
+          } catch {
+            // Fall back to waiting state
+          }
+        } else {
+          // Host opening or refreshing room
+          const serverRoom = await fetchRoomFromLocalServer(code, savedToken);
+          if (cancelled) return;
+
+          if (serverRoom && serverRoom.code === code) {
+            initialRoom = upsertPlayerInRoom(serverRoom, {
               id: profile.id,
               name: profile.name,
               avatar: profile.avatar,
-            },
-          });
-          initialRoom = {
-            ...base,
-            hostId: '__waiting_host__',
-            players: base.players.map((p) => ({
-              ...p,
-              isHost: false,
-              isReady: false,
-            })),
-            createdAt: Date.now() + 86_400_000,
-          };
-        } else {
+              isReady: serverRoom.hostId === profile.id,
+            });
+          } else if (localSnapshot && localSnapshot.code === code) {
+            initialRoom = upsertPlayerInRoom(localSnapshot, {
+              id: profile.id,
+              name: profile.name,
+              avatar: profile.avatar,
+              isReady: localSnapshot.hostId === profile.id,
+            });
+          } else {
+            initialRoom = createInitialRoomState({
+              code,
+              mode: 'online',
+              hostPlayer: {
+                id: profile.id,
+                name: profile.name,
+                avatar: profile.avatar,
+              },
+            });
+          }
+
+          if (initialRoom.hostId === profile.id) {
+            try {
+              let authRes = await fetch('/api/rooms', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
+                },
+                body: JSON.stringify({
+                  action: savedToken ? 'sync' : 'create',
+                  code,
+                  room: initialRoom,
+                  roomToken: savedToken ?? undefined,
+                }),
+              });
+              if (!authRes.ok && savedToken) {
+                authRes = await fetch('/api/rooms', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    action: 'create',
+                    code,
+                    room: initialRoom,
+                  }),
+                });
+              }
+              if (authRes.ok) {
+                const authPayload = (await authRes.json()) as { roomToken?: string };
+                if (authPayload.roomToken && !cancelled) {
+                  saveRoomTokenLocal(code, profile.id, authPayload.roomToken);
+                  setRoomToken(authPayload.roomToken);
+                  roomTokenRef.current = authPayload.roomToken;
+                }
+              }
+            } catch {
+              // Ignore transient error
+            }
+          }
+        }
+
+        if (!initialRoom) {
           initialRoom = createInitialRoomState({
             code,
             mode: 'online',
@@ -303,48 +413,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               avatar: profile.avatar,
             },
           });
-        }
-
-        // Obtain/refresh server room session token for host or joining player
-        try {
-          const authAction =
-            initialRoom.hostId === profile.id ? 'sync' : 'join';
-          const authRes = await fetch('/api/rooms', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
-            },
-            body: JSON.stringify(
-              authAction === 'sync'
-                ? {
-                    action: 'sync',
-                    code,
-                    room: initialRoom,
-                    roomToken: savedToken ?? undefined,
-                  }
-                : {
-                    action: 'join',
-                    code,
-                    player: {
-                      id: profile.id,
-                      name: profile.name,
-                      avatar: profile.avatar,
-                      isReady: false,
-                    },
-                  },
-            ),
-          });
-          if (authRes.ok) {
-            const authPayload = (await authRes.json()) as { roomToken?: string };
-            if (authPayload.roomToken && !cancelled) {
-              saveRoomTokenLocal(code, profile.id, authPayload.roomToken);
-              setRoomToken(authPayload.roomToken);
-              roomTokenRef.current = authPayload.roomToken;
-            }
-          }
-        } catch {
-          // Ignore transient error
         }
       }
 
@@ -453,6 +521,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         code,
         localPlayerId: profile.id,
         isSinglePhone: isSinglePhoneMode,
+        getRoomToken: () => roomTokenRef.current,
+        onTokenReceived: (token) => {
+          if (!cancelled) {
+            saveRoomTokenLocal(code, profile.id, token);
+            setRoomToken(token);
+            roomTokenRef.current = token;
+          }
+        },
         onMessage: handleMessage,
         onStatusChange: (status, mode) => {
           setConnectionStatus(status);
@@ -574,6 +650,22 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     if (!room || !isHost || playerId === room.hostId) return;
     const next = removePlayerFromRoom(room, playerId);
     broadcastRoomUpdate(next);
+    const activeToken = roomTokenRef.current;
+    if (activeToken) {
+      void fetch('/api/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-ebi-room-token': activeToken,
+        },
+        body: JSON.stringify({
+          action: 'kick_player',
+          code: room.code,
+          roomToken: activeToken,
+          targetPlayerId: playerId,
+        }),
+      }).catch(() => {});
+    }
   };
 
   const handleToggleReady = () => {
@@ -694,7 +786,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              action: 'sync',
+              action: 'create',
               code: room.code,
               room,
             }),
@@ -727,6 +819,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               nextSettings.category === 'real_old' && selectedHistoricalId
                 ? selectedHistoricalId
                 : undefined,
+            excludeCaseIds: usedCaseTemplateIdsRef.current,
             forceFallback: effectiveFallback,
             bypassCache: Boolean(options?.bypassCache),
           }),
@@ -745,6 +838,16 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
         caseData = payload.caseData;
         caseSeal = payload.caseSeal;
+
+        const tplMatch = caseData.id.match(/^(FB-[A-Z]+-\d+)/);
+        const tplId =
+          caseData.historicalMeta?.sourceCaseId ?? tplMatch?.[1] ?? null;
+        if (tplId && !usedCaseTemplateIdsRef.current.includes(tplId)) {
+          usedCaseTemplateIdsRef.current = [
+            ...usedCaseTemplateIdsRef.current,
+            tplId,
+          ];
+        }
 
         if (typeof window !== 'undefined') {
           try {
@@ -907,6 +1010,24 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   }) => {
     if (!room) return;
     broadcastRoomUpdate(castPlayerVote(room, payload));
+    const activeToken = roomTokenRef.current;
+    if (activeToken) {
+      void fetch('/api/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-ebi-room-token': activeToken,
+        },
+        body: JSON.stringify({
+          action: 'cast_vote',
+          code: room.code,
+          roomToken: activeToken,
+          playerId: payload.playerId,
+          suspectId: payload.suspectId,
+          reactionMs: payload.reactionMs,
+        }),
+      }).catch(() => {});
+    }
   };
 
   const handleCloseVotingAndReveal = async () => {
@@ -1050,7 +1171,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           </h1>
           <p className="mb-6 text-sm text-slate-300">
             كود الغرفة في <span className="font-mono text-amber-400">EBI</span>{' '}
-            لازم يكون من 4 حروف إنجليزية (مثال: KMPW).
+            لازم يكون من 6 حروف إنجليزية (مثال: KMPWRT).
           </p>
           <Link
             href="/"
@@ -1228,6 +1349,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             <span className="font-bold">موبايل واحد على الترابيزة</span>.
           </div>
         )}
+
+      {joinError && (
+        <div
+          role="alert"
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-500/45 bg-red-950/60 px-4 py-3 text-xs font-bold text-red-200"
+        >
+          <span>{joinError}</span>
+          <Link
+            href="/"
+            className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-black text-white hover:bg-red-500"
+          >
+            الرجوع للرئيسية
+          </Link>
+        </div>
+      )}
 
       <GameStageStepper phase={room.phase} />
 

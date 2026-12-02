@@ -26,7 +26,8 @@ export async function GET(req: NextRequest) {
       ok: true,
       ...health,
     });
-  } catch {
+  } catch (err) {
+    console.error('[EBI /api/ai/status] Readiness check threw:', err);
     return NextResponse.json({
       ok: true,
       ready: false,

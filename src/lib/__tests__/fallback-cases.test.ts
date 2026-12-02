@@ -3,6 +3,12 @@ import {
   OFFLINE_FALLBACK_CASES,
   buildFallbackCase,
 } from '@/data/fallback-cases';
+import { adaptHistoricalCaseOffline } from '@/lib/cases/case-engine';
+import { getEnabledRealOldCases, loadCasesDatabase } from '@/lib/cases-loader';
+import {
+  formatArabicPoints,
+  getArabicPointsLabelOnly,
+} from '@/lib/format-arabic';
 import {
   detectQuestionTopic,
   generateOfflineSuspectReply,
@@ -141,5 +147,141 @@ describe('Item 4 Offline Interrogation Templates by Question Type', () => {
     expect(
       detectQuestionTopic('كنت فين وقت قطع النور بالظبط؟', innocent, caseData),
     ).toBe('alibi_time');
+  });
+
+  it('returns logical clarification for gibberish/unclear inputs and supports victim relationship + culprit pressure trip', () => {
+    const caseData = buildFallbackCase({
+      seed: 'EBI-OFFLINE-UNCLEAR',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 6,
+    });
+    const innocent = caseData.suspects.find((s) => !s.isCulprit)!;
+    const culprit = caseData.suspects.find((s) => s.isCulprit)!;
+
+    for (const gibberish of ['شسشسشسش', 'asdfgh', '؟؟؟!!']) {
+      const reply = generateOfflineSuspectReply({
+        caseData,
+        suspect: innocent,
+        question: gibberish,
+        historyForSuspect: [],
+      });
+      expect(reply.topic).toBe('unclear');
+      expect(reply.answer).toMatch(/(مش فاهم|مش فاهمة|توضح)/);
+      expect(reply.answer).not.toContain(innocent.alibi);
+    }
+
+    const relReply = generateOfflineSuspectReply({
+      caseData,
+      suspect: innocent,
+      question: 'علاقتك إيه بالضحية ومن إمتى تعرفه؟',
+      historyForSuspect: [],
+    });
+    expect(relReply.topic).toBe('relationship_victim');
+    expect(relReply.answer).toContain(innocent.role);
+
+    const pressuredCulprit = generateOfflineSuspectReply({
+      caseData,
+      suspect: culprit,
+      question: 'كلامك متناقض وبتكدب! إزاي كنت هناك في الوقت ده؟',
+      historyForSuspect: [],
+    });
+    expect(pressuredCulprit.expression).toBe('nervous');
+    expect(pressuredCulprit.answer).not.toContain('أنا الجاني');
+  });
+});
+
+describe('Items 3-5 & 7: 12+ offline cases, non-repeat, clues scale, historical balance, and Arabic formatting', () => {
+  it('provides at least 12 distinct offline cases with red herrings and avoids repeating in same session', () => {
+    expect(OFFLINE_FALLBACK_CASES.length).toBeGreaterThanOrEqual(12);
+
+    const seenTemplates = new Set<string>();
+    for (let i = 0; i < 12; i += 1) {
+      const built = buildFallbackCase({
+        seed: `SESSION-ROUND-${i}`,
+        category: 'fictional',
+        egyptianSetting: 'random',
+        suspectCount: 6,
+        excludeCaseIds: Array.from(seenTemplates),
+      });
+      const match = built.id.match(/^(FB-[A-Z]+-\d+)/);
+      const tplId = match?.[1] ?? '';
+      expect(tplId).not.toBe('');
+      expect(seenTemplates.has(tplId)).toBe(false);
+      seenTemplates.add(tplId);
+      expect(built.clues.some((c) => c.isRedHerring)).toBe(true);
+    }
+  });
+
+  it('scales clues to >= max(5, suspectCount - 2), avoids generic witness names, and uses Arabic translations', () => {
+    for (const count of [3, 5, 8, 10, 12]) {
+      const minExpected = Math.max(5, count - 2);
+      const fb = buildFallbackCase({
+        seed: `SCALE-${count}`,
+        category: 'fictional',
+        egyptianSetting: 'farah',
+        suspectCount: count,
+      });
+      expect(fb.suspects).toHaveLength(count);
+      expect(fb.clues.length).toBeGreaterThanOrEqual(minExpected);
+      const uniqueTitles = new Set(fb.clues.map((c) => c.title));
+      expect(uniqueTitles.size).toBe(fb.clues.length);
+
+      const serialized = JSON.stringify(fb);
+      expect(serialized).not.toMatch(/الشاهد رقم\s*\d+/);
+      expect(serialized).not.toContain('Drugging');
+      expect(serialized).not.toContain('cases.json');
+    }
+  });
+
+  it('builds balanced distinct suspects and >= max(5, count - 2) clues for every enabled historical case', () => {
+    const db = loadCasesDatabase();
+    const enabled = getEnabledRealOldCases(db);
+    expect(enabled.length).toBeGreaterThan(0);
+
+    for (const rec of enabled) {
+      for (const count of [5, 10]) {
+        const adapted = adaptHistoricalCaseOffline({
+          record: rec,
+          seed: `HIST-QUALITY-${rec.id}-${count}`,
+          suspectCount: count,
+        });
+
+        expect(adapted.clues.length).toBeGreaterThanOrEqual(Math.max(5, count - 2));
+
+        const names = new Set(adapted.suspects.map((s) => s.name));
+        const roles = new Set(adapted.suspects.map((s) => s.role));
+        const alibis = new Set(adapted.suspects.map((s) => s.alibi));
+        const motives = new Set(adapted.suspects.map((s) => s.motive));
+
+        expect(names.size).toBe(count);
+        expect(roles.size).toBe(count);
+        expect(alibis.size).toBe(count);
+        expect(motives.size).toBe(count);
+
+        const serializedPublic = JSON.stringify({
+          title: adapted.title,
+          suspects: adapted.suspects.map((s) => ({
+            name: s.name,
+            role: s.role,
+            alibi: s.alibi,
+            motive: s.motive,
+          })),
+        });
+        expect(serializedPublic).not.toContain('المتهم الرئيسي');
+        expect(serializedPublic).not.toContain('cases.json');
+      }
+    }
+  });
+
+  it('formats Arabic points with proper singular/dual/plural rules (7 نقاط, 12 نقطة)', () => {
+    expect(formatArabicPoints(7)).toBe('7 نقاط');
+    expect(formatArabicPoints(3)).toBe('3 نقاط');
+    expect(formatArabicPoints(10)).toBe('10 نقاط');
+    expect(formatArabicPoints(2)).toBe('2 نقطتين');
+    expect(formatArabicPoints(1)).toBe('1 نقطة');
+    expect(formatArabicPoints(12)).toBe('12 نقطة');
+    expect(getArabicPointsLabelOnly(7)).toBe('نقاط');
+    expect(getArabicPointsLabelOnly(2)).toBe('نقطتان');
   });
 });

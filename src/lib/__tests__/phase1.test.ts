@@ -85,19 +85,19 @@ describe('difficulty scaling', () => {
 });
 
 describe('room codes and seeds', () => {
-  it('generates valid 4-letter uppercase room codes', () => {
+  it('generates valid 6-letter uppercase room codes', () => {
     for (let i = 0; i < 20; i += 1) {
       const code = generateRoomCode();
       expect(isValidRoomCode(code)).toBe(true);
-      expect(code).toHaveLength(4);
+      expect(code).toHaveLength(6);
     }
   });
 
-  it('normalizes user input and validates room codes', () => {
-    expect(normalizeRoomCode(' ab1c d! ')).toBe('ABCD');
-    expect(isValidRoomCode('ABCD')).toBe(true);
-    expect(isValidRoomCode('ABC')).toBe(false);
-    expect(isValidRoomCode('AB1D')).toBe(false);
+  it('normalizes user input and validates 6-letter room codes', () => {
+    expect(normalizeRoomCode(' ab1c d e f ! ')).toBe('ABCDEF');
+    expect(isValidRoomCode('ABCDEF')).toBe(true);
+    expect(isValidRoomCode('ABCD')).toBe(false);
+    expect(isValidRoomCode('AB1DEF')).toBe(false);
   });
 
   it('generates EBI-prefixed case seeds', () => {
@@ -125,7 +125,7 @@ describe('avatar config sanitization', () => {
 describe('room state transitions', () => {
   it('creates an online room, adds/removes players, transfers host, and updates settings', () => {
     let room = createInitialRoomState({
-      code: 'KMPW',
+      code: 'KMPWRT',
       mode: 'online',
       hostPlayer: {
         id: 'p1',
@@ -160,7 +160,7 @@ describe('room state transitions', () => {
 
   it('supports adding local pass-and-play players in single_phone mode', () => {
     let room = createInitialRoomState({
-      code: 'NILE',
+      code: 'NILERT',
       mode: 'single_phone',
       hostPlayer: {
         id: 'host1',
