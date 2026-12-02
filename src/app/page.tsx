@@ -31,6 +31,7 @@ import {
   normalizeRoomCode,
 } from '@/lib/room-code';
 import { createInitialRoomState } from '@/lib/room-state';
+import { saveRoomTokenLocal } from '@/lib/security/client-session';
 import type { AvatarConfig, LocalPlayerProfile } from '@/types/game';
 
 export default function HomePage() {
@@ -92,16 +93,20 @@ export default function HomePage() {
     });
     saveRoomSnapshotLocal(initialRoom);
 
-    if (mode === 'online') {
-      try {
-        await fetch('/api/rooms', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'create', code, room: initialRoom }),
-        });
-      } catch {
-        // Ignore network errors; RoomLobby syncs on mount
+    try {
+      const res = await fetch('/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create', code, room: initialRoom }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { roomToken?: string };
+        if (data.roomToken) {
+          saveRoomTokenLocal(code, profile.id, data.roomToken);
+        }
       }
+    } catch {
+      // Ignore network errors; RoomLobby syncs on mount
     }
 
     router.push(`/room/${code}?mode=${mode}`);
@@ -127,7 +132,7 @@ export default function HomePage() {
         <EbiLogo />
         <div className="inline-flex items-center gap-2 rounded-full border border-amber-500/35 bg-amber-500/10 px-3.5 py-1.5 text-xs font-black text-amber-200 shadow-lg">
           <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-          <span>الجاني شخصية AI مش لاعب!</span>
+          <span>الجاني شخصية ذكاء اصطناعي مش لاعب!</span>
         </div>
       </header>
 
@@ -191,7 +196,7 @@ export default function HomePage() {
           <div className="mb-4 flex items-center justify-between">
             <div>
               <span className="text-[11px] font-black tracking-wider text-amber-400">
-                EBI DETECTIVE PASS
+                بطاقة محقق EBI
               </span>
               <h2 className="text-lg font-black text-white">بطاقة المحقق بتاعتك</h2>
             </div>

@@ -1,0 +1,130 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  callLlmJson,
+  checkAiReadiness,
+  computeBackoffDelayMs,
+  DEFAULT_ATTEMPT_TIMEOUT_MS,
+  resetAiHealthCacheForTests,
+} from '@/lib/llm/provider';
+import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
+
+describe('Fix 3 AI Stability: retries, exponential backoff, Groq fallback, readiness, and friendly Arabic errors', () => {
+  const origEnv = { ...process.env };
+  const origFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    resetAiHealthCacheForTests();
+    process.env.LLM_PROVIDER = 'gemini';
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    process.env.GEMINI_MODEL = 'gemini-3-flash-preview';
+    process.env.GROQ_API_KEY = 'test-groq-key';
+  });
+
+  afterEach(() => {
+    process.env = { ...origEnv };
+    globalThis.fetch = origFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('uses 20s default attempt timeout and exponential backoff schedule', () => {
+    expect(DEFAULT_ATTEMPT_TIMEOUT_MS).toBe(20_000);
+    expect(computeBackoffDelayMs(0, 700)).toBe(700);
+    expect(computeBackoffDelayMs(1, 700)).toBe(1400);
+    expect(computeBackoffDelayMs(2, 700)).toBe(2800);
+  });
+
+  it('retries Gemini 503 with exponential backoff and succeeds once Gemini recovers', async () => {
+    const sleepCalls: number[] = [];
+    let callNum = 0;
+
+    globalThis.fetch = vi.fn(async () => {
+      callNum += 1;
+      if (callNum <= 2) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Service Unavailable' } }),
+          { status: 503 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: JSON.stringify({ ok: true, attempt: callNum }) }] } },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const res = await callLlmJson<{ ok: boolean; attempt: number }>({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      baseBackoffMs: 10,
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+    });
+
+    expect(res.provider).toBe('gemini');
+    expect(res.data.ok).toBe(true);
+    expect(sleepCalls).toEqual([10, 20]);
+  });
+
+  it('automatically fails over to Groq when Gemini repeatedly returns 503', async () => {
+    const urlsCalled: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urlsCalled.push(url);
+
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response('overloaded', { status: 503 });
+      }
+      if (url.includes('api.groq.com')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ via: 'groq' }) } }],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    }) as typeof fetch;
+
+    const res = await callLlmJson<{ via: string }>({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      maxRetries: 1,
+      baseBackoffMs: 1,
+      sleepFn: async () => {},
+    });
+
+    expect(res.provider).toBe('groq');
+    expect(res.data.via).toBe('groq');
+    expect(urlsCalled.some((u) => u.includes('generativelanguage.googleapis.com'))).toBe(true);
+    expect(urlsCalled.some((u) => u.includes('api.groq.com'))).toBe(true);
+  });
+
+  it('reports friendly Arabic readiness status quickly when all AI providers fail with 503', async () => {
+    globalThis.fetch = vi.fn(async () => {
+      return new Response('{"error":"high demand 503"}', { status: 503 });
+    }) as typeof fetch;
+
+    const health = await checkAiReadiness({ forceRefresh: true, timeoutMs: 2000 });
+    expect(health.ready).toBe(false);
+    expect(health.status).toBe('unavailable');
+    expect(health.messageAr).not.toContain('HTTP 503');
+    expect(health.messageAr).not.toContain('high demand');
+    expect(health.messageAr).toContain('مشغول');
+  });
+
+  it('maps raw technical error strings to simple Egyptian Arabic messages', () => {
+    const m503 = toFriendlyArabicAiError(new Error('Gemini HTTP 503: {"code":503}'));
+    expect(m503).not.toContain('503');
+    expect(m503).not.toContain('Gemini HTTP');
+    expect(m503).toContain('مشغول');
+
+    const mTimeout = toFriendlyArabicAiError(new Error('The operation was aborted due to timeout'));
+    expect(mTimeout).not.toContain('aborted');
+    expect(mTimeout).toContain('وقت أطول');
+  });
+});

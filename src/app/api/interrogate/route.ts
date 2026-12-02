@@ -1,15 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { interrogateSuspect } from '@/lib/interrogation/interrogation-engine';
-import type { GeneratedCase } from '@/types/cases';
+import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import {
+  checkApiRateLimit,
+  createRateLimitErrorResponse,
+  getClientIpKey,
+} from '@/lib/security/rate-limit';
+import {
+  unsealCaseForServer,
+  verifyRoomSessionToken,
+} from '@/lib/security/server-vault';
 import type { InterrogationMessage } from '@/types/game';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
+  const clientKey = getClientIpKey(req);
+  const rl = checkApiRateLimit('interrogate', clientKey, {
+    maxRequests: 60,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rl.allowed) {
+    return createRateLimitErrorResponse(rl.retryAfterSeconds);
+  }
+
   try {
     const body = (await req.json()) as {
-      caseData?: GeneratedCase;
+      roomCode?: string;
+      roomToken?: string;
+      caseId?: string;
+      caseSeal?: string | null;
       suspectId?: string;
       playerName?: string;
       question?: string;
@@ -18,18 +39,45 @@ export async function POST(req: NextRequest) {
       forceOffline?: boolean;
     };
 
-    if (!body.caseData || !body.suspectId || !body.question) {
+    const roomCode = normalizeRoomCode(body.roomCode ?? '');
+    if (!isValidRoomCode(roomCode)) {
+      return NextResponse.json(
+        { ok: false, error: 'كود الغرفة غير صحيح.' },
+        { status: 400 },
+      );
+    }
+
+    const token = req.headers.get('x-ebi-room-token') ?? body.roomToken;
+    const session = verifyRoomSessionToken(token, roomCode);
+    if (!session) {
+      return NextResponse.json(
+        { ok: false, error: 'جلسة الغرفة غير صالحة للاستجواب.' },
+        { status: 403 },
+      );
+    }
+
+    if (!body.caseId || !body.suspectId || !body.question) {
       return NextResponse.json(
         { ok: false, error: 'البيانات المطلوبة للاستجواب ناقصة.' },
         { status: 400 },
       );
     }
 
-    const forwardedFor = req.headers.get('x-forwarded-for') ?? 'local';
-    const clientKey = forwardedFor.split(',')[0].trim() || 'local';
+    const fullCase = unsealCaseForServer({
+      caseSeal: body.caseSeal,
+      roomCode,
+      caseId: body.caseId,
+    });
+
+    if (!fullCase) {
+      return NextResponse.json(
+        { ok: false, error: 'ملف القضية غير صالح أو انتهت الجلسة.' },
+        { status: 403 },
+      );
+    }
 
     const result = await interrogateSuspect({
-      caseData: body.caseData,
+      caseData: fullCase,
       suspectId: body.suspectId,
       playerName: body.playerName?.trim() || 'محقق',
       question: body.question,
@@ -47,9 +95,10 @@ export async function POST(req: NextRequest) {
       ok: true,
       result,
     });
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'حدث خطأ أثناء استجواب المشتبه فيه.';
-    return NextResponse.json({ ok: false, error: message }, { status: 400 });
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: 'تعذر الحصول على رد المشتبه فيه دلوقتي، جرب تاني.' },
+      { status: 400 },
+    );
   }
 }

@@ -131,7 +131,7 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
     expect(culpritSecondReply.answer).not.toContain('صريحة/صريح');
   });
 
-  it('locks historical facts from cases.json in interrogation prompts for real_old cases', async () => {
+  it('locks historical facts for real_old and keeps solution isolated to culprit only', async () => {
     const histCase = await generateOrLoadCase({
       seed: 'EBI-HIST-INT',
       category: 'real_old',
@@ -139,16 +139,26 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
       suspectCount: 4,
       forceFallback: true,
     });
-    const suspect = histCase.suspects[0];
-    const prompt = buildInterrogationSystemPrompt({
+    const innocent = histCase.suspects.find((s) => !s.isCulprit)!;
+    const culprit = histCase.suspects.find((s) => s.isCulprit)!;
+
+    const innocentPrompt = buildInterrogationSystemPrompt({
       caseData: histCase,
-      suspect,
+      suspect: innocent,
       historyForSuspect: [],
     });
+    expect(innocentPrompt).toContain('قضية حقيقية قديمة من cases.json');
+    expect(innocentPrompt).toContain('ممنوع تماماً تغيير أي واقعة');
+    expect(innocentPrompt).not.toContain(histCase.solution.howItWasDone);
 
-    expect(prompt).toContain('قضية حقيقية قديمة من cases.json');
-    expect(prompt).toContain(histCase.solution.howItWasDone);
-    expect(prompt).toContain('ممنوع تماماً تغيير أي واقعة');
+    const culpritPrompt = buildInterrogationSystemPrompt({
+      caseData: histCase,
+      suspect: culprit,
+      historyForSuspect: [],
+    });
+    expect(culpritPrompt).toContain('قضية حقيقية قديمة من cases.json');
+    expect(culpritPrompt).toContain(histCase.solution.howItWasDone);
+    expect(culpritPrompt).toContain('ممنوع تماماً تغيير أي واقعة');
   });
 
   it('uses AI when available, preserves history, blocks direct confession, and caches repeats', async () => {

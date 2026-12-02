@@ -1,7 +1,21 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getEnabledRealOldCases, loadCasesDatabase } from '@/lib/cases-loader';
+import {
+  checkApiRateLimit,
+  createRateLimitErrorResponse,
+  getClientIpKey,
+} from '@/lib/security/rate-limit';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const ip = getClientIpKey(req);
+  const rl = checkApiRateLimit('cases_historical', ip, {
+    maxRequests: 40,
+    windowMs: 60 * 1000,
+  });
+  if (!rl.allowed) {
+    return createRateLimitErrorResponse(rl.retryAfterSeconds);
+  }
+
   try {
     const db = loadCasesDatabase();
     const enabled = getEnabledRealOldCases(db);
@@ -22,9 +36,10 @@ export async function GET() {
         difficulty_guess: c.difficulty_guess,
       })),
     });
-  } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'تعذر قراءة ملف القضايا.';
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: 'تعذر قراءة أرشيف القضايا حالياً.' },
+      { status: 500 },
+    );
   }
 }

@@ -1,3 +1,5 @@
+import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
+
 export type LlmProviderName = 'gemini' | 'groq';
 
 export interface LlmJsonCallOptions {
@@ -6,11 +8,35 @@ export interface LlmJsonCallOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  maxRetries?: number;
+  baseBackoffMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
 }
 
 export interface LlmJsonCallResult<T> {
   data: T;
   provider: LlmProviderName;
+}
+
+export interface AiReadinessResult {
+  ready: boolean;
+  status: 'ok' | 'fallback_ready' | 'unavailable';
+  activeProvider: LlmProviderName | null;
+  messageAr: string;
+  checkedAt: number;
+}
+
+export const DEFAULT_ATTEMPT_TIMEOUT_MS = 20_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_BASE_BACKOFF_MS = 700;
+const HEALTH_CACHE_TTL_MS = 25_000;
+
+const globalForHealth = globalThis as unknown as {
+  __ebiAiHealthCache?: AiReadinessResult;
+};
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function extractJsonFromText<T>(rawText: string): T {
@@ -50,15 +76,86 @@ export function getAvailableProviders(): LlmProviderName[] {
   return list;
 }
 
-async function callGeminiSingleModel<T>(
+export function isRetryableHttpStatus(status?: number): boolean {
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+export function computeBackoffDelayMs(
+  retryIndex: number,
+  baseBackoffMs: number = DEFAULT_BASE_BACKOFF_MS,
+): number {
+  const exp = baseBackoffMs * Math.pow(2, retryIndex);
+  return Math.min(6000, exp);
+}
+
+async function runWithBackoffRetries<T>(
+  operation: () => Promise<{
+    data?: T;
+    retryable?: boolean;
+    errorMessage?: string;
+  }>,
+  options: {
+    maxRetries: number;
+    baseBackoffMs: number;
+    sleepFn: (ms: number) => Promise<void>;
+  },
+): Promise<{ data?: T; errorMessage?: string; hadRetryableFailure?: boolean }> {
+  let lastError = 'LLM request failed.';
+  let hadRetryableFailure = false;
+
+  for (let attempt = 0; attempt <= options.maxRetries; attempt += 1) {
+    try {
+      const outcome = await operation();
+      if (outcome.data !== undefined) {
+        return { data: outcome.data };
+      }
+      lastError = outcome.errorMessage ?? lastError;
+      if (!outcome.retryable || attempt === options.maxRetries) {
+        hadRetryableFailure = Boolean(outcome.retryable);
+        break;
+      }
+      hadRetryableFailure = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTimeoutOrNetwork =
+        err instanceof Error &&
+        (err.name === 'AbortError' ||
+          msg.toLowerCase().includes('timeout') ||
+          msg.toLowerCase().includes('fetch') ||
+          msg.toLowerCase().includes('network') ||
+          msg.includes('503') ||
+          msg.includes('429'));
+      lastError = msg;
+      if (!isTimeoutOrNetwork || attempt === options.maxRetries) {
+        hadRetryableFailure = isTimeoutOrNetwork;
+        break;
+      }
+      hadRetryableFailure = true;
+    }
+
+    const waitMs = computeBackoffDelayMs(attempt, options.baseBackoffMs);
+    await options.sleepFn(waitMs);
+  }
+
+  return { errorMessage: lastError, hadRetryableFailure };
+}
+
+async function callGeminiSingleAttempt<T>(
   model: string,
   apiKey: string,
   options: LlmJsonCallOptions,
-): Promise<{ data?: T; retryableStatus?: number; errorMessage?: string }> {
+): Promise<{ data?: T; retryable?: boolean; errorMessage?: string; status?: number }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 25000);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
@@ -77,7 +174,7 @@ async function callGeminiSingleModel<T>(
         ],
         generationConfig: {
           temperature: options.temperature ?? 0.7,
-          maxOutputTokens: Math.max(options.maxTokens ?? 4096, 2048),
+          maxOutputTokens: Math.max(options.maxTokens ?? 4096, 128),
           responseMimeType: 'application/json',
         },
       }),
@@ -86,7 +183,8 @@ async function callGeminiSingleModel<T>(
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       return {
-        retryableStatus: res.status,
+        status: res.status,
+        retryable: isRetryableHttpStatus(res.status),
         errorMessage: `Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`,
       };
     }
@@ -99,7 +197,7 @@ async function callGeminiSingleModel<T>(
 
     const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) {
-      return { errorMessage: 'Gemini returned an empty response.' };
+      return { retryable: true, errorMessage: 'Gemini returned an empty response.' };
     }
     return { data: extractJsonFromText<T>(text) };
   } finally {
@@ -122,40 +220,45 @@ async function callGeminiJson<T>(
         configured,
         'gemini-3-flash-preview',
         'gemini-2.5-flash',
-        'gemini-flash-latest',
       ].filter((m): m is string => Boolean(m)),
     ),
   );
 
+  const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
+  const sleepFn = options.sleepFn ?? defaultSleep;
+
   let lastErr = 'Gemini request failed.';
-  for (const model of candidateModels) {
-    const attempt = await callGeminiSingleModel<T>(model, apiKey, options);
-    if (attempt.data !== undefined) {
-      return attempt.data;
+  for (let idx = 0; idx < candidateModels.length; idx += 1) {
+    const model = candidateModels[idx];
+    // Retry primary model with exponential backoff; secondary Gemini model gets a single fallback try
+    const modelRetries = idx === 0 ? maxRetries : 0;
+    const result = await runWithBackoffRetries<T>(
+      () => callGeminiSingleAttempt<T>(model, apiKey, options),
+      {
+        maxRetries: modelRetries,
+        baseBackoffMs,
+        sleepFn,
+      },
+    );
+
+    if (result.data !== undefined) {
+      return result.data;
     }
-    lastErr = attempt.errorMessage ?? lastErr;
-    // Try next model on model-not-found (404) or transient overload (429/503)
-    if (
-      attempt.retryableStatus !== 404 &&
-      attempt.retryableStatus !== 503 &&
-      attempt.retryableStatus !== 429
-    ) {
-      break;
-    }
+    lastErr = result.errorMessage ?? lastErr;
   }
 
   throw new Error(lastErr);
 }
 
-async function callGroqJson<T>(options: LlmJsonCallOptions): Promise<T> {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error('GROQ_API_KEY is not configured.');
-  }
-
+async function callGroqSingleAttempt<T>(
+  apiKey: string,
+  options: LlmJsonCallOptions,
+): Promise<{ data?: T; retryable?: boolean; errorMessage?: string }> {
   const model = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 25000);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -179,7 +282,10 @@ async function callGroqJson<T>(options: LlmJsonCallOptions): Promise<T> {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Groq HTTP ${res.status}: ${errText.slice(0, 200)}`);
+      return {
+        retryable: isRetryableHttpStatus(res.status),
+        errorMessage: `Groq HTTP ${res.status}: ${errText.slice(0, 200)}`,
+      };
     }
 
     const json = (await res.json()) as {
@@ -188,17 +294,39 @@ async function callGroqJson<T>(options: LlmJsonCallOptions): Promise<T> {
 
     const text = json.choices?.[0]?.message?.content;
     if (!text) {
-      throw new Error('Groq returned an empty response.');
+      return { retryable: true, errorMessage: 'Groq returned an empty response.' };
     }
-    return extractJsonFromText<T>(text);
+    return { data: extractJsonFromText<T>(text) };
   } finally {
     clearTimeout(timer);
   }
 }
 
+async function callGroqJson<T>(options: LlmJsonCallOptions): Promise<T> {
+  const apiKey = process.env.GROQ_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('GROQ_API_KEY is not configured.');
+  }
+
+  const result = await runWithBackoffRetries<T>(
+    () => callGroqSingleAttempt<T>(apiKey, options),
+    {
+      maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
+      baseBackoffMs: options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS,
+      sleepFn: options.sleepFn ?? defaultSleep,
+    },
+  );
+
+  if (result.data !== undefined) {
+    return result.data;
+  }
+  throw new Error(result.errorMessage ?? 'Groq request failed.');
+}
+
 /**
- * Calls the configured free-tier LLM provider (Gemini or Groq) for JSON output,
- * automatically falling back to the secondary provider if configured.
+ * Calls the configured free-tier LLM provider (Gemini or Groq) for JSON output
+ * with exponential-backoff retries, 20s per-attempt timeout, and automatic failover
+ * to the secondary provider if configured.
  */
 export async function callLlmJson<T>(
   options: LlmJsonCallOptions,
@@ -217,7 +345,7 @@ export async function callLlmJson<T>(
           : await callGroqJson<T>(options);
       return { data, provider };
     } catch (err) {
-      console.warn(`[EBI LLM] ${provider} failed:`, err);
+      console.warn(`[EBI LLM] ${provider} failed after retries:`, err);
       lastError = err;
     }
   }
@@ -225,4 +353,88 @@ export async function callLlmJson<T>(
   throw lastError instanceof Error
     ? lastError
     : new Error('All configured LLM providers failed.');
+}
+
+/**
+ * Fast pre-flight AI readiness check before generating a full case so players don't wait
+ * up to 60s only to find out Gemini/Groq are temporarily overloaded (503).
+ */
+export async function checkAiReadiness(options?: {
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+}): Promise<AiReadinessResult> {
+  const now = Date.now();
+  const cached = globalForHealth.__ebiAiHealthCache;
+  if (
+    !options?.forceRefresh &&
+    cached &&
+    now - cached.checkedAt < HEALTH_CACHE_TTL_MS
+  ) {
+    return cached;
+  }
+
+  const providers = getAvailableProviders();
+  if (providers.length === 0) {
+    const result: AiReadinessResult = {
+      ready: false,
+      status: 'unavailable',
+      activeProvider: null,
+      messageAr:
+        'مفاتيح الذكاء الاصطناعي مش متفعلة حالياً — تقدروا تلعبوا بقضية احتياطية جاهزة فوراً.',
+      checkedAt: now,
+    };
+    globalForHealth.__ebiAiHealthCache = result;
+    return result;
+  }
+
+  const pingTimeout = options?.timeoutMs ?? 6000;
+  let lastErr: unknown = null;
+
+  for (let i = 0; i < providers.length; i += 1) {
+    const provider = providers[i];
+    try {
+      const pingOpts: LlmJsonCallOptions = {
+        systemPrompt: 'Return {"ok":true} as JSON only.',
+        userPrompt: '{"ping":1}',
+        temperature: 0,
+        maxTokens: 64,
+        timeoutMs: pingTimeout,
+        maxRetries: 0,
+      };
+      if (provider === 'gemini') {
+        await callGeminiJson<{ ok?: boolean }>(pingOpts);
+      } else {
+        await callGroqJson<{ ok?: boolean }>(pingOpts);
+      }
+
+      const result: AiReadinessResult = {
+        ready: true,
+        status: i === 0 ? 'ok' : 'fallback_ready',
+        activeProvider: provider,
+        messageAr:
+          i === 0
+            ? `الذكاء الاصطناعي جاهز (${provider === 'gemini' ? 'Gemini' : 'Groq'}).`
+            : `المزوّد الأساسي مشغول حالياً، والبديل (${provider === 'groq' ? 'Groq' : 'Gemini'}) جاهز وهيشتغل تلقائياً!`,
+        checkedAt: Date.now(),
+      };
+      globalForHealth.__ebiAiHealthCache = result;
+      return result;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  const unavailable: AiReadinessResult = {
+    ready: false,
+    status: 'unavailable',
+    activeProvider: null,
+    messageAr: toFriendlyArabicAiError(lastErr),
+    checkedAt: Date.now(),
+  };
+  globalForHealth.__ebiAiHealthCache = unavailable;
+  return unavailable;
+}
+
+export function resetAiHealthCacheForTests(): void {
+  globalForHealth.__ebiAiHealthCache = undefined;
 }

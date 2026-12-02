@@ -11,14 +11,16 @@ import {
   Users,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
-import type { GeneratedCase } from '@/types/cases';
+import type { ClientCaseData } from '@/types/cases';
 import type { RoomState } from '@/types/game';
 
 interface VotingPanelProps {
   room: RoomState;
-  caseData: GeneratedCase;
+  caseData: ClientCaseData;
   localPlayerId: string;
   isHost: boolean;
+  isClosingVoting?: boolean;
+  revealError?: string;
   onCastVote: (payload: {
     playerId: string;
     playerName: string;
@@ -34,6 +36,8 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
   caseData,
   localPlayerId,
   isHost,
+  isClosingVoting = false,
+  revealError = '',
   onCastVote,
   onCloseVotingAndReveal,
 }) => {
@@ -145,11 +149,16 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
                 </p>
                 <button
                   type="button"
+                  disabled={isClosingVoting}
                   onClick={onCloseVotingAndReveal}
-                  className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-black text-slate-950 shadow-lg hover:bg-amber-400"
+                  className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-amber-500 px-6 py-3.5 text-sm font-black text-slate-950 shadow-lg hover:bg-amber-400 disabled:opacity-60"
                 >
                   <Eye className="h-4 w-4" />
-                  <span>اكشف الحقيقة على مراحل!</span>
+                  <span>
+                    {isClosingVoting
+                      ? 'جاري فتح ملف الحقيقة...'
+                      : 'اكشف الحقيقة على مراحل!'}
+                  </span>
                 </button>
               </div>
             ) : !isBallotOpenForSinglePhone && nextSinglePhoneVoter ? (
@@ -278,22 +287,41 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
             {isHost && !allEligibleVoted && (
               <button
                 type="button"
+                disabled={
+                  isClosingVoting ||
+                  (eligiblePlayers.length > 0 && votes.length === 0)
+                }
                 onClick={onCloseVotingAndReveal}
-                className="mt-4 w-full rounded-xl border border-amber-500/40 bg-amber-500/15 py-2.5 text-xs font-black text-amber-200 transition hover:bg-amber-500/25"
+                className="mt-4 w-full rounded-xl border border-amber-500/40 bg-amber-500/15 py-2.5 text-xs font-black text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-45"
               >
-                قفل التصويت دلوقتي وكشف الحقيقة
+                {eligiblePlayers.length > 0 && votes.length === 0
+                  ? 'لازم يتسجل صوت واحد على الأقل قبل الكشف'
+                  : isClosingVoting
+                    ? 'جاري فتح ملف الحقيقة...'
+                    : 'قفل التصويت دلوقتي وكشف الحقيقة'}
               </button>
             )}
 
             {isHost && allEligibleVoted && !isSinglePhone && (
               <button
                 type="button"
+                disabled={isClosingVoting}
                 onClick={onCloseVotingAndReveal}
-                className="ebi-btn-amber mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3 text-sm font-black text-slate-950"
+                className="ebi-btn-amber mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3 text-sm font-black text-slate-950 disabled:opacity-60"
               >
                 <Eye className="h-4 w-4" />
-                <span>اكشف الحقيقة على مراحل!</span>
+                <span>
+                  {isClosingVoting
+                    ? 'جاري فتح ملف الحقيقة...'
+                    : 'اكشف الحقيقة على مراحل!'}
+                </span>
               </button>
+            )}
+
+            {revealError && (
+              <div className="mt-3 rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-200">
+                {revealError}
+              </div>
             )}
           </div>
         </aside>
@@ -304,7 +332,7 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
 
 interface BallotSuspectGridProps {
   voterName: string;
-  caseData: GeneratedCase;
+  caseData: ClientCaseData;
   selectedSuspectId: string;
   onSelect: (id: string) => void;
   onConfirm: () => void;

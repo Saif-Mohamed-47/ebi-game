@@ -8,10 +8,10 @@ import {
   Snowflake,
   Unlock,
 } from 'lucide-react';
-import type { CaseClue } from '@/types/cases';
+import type { ClientCaseClue } from '@/types/cases';
 
 interface ClueBoardPanelProps {
-  clues: CaseClue[];
+  clues: ClientCaseClue[];
   unlockedClueRound: 1 | 2 | 3;
   lostClueIds: string[];
   isHost: boolean;

@@ -544,7 +544,7 @@ export const StagedRevealPanel: React.FC<StagedRevealPanelProps> = ({
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-xs font-bold text-slate-200 transition hover:border-amber-400/50 disabled:opacity-50"
                 >
                   <Download className="h-4 w-4" />
-                  <span>تحميل PNG</span>
+                  <span>تحميل الصورة</span>
                 </button>
               </div>
 
@@ -601,7 +601,7 @@ export const StagedRevealPanel: React.FC<StagedRevealPanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-amber-400/50"
             >
               <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
-              <span>إعادة بالـ Seed ({caseData.seed})</span>
+              <span>إعادة نفس القضية ({caseData.seed})</span>
             </button>
             <button
               type="button"

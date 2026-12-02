@@ -20,6 +20,7 @@ import {
   validateGeneratedCaseStructure,
 } from '@/lib/cases/case-validator';
 import { clampSuspectCount, computeDifficultyProfile } from '@/lib/difficulty';
+import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
 import {
   callLlmJson,
   getAvailableProviders,
@@ -620,8 +621,7 @@ export async function generateOrLoadCase(
       setCachedCase(cacheKey, candidate);
       return candidate;
     } catch (err) {
-      lastErrorReason =
-        err instanceof Error ? err.message : 'فشل الاتصال بمزوّد الذكاء الاصطناعي.';
+      lastErrorReason = toFriendlyArabicAiError(err);
       retryFeedback = lastErrorReason;
     }
   }

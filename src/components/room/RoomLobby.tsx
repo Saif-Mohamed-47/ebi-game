@@ -49,6 +49,7 @@ import {
   CASE_CATEGORY_OPTIONS,
   EGYPTIAN_SETTING_OPTIONS,
 } from '@/lib/game-options';
+import { mergeRevealIntoCase } from '@/lib/cases/case-sanitizer';
 import {
   connectRoomTransport,
   fetchRoomFromLocalServer,
@@ -57,6 +58,7 @@ import {
   type RoomTransportHandle,
   type RoomWireMessage,
 } from '@/lib/realtime/room-transport';
+import { loadRoomTokenLocal, saveRoomTokenLocal } from '@/lib/security/client-session';
 import { generateCaseSeed, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   addLocalPassAndPlayPlayer,
@@ -80,7 +82,11 @@ import {
   upsertPlayerInRoom,
   upsertPlayerTheory,
 } from '@/lib/room-state';
-import type { GeneratedCase } from '@/types/cases';
+import type {
+  CaseRevealPayload,
+  ClientCaseData,
+  GeneratedCase,
+} from '@/types/cases';
 import type {
   AvatarConfig,
   AvatarExpression,
@@ -149,12 +155,27 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   // Phase 2 case generation state
   const [isGeneratingCase, setIsGeneratingCase] = useState(false);
+  const [isCheckingAiStatus, setIsCheckingAiStatus] = useState(false);
   const [generationError, setGenerationError] = useState('');
   const [forceFallbackMode, setForceFallbackMode] = useState(false);
   const [selectedHistoricalId, setSelectedHistoricalId] = useState('');
+  const [aiUnavailablePrompt, setAiUnavailablePrompt] = useState<{
+    messageAr: string;
+    overrideSeed?: string;
+  } | null>(null);
+
+  // Room session token & Phase 5 reveal fetch state
+  const [roomToken, setRoomToken] = useState<string | null>(null);
+  const [isClosingVoting, setIsClosingVoting] = useState(false);
+  const [revealError, setRevealError] = useState('');
 
   const transportRef = useRef<RoomTransportHandle | null>(null);
   const roomRef = useRef<RoomState | null>(null);
+  const roomTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    roomTokenRef.current = roomToken;
+  }, [roomToken]);
 
   useEffect(() => {
     roomRef.current = room;
@@ -183,6 +204,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     const bootstrap = async () => {
       const localSnapshot = loadRoomSnapshotLocal(code);
+      const savedToken = loadRoomTokenLocal(code, profile.id);
+      if (savedToken && !cancelled) {
+        setRoomToken(savedToken);
+        roomTokenRef.current = savedToken;
+      }
+
       const isSinglePhoneMode =
         initialMode === 'single_phone' ||
         localSnapshot?.settings.mode === 'single_phone';
@@ -202,6 +229,30 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   avatar: profile.avatar,
                 },
               });
+
+        // Register room session token on server even in single-phone mode
+        try {
+          const syncRes = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: savedToken ? 'sync' : 'create',
+              code,
+              room: initialRoom,
+              roomToken: savedToken ?? undefined,
+            }),
+          });
+          if (syncRes.ok) {
+            const syncPayload = (await syncRes.json()) as { roomToken?: string };
+            if (syncPayload.roomToken && !cancelled) {
+              saveRoomTokenLocal(code, profile.id, syncPayload.roomToken);
+              setRoomToken(syncPayload.roomToken);
+              roomTokenRef.current = syncPayload.roomToken;
+            }
+          }
+        } catch {
+          // Ignore transient bootstrap error
+        }
       } else {
         // Check local server room registry first so Incognito / other browsers join the real host
         const serverRoom = await fetchRoomFromLocalServer(code);
@@ -254,21 +305,46 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           });
         }
 
-        // Register host room on local server registry if this client is the host
-        if (initialRoom.hostId === profile.id) {
-          try {
-            await fetch('/api/rooms', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: 'sync',
-                code,
-                room: initialRoom,
-              }),
-            });
-          } catch {
-            // Ignore transient error
+        // Obtain/refresh server room session token for host or joining player
+        try {
+          const authAction =
+            initialRoom.hostId === profile.id ? 'sync' : 'join';
+          const authRes = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
+            },
+            body: JSON.stringify(
+              authAction === 'sync'
+                ? {
+                    action: 'sync',
+                    code,
+                    room: initialRoom,
+                    roomToken: savedToken ?? undefined,
+                  }
+                : {
+                    action: 'join',
+                    code,
+                    player: {
+                      id: profile.id,
+                      name: profile.name,
+                      avatar: profile.avatar,
+                      isReady: false,
+                    },
+                  },
+            ),
+          });
+          if (authRes.ok) {
+            const authPayload = (await authRes.json()) as { roomToken?: string };
+            if (authPayload.roomToken && !cancelled) {
+              saveRoomTokenLocal(code, profile.id, authPayload.roomToken);
+              setRoomToken(authPayload.roomToken);
+              roomTokenRef.current = authPayload.roomToken;
+            }
           }
+        } catch {
+          // Ignore transient error
         }
       }
 
@@ -517,44 +593,132 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     broadcastRoomUpdate(next);
   };
 
-  const requestAndStartCase = async (overrideSeed?: string) => {
+  const requestAndStartCase = async (options?: {
+    overrideSeed?: string;
+    skipReadinessCheck?: boolean;
+    forceFallbackOverride?: boolean;
+    bypassCache?: boolean;
+  }) => {
     if (!room || !isHost) return;
-    setIsGeneratingCase(true);
     setGenerationError('');
+    setAiUnavailablePrompt(null);
 
-    const targetSeed = overrideSeed ?? room.settings.seed;
+    const effectiveFallback =
+      options?.forceFallbackOverride ?? forceFallbackMode;
+    const targetSeed = options?.overrideSeed ?? room.settings.seed;
     const nextSettings: RoomSettings = {
       ...room.settings,
       seed: targetSeed,
     };
 
-    try {
-      const clientCacheKey = `ebi_case_v2_${targetSeed}_${nextSettings.category}_${nextSettings.egyptianSetting}_${nextSettings.suspectCount}_${selectedHistoricalId || 'auto'}_${forceFallbackMode ? 'fb' : 'ai'}`;
-      let caseData: GeneratedCase | null = null;
+    const clientCacheKey = `ebi_case_v3_${room.code}_${targetSeed}_${nextSettings.category}_${nextSettings.egyptianSetting}_${nextSettings.suspectCount}_${selectedHistoricalId || 'auto'}_${effectiveFallback ? 'fb' : 'ai'}`;
 
-      if (typeof window !== 'undefined' && !overrideSeed) {
-        try {
-          const cachedRaw = window.localStorage.getItem(clientCacheKey);
-          if (cachedRaw) {
-            const parsed = JSON.parse(cachedRaw) as GeneratedCase;
-            caseData = {
-              ...parsed,
-              generationMeta: {
-                ...parsed.generationMeta,
-                cached: true,
+    // Peek local cache before pre-flight readiness check
+    let cachedEntry: { caseData: ClientCaseData; caseSeal: string } | null = null;
+    if (
+      typeof window !== 'undefined' &&
+      !options?.overrideSeed &&
+      !options?.bypassCache
+    ) {
+      try {
+        const cachedRaw = window.localStorage.getItem(clientCacheKey);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw) as {
+            caseData?: ClientCaseData;
+            caseSeal?: string;
+          };
+          if (parsed.caseData && parsed.caseSeal && !parsed.caseData.solution) {
+            cachedEntry = {
+              caseData: {
+                ...parsed.caseData,
+                generationMeta: {
+                  ...parsed.caseData.generationMeta,
+                  cached: true,
+                },
               },
+              caseSeal: parsed.caseSeal,
             };
           }
-        } catch {
-          // Ignore corrupted client cache
         }
+      } catch {
+        // Ignore corrupted client cache
       }
+    }
 
-      if (!caseData) {
+    // Fast pre-flight AI readiness check before waiting ~60s on AI generation
+    if (
+      !cachedEntry &&
+      !effectiveFallback &&
+      nextSettings.category !== 'real_old' &&
+      !options?.skipReadinessCheck
+    ) {
+      setIsCheckingAiStatus(true);
+      try {
+        const statusRes = await fetch('/api/ai/status?refresh=1', {
+          cache: 'no-store',
+        });
+        const statusPayload = (await statusRes.json().catch(() => null)) as {
+          ok?: boolean;
+          ready?: boolean;
+          messageAr?: string;
+        } | null;
+
+        if (statusRes.ok && statusPayload && statusPayload.ready === false) {
+          setIsCheckingAiStatus(false);
+          setAiUnavailablePrompt({
+            messageAr:
+              statusPayload.messageAr ||
+              'خدمة الذكاء الاصطناعي مشغولة دلوقتي. تحبوا تكملوا بقضية احتياطية ولا تستنوا شوية؟',
+            overrideSeed: options?.overrideSeed,
+          });
+          return;
+        }
+      } catch {
+        // Ignore readiness probe network hiccup and proceed
+      } finally {
+        setIsCheckingAiStatus(false);
+      }
+    }
+
+    setIsGeneratingCase(true);
+
+    try {
+      let caseData: ClientCaseData | null = cachedEntry?.caseData ?? null;
+      let caseSeal: string | null = cachedEntry?.caseSeal ?? null;
+
+      if (!caseData || !caseSeal) {
+        // Ensure we have a valid host roomToken before calling /api/cases/generate
+        let activeToken = roomTokenRef.current;
+        if (!activeToken) {
+          const syncRes = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'sync',
+              code: room.code,
+              room,
+            }),
+          });
+          if (syncRes.ok) {
+            const syncData = (await syncRes.json()) as { roomToken?: string };
+            if (syncData.roomToken && profile) {
+              activeToken = syncData.roomToken;
+              saveRoomTokenLocal(room.code, profile.id, activeToken);
+              setRoomToken(activeToken);
+              roomTokenRef.current = activeToken;
+            }
+          }
+        }
+
         const res = await fetch('/api/cases/generate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+          },
           body: JSON.stringify({
+            roomCode: room.code,
+            roomToken: activeToken,
             seed: targetSeed,
             category: nextSettings.category,
             egyptianSetting: nextSettings.egyptianSetting,
@@ -563,25 +727,31 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               nextSettings.category === 'real_old' && selectedHistoricalId
                 ? selectedHistoricalId
                 : undefined,
-            forceFallback: forceFallbackMode,
+            forceFallback: effectiveFallback,
+            bypassCache: Boolean(options?.bypassCache),
           }),
         });
 
-        const payload = (await res.json()) as {
+        const payload = (await res.json().catch(() => null)) as {
           ok?: boolean;
-          caseData?: GeneratedCase;
+          caseData?: ClientCaseData;
+          caseSeal?: string;
           error?: string;
-        };
+        } | null;
 
-        if (!res.ok || !payload.ok || !payload.caseData) {
-          throw new Error(payload.error || 'تعذر تجهيز القضية حالياً.');
+        if (!res.ok || !payload?.ok || !payload.caseData || !payload.caseSeal) {
+          throw new Error(payload?.error || 'تعذر تجهيز القضية حالياً.');
         }
 
         caseData = payload.caseData;
+        caseSeal = payload.caseSeal;
 
         if (typeof window !== 'undefined') {
           try {
-            window.localStorage.setItem(clientCacheKey, JSON.stringify(caseData));
+            window.localStorage.setItem(
+              clientCacheKey,
+              JSON.stringify({ caseData, caseSeal }),
+            );
           } catch {
             // Ignore storage limits
           }
@@ -593,6 +763,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         settings: nextSettings,
         phase: 'case_briefing',
         activeCase: caseData,
+        caseSeal,
+        revealToken: null,
         interrogation: createInitialInterrogationState(
           caseData.suspects.map((s) => s.id),
         ),
@@ -613,7 +785,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   const handleRegenerateNewSeed = () => {
     const freshSeed = generateCaseSeed();
-    void requestAndStartCase(freshSeed);
+    void requestAndStartCase({ overrideSeed: freshSeed });
   };
 
   const handleStartInterrogation = () => {
@@ -706,7 +878,24 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   const handleStartVoting = () => {
     if (!room || !isHost) return;
-    broadcastRoomUpdate(startVotingPhase(room));
+    setRevealError('');
+    const votingRoom = startVotingPhase(room);
+    broadcastRoomUpdate(votingRoom);
+    const activeToken = roomTokenRef.current;
+    if (activeToken) {
+      void fetch('/api/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-ebi-room-token': activeToken,
+        },
+        body: JSON.stringify({
+          action: 'start_voting',
+          code: room.code,
+          roomToken: activeToken,
+        }),
+      }).catch(() => {});
+    }
   };
 
   const handleCastVote = (payload: {
@@ -720,9 +909,83 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     broadcastRoomUpdate(castPlayerVote(room, payload));
   };
 
-  const handleCloseVotingAndReveal = () => {
-    if (!room || !isHost) return;
-    broadcastRoomUpdate(closeVotingAndStartReveal(room));
+  const handleCloseVotingAndReveal = async () => {
+    if (!room || !room.activeCase || !isHost || isClosingVoting) return;
+    setIsClosingVoting(true);
+    setRevealError('');
+
+    try {
+      const blocked = room.investigation?.blockedVoterIds ?? [];
+      const eligibleVotersCount = room.players.filter(
+        (p) => !blocked.includes(p.id),
+      ).length;
+      const votesCount = room.voting?.votes.length ?? 0;
+
+      const activeToken = roomTokenRef.current;
+      const closeRes = await fetch('/api/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+        },
+        body: JSON.stringify({
+          action: 'close_voting',
+          code: room.code,
+          roomToken: activeToken,
+          caseId: room.activeCase.id,
+          votesCount,
+          eligibleVotersCount,
+        }),
+      });
+      const closePayload = (await closeRes.json()) as {
+        ok?: boolean;
+        revealToken?: string;
+        error?: string;
+      };
+      if (!closeRes.ok || !closePayload.ok || !closePayload.revealToken) {
+        throw new Error(closePayload.error || 'تعذر قفل التصويت حالياً.');
+      }
+
+      const revealRes = await fetch('/api/cases/reveal', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+        },
+        body: JSON.stringify({
+          roomCode: room.code,
+          roomToken: activeToken,
+          revealToken: closePayload.revealToken,
+          caseId: room.activeCase.id,
+          caseSeal: room.caseSeal,
+        }),
+      });
+      const revealPayload = (await revealRes.json()) as {
+        ok?: boolean;
+        reveal?: CaseRevealPayload;
+        error?: string;
+      };
+      if (!revealRes.ok || !revealPayload.ok || !revealPayload.reveal) {
+        throw new Error(revealPayload.error || 'تعذر فتح ملف الكشف النهائي.');
+      }
+
+      const revealedCase = mergeRevealIntoCase(
+        room.activeCase,
+        revealPayload.reveal,
+      );
+      const roomWithSolution: RoomState = {
+        ...room,
+        activeCase: revealedCase,
+        revealToken: closePayload.revealToken,
+      };
+      broadcastRoomUpdate(closeVotingAndStartReveal(roomWithSolution));
+    } catch (err) {
+      setRevealError(
+        err instanceof Error ? err.message : 'حصل خطأ أثناء فتح كشف الحل.',
+      );
+    } finally {
+      setIsClosingVoting(false);
+    }
   };
 
   const handleChangeRevealStep = (step: RevealStep) => {
@@ -740,6 +1003,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       },
       phase: 'lobby',
       activeCase: null,
+      caseSeal: null,
+      revealToken: null,
       interrogation: null,
       investigation: null,
       voting: null,
@@ -755,6 +1020,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       ...setAllPlayersExpression(room, 'neutral'),
       phase: 'lobby',
       activeCase: null,
+      caseSeal: null,
+      revealToken: null,
       interrogation: null,
       investigation: null,
       voting: null,
@@ -890,14 +1157,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 )}
                 <span className="text-slate-200">
                   {connectionStatus === 'connected'
-                    ? 'متصل لايف (Supabase)'
+                    ? 'متصل مباشر'
                     : 'جاري الاتصال...'}
                 </span>
               </>
             ) : (
               <>
                 <Wifi className="h-3.5 w-3.5 text-sky-400" />
-                <span className="text-sky-200">مزامنة محلية (لايف)</span>
+                <span className="text-sky-200">مزامنة محلية مباشرة</span>
               </>
             )}
           </div>
@@ -955,7 +1222,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         typeof window !== 'undefined' &&
         !['localhost', '127.0.0.1'].includes(window.location.hostname) && (
           <div className="mb-5 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
-            ملاحظة: غرف الأونلاين بين أجهزة مختلفة على Vercel بتحتاج مفاتيح{' '}
+            ملاحظة: غرف الأونلاين بين أجهزة مختلفة على الإنترنت بتحتاج ضبط{' '}
             <code className="font-mono text-amber-300">Supabase</code> في إعدادات
             الموقع — أو تقدروا تلعبوا فوراً بوضع{' '}
             <span className="font-bold">موبايل واحد على الترابيزة</span>.
@@ -965,10 +1232,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       <GameStageStepper phase={room.phase} />
 
       {/* Phase 5 Reveal & Leaderboard View */}
-      {room.phase === 'reveal' && room.activeCase ? (
+      {room.phase === 'reveal' &&
+      room.activeCase &&
+      room.activeCase.solution ? (
         <StagedRevealPanel
           room={room}
-          caseData={room.activeCase}
+          caseData={room.activeCase as GeneratedCase}
           isHost={isHost}
           onChangeRevealStep={handleChangeRevealStep}
           onPlayNewCase={handlePlayNewCase}
@@ -980,13 +1249,16 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           caseData={room.activeCase}
           localPlayerId={profile.id}
           isHost={isHost}
+          isClosingVoting={isClosingVoting}
+          revealError={revealError}
           onCastVote={handleCastVote}
-          onCloseVotingAndReveal={handleCloseVotingAndReveal}
+          onCloseVotingAndReveal={() => void handleCloseVotingAndReveal()}
         />
       ) : room.phase === 'discussion' && room.activeCase ? (
         <DiscussionRoom
           room={room}
           caseData={room.activeCase}
+          roomToken={roomToken}
           localPlayerId={profile.id}
           isHost={isHost}
           investigation={
@@ -1004,6 +1276,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         <InterrogationRoom
           room={room}
           caseData={room.activeCase}
+          roomToken={roomToken}
           localPlayerId={profile.id}
           isHost={isHost}
           onRecordExchange={handleRecordExchange}
@@ -1073,7 +1346,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               <div className="mt-1 text-[11px] text-slate-400">{difficulty.summaryAr}</div>
             </div>
             <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-4">
-              <div className="text-xs text-slate-400">Seed القضية</div>
+              <div className="text-xs text-slate-400">كود القضية</div>
               <div dir="ltr" className="mt-1 font-mono text-base font-black text-amber-300">
                 {room.settings.seed}
               </div>
@@ -1408,7 +1681,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                             <FileWarning className="h-3.5 w-3.5 shrink-0" />
                             <span>
                               متاح {enabledRealOldCount} قضية موثقة جاهزة (و{caveatDisabledCount} قضية
-                              عليها caveat معطلة من الإعدادات لحين المراجعة).
+                              بملاحظات مراجعة معطلة من الإعدادات لحين التحقق).
                             </span>
                           </p>
                         )}
@@ -1426,7 +1699,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                       htmlFor="historical-case-select"
                       className="mb-2 block text-sm font-extrabold text-white"
                     >
-                      اختيار قضية تاريخية معيّنة (أو عشوائي حسب الـ Seed)
+                      اختيار قضية تاريخية معيّنة (أو عشوائي حسب كود القضية)
                     </label>
                     <select
                       id="historical-case-select"
@@ -1435,7 +1708,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                       onChange={(e) => setSelectedHistoricalId(e.target.value)}
                       className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs font-bold text-slate-200 focus:border-amber-400 focus:outline-none disabled:opacity-70"
                     >
-                      <option value="">اختيار تلقائي حسب الـ Seed</option>
+                      <option value="">اختيار تلقائي حسب كود القضية</option>
                       {enabledHistoricalOptions.map((c) => (
                         <option key={c.id} value={c.id}>
                           [{c.id}] {c.country} ({c.year}) — {c.category} ({c.trick_ar})
@@ -1483,7 +1756,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                     htmlFor="case-seed"
                     className="mb-1 block text-xs font-bold text-slate-300"
                   >
-                    كود القضية (Seed) للمشاركة أو الإعادة
+                    كود القضية للمشاركة أو الإعادة
                   </label>
                   <input
                     id="case-seed"
@@ -1508,7 +1781,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs font-bold text-slate-200 transition hover:border-amber-400/50 hover:text-amber-300"
                   >
                     <Dices className="h-4 w-4 text-amber-400" />
-                    <span>Seed جديد</span>
+                    <span>كود جديد</span>
                   </button>
                 )}
               </div>
@@ -1523,9 +1796,57 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                     className="h-4 w-4 rounded accent-amber-500"
                   />
                   <span>
-                    استخدام الوضع الاحتياطي (5 قضايا مكتوبة بدون AI — لتجربة سريعة أو توفير الحصة)
+                    تشغيل الوضع المبسط (5 قضايا مكتوبة بدون ذكاء اصطناعي — ردود مبرمجة حسب نوع السؤال لتجربة سريعة أو توفير الحصة)
                   </span>
                 </label>
+              )}
+
+              {aiUnavailablePrompt && (
+                <div
+                  role="alert"
+                  className="mb-4 space-y-3 rounded-2xl border-2 border-amber-500/50 bg-amber-950/35 p-4 text-xs"
+                >
+                  <div className="font-black text-amber-300">
+                    تنبيه جاهزية الذكاء الاصطناعي
+                  </div>
+                  <p className="leading-relaxed text-amber-100">
+                    {aiUnavailablePrompt.messageAr}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void requestAndStartCase({
+                          overrideSeed: aiUnavailablePrompt.overrideSeed,
+                          forceFallbackOverride: true,
+                          skipReadinessCheck: true,
+                        })
+                      }
+                      className="ebi-btn-amber rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950"
+                    >
+                      كمّل بقضية احتياطية دلوقتي
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void requestAndStartCase({
+                          overrideSeed: aiUnavailablePrompt.overrideSeed,
+                          bypassCache: true,
+                        })
+                      }
+                      className="rounded-xl border border-amber-400/40 bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-slate-800"
+                    >
+                      استنّى وحاول بالذكاء الاصطناعي تاني
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiUnavailablePrompt(null)}
+                      className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-bold text-slate-400 hover:text-white"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                </div>
               )}
 
               {generationError && (
@@ -1541,11 +1862,16 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               {isHost ? (
                 <button
                   type="button"
-                  disabled={isGeneratingCase}
+                  disabled={isGeneratingCase || isCheckingAiStatus}
                   onClick={() => void requestAndStartCase()}
                   className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-l from-amber-500 to-amber-600 py-4 text-base font-black text-slate-950 shadow-lg transition hover:brightness-105 active:scale-[0.99] disabled:opacity-70"
                 >
-                  {isGeneratingCase ? (
+                  {isCheckingAiStatus ? (
+                    <>
+                      <RefreshCw className="h-5 w-5 animate-spin" />
+                      <span>جاري فحص جاهزية الذكاء الاصطناعي...</span>
+                    </>
+                  ) : isGeneratingCase ? (
                     <>
                       <RefreshCw className="h-5 w-5 animate-spin" />
                       <span>جاري توليد القضية والتحقق المنطقي...</span>

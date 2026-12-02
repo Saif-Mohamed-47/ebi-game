@@ -22,11 +22,15 @@ import {
   Users,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
-import type { GeneratedCase } from '@/types/cases';
+import type { ClientCaseData } from '@/types/cases';
 import type { Player } from '@/types/game';
 
+const ENABLE_DEV_SPOILER =
+  process.env.NODE_ENV === 'development' &&
+  process.env.NEXT_PUBLIC_EBI_DEV_TOOLS === 'true';
+
 interface CaseBriefingPanelProps {
-  caseData: GeneratedCase;
+  caseData: ClientCaseData;
   players: Player[];
   isHost: boolean;
   isRegenerating: boolean;
@@ -65,24 +69,20 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
   const modeBadge = (() => {
     switch (caseData.generationMeta.mode) {
       case 'ai_gemini':
-        return {
-          label: 'Gemini AI + تحقق منطقي ✓',
-          color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
-        };
       case 'ai_groq':
         return {
-          label: 'Groq AI + تحقق منطقي ✓',
+          label: 'تحقيق ذكي + تحقق منطقي ✓',
           color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
         };
       case 'historical_direct':
         return {
-          label: 'أرشيف cases.json الموثّق ✓',
+          label: 'أرشيف القضايا الحقيقية الموثّق ✓',
           color: 'border-sky-500/40 bg-sky-500/15 text-sky-200',
         };
       case 'offline_fallback':
       default:
         return {
-          label: 'ملف جاهز (وضع احتياطي) ✓',
+          label: 'الوضع المبسط (بدون ذكاء اصطناعي)',
           color: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
         };
     }
@@ -120,7 +120,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                 onClick={handleCopySeed}
                 className="ebi-btn-dark inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-bold text-amber-300 hover:border-amber-400/50"
               >
-                <span>Seed:</span>
+                <span>كود القضية:</span>
                 <span dir="ltr" className="font-mono">
                   {caseData.seed}
                 </span>
@@ -204,8 +204,8 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                 key={suspect.id}
                 className="ebi-card relative overflow-hidden rounded-2xl border border-slate-700/80 p-4 transition hover:-translate-y-0.5 hover:border-amber-400/50"
               >
-                <div className="mb-3 flex items-center justify-between border-b border-slate-800/80 pb-2 text-[10px] font-mono font-bold text-slate-400">
-                  <span>EBI-SUSPECT #{String(idx + 1).padStart(2, '0')}</span>
+                <div className="mb-3 flex items-center justify-between border-b border-slate-800/80 pb-2 text-[10px] font-bold text-slate-400">
+                  <span>ملف مشتبه به #{String(idx + 1).padStart(2, '0')}</span>
                   <Pin className="h-3.5 w-3.5 text-red-400" />
                 </div>
 
@@ -301,7 +301,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                       {clue.title}
                     </span>
                     <span className="font-mono text-[10px] text-slate-500">
-                      EVIDENCE #{idx + 1}
+                      دليل #{idx + 1}
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed text-slate-200">
@@ -343,8 +343,9 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
         </section>
       </div>
 
-      {/* Spoiler-Protected Dev/Test Inspector */}
-      <section className="rounded-3xl border border-slate-800/80 bg-slate-950/75 p-4 sm:p-5">
+      {/* Spoiler-Protected Dev/Test Inspector (strictly dev-only behind env flag) */}
+      {ENABLE_DEV_SPOILER && caseData.solution && (
+        <section className="rounded-3xl border border-slate-800/80 bg-slate-950/75 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="flex items-center gap-2 text-xs font-black text-slate-300">
@@ -436,7 +437,8 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
               )}
           </div>
         )}
-      </section>
+        </section>
+      )}
     </div>
   );
 };

@@ -50,7 +50,7 @@ export const ROOM_MODE_OPTIONS: {
   {
     id: 'online',
     title: 'كل واحد من موبايله',
-    subtitle: 'غرفة أونلاين بكود من 4 حروف عبر Supabase Realtime',
+    subtitle: 'غرفة أونلاين بكود من 4 حروف مع مزامنة فورية بين الأجهزة',
   },
   {
     id: 'single_phone',

@@ -15,7 +15,7 @@ import {
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
-import type { GeneratedCase } from '@/types/cases';
+import type { ClientCaseData } from '@/types/cases';
 import type {
   HintRecord,
   InvestigationProgress,
@@ -24,7 +24,8 @@ import type {
 
 interface DiscussionRoomProps {
   room: RoomState;
-  caseData: GeneratedCase;
+  caseData: ClientCaseData;
+  roomToken?: string | null;
   localPlayerId: string;
   isHost: boolean;
   investigation: InvestigationProgress;
@@ -46,6 +47,7 @@ interface DiscussionRoomProps {
 export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
   room,
   caseData,
+  roomToken,
   localPlayerId,
   isHost,
   investigation,
@@ -415,6 +417,9 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
           />
 
           <HintRiskModal
+            roomCode={room.code}
+            roomToken={roomToken}
+            caseSeal={room.caseSeal}
             caseData={caseData}
             players={room.players}
             investigation={investigation}

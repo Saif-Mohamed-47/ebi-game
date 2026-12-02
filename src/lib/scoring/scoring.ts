@@ -8,8 +8,8 @@ export const SPEED_BONUS_TIERS = [5, 3, 1] as const;
  * for a completed investigation round.
  */
 export function computeGameScoreSummary(room: RoomState): GameScoreSummary {
-  const culpritId = room.activeCase?.solution.culpritId ?? '';
-  const culpritName = room.activeCase?.solution.culpritName ?? 'الجاني';
+  const culpritId = room.activeCase?.solution?.culpritId ?? '';
+  const culpritName = room.activeCase?.solution?.culpritName ?? 'الجاني';
   const votes = room.voting?.votes ?? [];
   const blockedIds = room.investigation?.blockedVoterIds ?? [];
   const roomHintPenalty = room.investigation?.roomPointsPenalty ?? 0;

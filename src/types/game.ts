@@ -1,4 +1,4 @@
-import type { GeneratedCase } from '@/types/cases';
+import type { ClientCaseData } from '@/types/cases';
 
 export type AvatarExpression = 'neutral' | 'nervous' | 'confident' | 'shocked';
 
@@ -234,7 +234,9 @@ export interface RoomState {
   hostId: string;
   settings: RoomSettings;
   players: Player[];
-  activeCase?: GeneratedCase | null;
+  activeCase?: ClientCaseData | null;
+  caseSeal?: string | null;
+  revealToken?: string | null;
   interrogation?: InterrogationState | null;
   investigation?: InvestigationProgress | null;
   voting?: VotingState | null;

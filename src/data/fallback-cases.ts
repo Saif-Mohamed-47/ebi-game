@@ -125,7 +125,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'صنايعي قاعد على القهوة',
         personality: 'بسيط وبيسمع أكتر ما بيتكلم.',
         alibi: 'كنت في الحمام جوه القهوة قبل ما النور يقطع مباشرة.',
-        motive: 'محتاج فلوس لعلاج والده.',
+        motive: 'محتاج فلوس لعلاج والده وسأل المعلم على سلفة الصبح.',
         secret: 'نسى شنطة عدته جنب الكاشير فبان كأنه حاول يفتح الدرج.',
         isCulprit: false,
         telltaleFlaw: 'شنطة عدته كانت مقفولة بقفل ومن غير أي خدش على الدرج.',
@@ -136,7 +136,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'سواق تاكسي مريح على القهوة',
         personality: 'حكواتي وبيعرف أخبار المنطقة كلها.',
         alibi: 'كنت جوه التاكسي راكن قصاد الرصيف بسمع الراديو.',
-        motive: 'دافع ضعيف — بس سأل المعلم على سلفة الصبح.',
+        motive: 'سأل المعلم على سلفة الصبح واترد بطريقة ناشفة قدام الزباين.',
         secret: 'شاف حد خارج من باب المطبخ الجانبي وقت الضلمة بس ما قدرش يميز ملامحه.',
         isCulprit: false,
         telltaleFlaw: 'شهد بحاجة سمعها في المطبخ وفتحت خيط التحقيق.',
@@ -170,7 +170,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         round: 1,
         title: 'حالة كهرباء الشارع',
         description:
-          'وقت ما القهوة ضلّمت 4 دقايق، يافطة الصيدلية وبقالة سعيد في نفس العمارة فضلوا منوّرين، يعني القطع كان من لوحة القهوة الداخلية بس.',
+          'وقت ما القهوة ضلّمت 4 دقايق، يافطة الصيدلية وبقالة الشارع اللي في نفس العمارة فضلوا منوّرين، يعني القطع كان من لوحة القهوة الداخلية بس.',
         isRedHerring: false,
         innocentExplanation: 'ممكن حد يفتكر إن ده بسبب فيوز ضرب جوه القهوة من ضغط التلفزيون والشواحن.',
         culpritConnection: 'عم حسن ادّعى إن الشارع كله قطع، وده بيكشف إنه كان عارف أو قاصد إن اللوحة الداخلية هي اللي اتفصلت.',
@@ -182,7 +182,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         description:
           'مفتاح القاطع الرئيسي في الممر الجانبي عليه أثر شمع طري، والدرج بتاع الفلوس اتفتح من غير أي كسر في القفل.',
         isRedHerring: false,
-        innocentExplanation: 'بكار الصبي بيولّع فحم بشمعة أحياناً، ووليد كان معاه المفتاح الاحتياطي الصبح.',
+        innocentExplanation: 'بكار الصبي بيولّع فحم بشمعة أحياناً، وكان فيه نسخة مفتاح احتياطية في الدرج الصبح.',
         culpritConnection: 'عم حسن أخد طبعة شمع من مفتاح الكاشير وهو بيصلح سلك الكاميرا الضهر، وطبع مفتاح نحاس، واستخدم الشمع كمان لتثبيت مؤقت حراري على القاطع.',
       },
       {
@@ -315,7 +315,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'قريبة العريس ومسؤولة عن الضيافة',
         personality: 'ودودة زيادة عن اللزوم وبتحلف بالغالي والترب.',
         alibi: 'كنت بوزع كوبايات عصير مانجا في الأوضة اللي تحت، وبعدين طلعت السطح.',
-        motive: 'مديونة لجمعية كبيرة وبتغير من العروسة.',
+        motive: 'مديونة لجمعية كبيرة عليها قسطها بكرة ومتوترة من المصاريف.',
         secret: 'حطت منوّم خفيف في عصير أخت العروسة اللي كانت قاعدة تحرس الشنط، وقالت إنها "سقعانة ونامت من التعب".',
         isCulprit: true,
         telltaleFlaw: 'قالت إنها ما دخلتش أوضة التجهيز خالص، لكن غطا قلم الكحل بتاعها أو شريط دواء منوّم وقع تحت الكنبة مع الكوباية.',
@@ -370,7 +370,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'حارسة أوضة التجهيز',
         personality: 'دايخة ومصدومة ومش مصدقة اللي حصل.',
         alibi: 'حسيت بدوخة فجأة ونمت 10 دقايق على الكرسي قدام الشنط.',
-        motive: 'مستحيل تسرق أختها، بس مستغربة إزاي راحت في النوم.',
+        motive: 'عليها التزامات تجهيز كبيرة وكانت بتسأل على تمن الطقم قبل الفرح، بس مستغربة إزاي راحت في النوم.',
         secret: 'شربت نص كوباية عصير مانجا اتقدمت لها قبل الزفة بـ ربع ساعة.',
         isCulprit: false,
         telltaleFlaw: 'نومها المفاجئ في عز دوشة فرح شعبي هو مفتاح اللغز.',
@@ -381,7 +381,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'سواق عربية الزفة',
         personality: 'راجل كبير ورايق.',
         alibi: 'كنت قاعد جوه العربية بلمّعها بالورد.',
-        motive: 'مفيش دافع واضح غير إنه عارف مواعيد النزول.',
+        motive: 'عليه أقساط العربية المتأخرة ومتأخر له بقية أجرته من العريس.',
         secret: 'ركن صف تاني واتخانق مع السايس بره.',
         isCulprit: false,
         telltaleFlaw: 'كان بره قدام الشهود في الشارع.',
@@ -442,9 +442,9 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
       {
         id: 'c5',
         round: 2,
-        title: 'شهادة علاء على السلم الخلفي',
+        title: 'شهادة على السلم الخلفي',
         description:
-          'علاء شاف أميرة الميكب أرتيست شايلة شنطة تقيلة ونازلة على السلم الرئيسي بدري.',
+          'واحد من الموجودين شاف أميرة الميكب أرتيست شايلة شنطة تقيلة ونازلة على السلم الرئيسي بدري.',
         isRedHerring: true,
         innocentExplanation: 'أميرة كانت نازلة بشنطة أدواتها للعربية وفتشوها ومفيهاش حاجة.',
         culpritConnection: 'دليل مضلل بيوجه الشك نحو أميرة.',
@@ -527,7 +527,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'السكرتيرة التنفيذية لـ عزت',
         personality: 'منظمة جداً وباردة في كلامها.',
         alibi: 'كنت على سطح اليخت براجع إيميلات البيع على التابلت.',
-        motive: 'البيع معناه إنها هتخسر منصبها الكبير.',
+        motive: 'البيع معناه إنها هتخسر منصبها الكبير وعارفة باسورد الخزنة.',
         secret: 'هي الوحيدة التانية اللي عارفة الرقم السري للخزنة عشان ملفات الشغل.',
         isCulprit: false,
         telltaleFlaw: 'بتحاول تخبي إن رقم الخزنة هو نفس تاريخ ميلادها عشان ما تتسألش.',
@@ -538,7 +538,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'شريك عزت في الشركة',
         personality: 'دبلوماسي وبيبتسم طول الوقت بس عينه بتتحرك بسرعة.',
         alibi: 'كنت في الصالون بشرب قهوة مع القبطان وبنتكلم عن حالة الموج.',
-        motive: 'العقد المزوّر بينقل الأسهم لاسمه هو بالكامل!',
+        motive: 'مختلف مع عزت على بيع الشركة وشايف إن نصيبه أقل بكتير من تعبه.',
         secret: 'استخدم قلم حبر حديث إنتاجه الشهر ده لكتابة عقد تاريخه من سنتين، وطبع العقد على ورق كابينة اليخت اللي لسه متورّد الأسبوع ده.',
         isCulprit: true,
         telltaleFlaw: 'ادّعى إن العقد قديم وممضي من سنتين، رغم إن العلامة المائية بتاعة الورق والحبر لسه نازلين السوق السنة دي!',
@@ -549,7 +549,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'قبطان اليخت',
         personality: 'شديد وحاسم وبيتكلم باختصار.',
         alibi: 'كنت في غرفة القيادة ومروان جه قعد معايا 10 دقايق.',
-        motive: 'عزت هدد إنه يبدّله بقبطان تاني.',
+        motive: 'عزت هدد إنه يبدّله بقبطان تاني لو باع اليخت والشركة.',
         secret: 'طفا أضواء الممر الخلفي عشان يوفر بطارية المولد.',
         isCulprit: false,
         telltaleFlaw: 'فصل الإضاءة الخلفية سهّل حركة الجاني من غير ما يشترك معاه.',
@@ -560,21 +560,10 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'المستشارة القانونية',
         personality: 'حادة الذكاء وبتسأل أسئلة قانونية.',
         alibi: 'كنت في الكابينة رقم 2 بجهز مسودات عقد البيع.',
-        motive: 'هتاخد عمولة ضخمة لو الصفقة اتقلبت لصالح الشريك.',
+        motive: 'هتاخد عمولة ضخمة لو الصفقة اتقلبت لصالح طرف تاني أو اتلغى البيع.',
         secret: 'عقد التنازل مكتوب بصياغتها القانونية، بس ده نموذج قديم بعتته في إيميل عام السنة اللي فاتت.',
         isCulprit: false,
         telltaleFlaw: 'أسلوب صياغتها في العقد خلاها المشتبه الأول، لكن الورق ما طلعش من ملفاتها.',
-      },
-      {
-        id: 's5',
-        name: 'خالد الطباخ',
-        role: 'الشيف الخاص على اليخت',
-        personality: 'فرفوش وبيحب الأكل والهزار.',
-        alibi: 'كنت في المطبخ بحضر السي فود.',
-        motive: 'موشمّش منه دافع غير سلفه صغيرة.',
-        secret: 'دخل كابينة عزت يبدّل الفوط ولقى ورقة مقطوعة في الباسكت.',
-        isCulprit: false,
-        telltaleFlaw: 'أكله هو اللي جمع الكل في الصالون وقت التبديل.',
       },
       {
         id: 's6',
@@ -582,10 +571,21 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'شاب مدمن بورصة وسهر',
         personality: 'مستفز ومستهتر.',
         alibi: 'كنت في الجاكوزي بره بتصور سناب شات.',
-        motive: 'خسران فلوس وعايز عزت يكتبله جزء من التركة.',
+        motive: 'خسران مبلغ كبير في البورصة وعايز عزت يكتبله جزء من التركة بسرعة.',
         secret: 'جرب يفتح خزنة عزت قبل كده بس كتب الباسورد غلط 3 مرات.',
         isCulprit: false,
         telltaleFlaw: 'الباسورد الغلط اتسجل في سجل الخزنة الضهر، مش بالليل.',
+      },
+      {
+        id: 's5',
+        name: 'خالد الطباخ',
+        role: 'الشيف الخاص على اليخت',
+        personality: 'فرفوش وبيحب الأكل والهزار.',
+        alibi: 'كنت في المطبخ بحضر السي فود.',
+        motive: 'طالب بمكافأة وزيادة كبيرة واترفضت قدام الطاقم إمبارح.',
+        secret: 'دخل كابينة عزت يبدّل الفوط ولقى ورقة مقطوعة في الباسكت.',
+        isCulprit: false,
+        telltaleFlaw: 'أكله هو اللي جمع الكل في الصالون وقت التبديل.',
       },
       {
         id: 's7',
@@ -775,7 +775,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'سواق عربية العمدة',
         personality: 'عملي وقليل الكلام.',
         alibi: 'كنت نايم في العربية بره السور.',
-        motive: 'ممكن يكون وسيلة هروب أو نقل، بس ملهوش مصلحة في الصك.',
+        motive: 'متوعد بمكافأة مالية لو الورق اتعطل وساعد في توصيل أخبار العيلة.',
         secret: 'شاف عوض الغفير نايم على الدكة الساعة 2.',
         isCulprit: false,
         telltaleFlaw: 'شهادته بتكشف إن الغفير كان نايم.',
@@ -851,7 +851,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     ],
     discussionPrompts: [
       'إيه الغرض المفقود اللي الجاني حاول يخبيه بتغيير هدومه الصبح؟',
-      'مين اللي مصلحته تعطيل التقسيم وعمل اتفاق سري مع التاجر فتحي؟',
+      'مين اللي مصلحته تعطيل التقسيم وعقد اتفاق سري يضر باقي العيلة؟',
       'هل كذب الغفير معناه إنه الحرامي ولا بس خايف على شغله؟',
     ],
     solution: {
@@ -860,10 +860,10 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
       timeline: [
         'الساعة 2 بالليل: استغل نوم الغفير ودخل الدوار بجلابيته الصوف الكحلي.',
         'وهو بيقفل الصندوق بسرعة، كم الجلابية والزرار شبكوا في المفصلة واتقطعوا.',
-        'الصبح بدري غيّر جلابيته وخبّاها في الشنطة وحاول يوقع التهمة على نجاة أو المهندس.',
+        'الصبح بدري غيّر جلابيته وخبّاها في الشنطة وحاول يوقع التهمة على نجاة أو غيرها.',
       ],
       howItWasDone:
-        'تسلل وقت نوم الغفير لسرقة الصك وعقد صفقة منفردة مع التاجر فتحي، لكن زرار وقطعة قماش فضحوه.',
+        'تسلل وقت نوم الغفير لسرقة الصك وعقد صفقة منفردة على الأرض، لكن زرار وقطعة قماش فضحوه.',
       keyCluesUsed: [
         'الزرار المكسور وخيط الصوف الكحلي في الصندوق',
         'تغيير الجلابية الصبح وتخبئتها',
@@ -902,7 +902,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'رسام شاب ومساعد الأستاذ رأفت',
         personality: 'موهوب بس بيحس إنه مظلوم وفي ضل أستاذه.',
         alibi: 'كنت في الأتيليه الجواني بجهّز المشروبات للضيوف.',
-        motive: 'هو اللي عارف أبعاد اللوحة وتفاصيل ألوانها وفرشها.',
+        motive: 'حاسس إن أستاذه سرق مجهوده الفني سنين وحرمه من عرض لوحاته أو نصيبه من الشهرة.',
         secret: 'اشترى برواز مطابق وأنابيب كرتون شحن بنفس المقاس قبل الأمسية بيومين تحت اسم مستعار.',
         isCulprit: true,
         telltaleFlaw: 'على صباعه بقعة ورنيش سريع الجفاف (اللي استُخدم لتلميع النسخة المزيفة)، ومخبّي فاتورة الأنبوب الكرتون!',
@@ -935,7 +935,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'بواب العمارة اللي طلع يوصّل طلبات',
         personality: 'طيب وبيتكلم بصوت واطي.',
         alibi: 'طلعت أوصل كرتونة مياه للمطبخ ونزلت فوراً.',
-        motive: 'شال كرتونة فاضية وهو نازل.',
+        motive: 'اتخانق الصبح مع أصحاب الشقة على الإكرامية ومصاريف الصيانة ومحتاج فلوس.',
         secret: 'الكرتونة اللي نزل بيها كانت بتاعة المياه اللي جابها، لكن التلميذ شادي طلب منه يشيل أنبوب كرتون تاني ينزله على عربية تحت بحجة إنه "بوستر إعلان".',
         isCulprit: false,
         telltaleFlaw: 'شوهد شايل أنبوب طويل وهو نازل على السلم فافتكروه شريك.',
@@ -946,7 +946,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'مصممة جرافيك وصديقة شادي',
         personality: 'سريعة البديهة وبتتكلم بصراحة.',
         alibi: 'كنت واقفة جنب الأباجورة ولما ضلمت افتكرت الفيشة اتهزت.',
-        motive: 'ممكن تساعد شادي بس معرفتش إنه بيسرق.',
+        motive: 'عايزة تعمّل نسخة رقمية خاصة لمشروع تجاري ومختلفة مع الرسام على حقوق الطباعة.',
         secret: 'شادي طلب منها تطبع صورة عالية الجودة للوحة بحجة إنها "هدية تذكارية" للأستاذ!',
         isCulprit: false,
         telltaleFlaw: 'فاتورة المطبعة باسمها فخافت تتورط في الجريمة.',
@@ -968,7 +968,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
         role: 'طالبة جديدة في الأتيليه',
         personality: 'متحمسة وخايفة من جو التحقيق.',
         alibi: 'كنت بصور اللوحات الصغيرة في الممر.',
-        motive: 'مفيش دافع، بس صوت الإزاز اتكسر جنبها.',
+        motive: 'شايفة إن الرسام تجاهل لوحاتها ومنعت من المنحة الفنية فزعلانة منه.',
         secret: 'وقّعت كوباية إزاز بالغلط لما النور قطع، فحصلت الضجة.',
         isCulprit: false,
         telltaleFlaw: 'هي اللي كسرت الكوباية بالخطأ بس ما لمستش اللوحة.',
@@ -1067,9 +1067,35 @@ const SETTING_MAP: Record<Exclude<EgyptianSetting, 'random'>, string> = {
   wust_elbalad: 'FB-DOWNTOWN-05',
 };
 
+function extractSuspectNameTokens(fullName: string): string[] {
+  const cleaned = fullName.replace(/["«»]/g, '').trim();
+  const honorifics = new Set(['عم', 'طنط', 'الحاج', 'الشيخ', 'القبطان', 'الأستاذ', 'د.', 'د']);
+  const tokens = cleaned
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !honorifics.has(t));
+  // Prefer full phrase and primary first/given name (e.g. "عادل السباك" and "عادل")
+  const variants = new Set<string>([cleaned]);
+  if (tokens[0]) variants.add(tokens[0]);
+  return Array.from(variants).sort((a, b) => b.length - a.length);
+}
+
+function sanitizeTextFromOmittedSuspects(
+  text: string,
+  omittedTokens: string[],
+): string {
+  let out = text;
+  for (const token of omittedTokens) {
+    if (out.includes(token)) {
+      out = out.split(token).join('أحد الحاضرين');
+    }
+  }
+  return out;
+}
+
 /**
  * Selects and adapts one of the 5 handcrafted offline Egyptian fallback cases
- * to match the requested suspect count (3..12), category banner, and seed.
+ * to match the requested suspect count (3..12), category banner, and seed,
+ * guaranteeing that NO clue, contradiction, prompt, or solution mentions an omitted suspect.
  */
 export function buildFallbackCase(params: {
   seed: string;
@@ -1093,13 +1119,42 @@ export function buildFallbackCase(params: {
     template = OFFLINE_FALLBACK_CASES[idx];
   }
 
-  // Always keep culprit, then pick remaining suspects up to targetSuspectCount
+  // Prioritize innocent suspects explicitly referenced in clues/prompts so default 5+ suspects keep all named leads
+  const referenceCorpus = [
+    ...template.clues.map((c) => `${c.title} ${c.description} ${c.innocentExplanation}`),
+    ...template.discussionPrompts,
+    ...template.contradictions,
+  ].join(' | ');
+
   const culprit = template.suspects.find((s) => s.isCulprit)!;
-  const innocents = template.suspects.filter((s) => !s.isCulprit);
+  const innocents = template.suspects
+    .filter((s) => !s.isCulprit)
+    .map((s, originalIdx) => {
+      const tokens = extractSuspectNameTokens(s.name);
+      const refHits = tokens.filter((t) => referenceCorpus.includes(t)).length;
+      return { suspect: s, originalIdx, refHits };
+    })
+    .sort((a, b) => b.refHits - a.refHits || a.originalIdx - b.originalIdx)
+    .map((x) => x.suspect);
+
   const selectedRaw: RawFallbackSuspect[] = [
     culprit,
     ...innocents.slice(0, targetSuspectCount - 1),
   ];
+
+  // Collect tokens of suspects that exist in the full template but were omitted for small suspect counts
+  const selectedIds = new Set(selectedRaw.map((s) => s.id));
+  const omittedSuspects = template.suspects.filter((s) => !selectedIds.has(s.id));
+  const activeTokensSet = new Set(
+    selectedRaw.flatMap((s) => extractSuspectNameTokens(s.name)),
+  );
+  const omittedTokens = Array.from(
+    new Set(
+      omittedSuspects
+        .flatMap((s) => extractSuspectNameTokens(s.name))
+        .filter((tok) => !activeTokensSet.has(tok)),
+    ),
+  ).sort((a, b) => b.length - a.length);
 
   // If user asked for 11 or 12 suspects and template has 8-10, pad with plausible witnesses
   while (selectedRaw.length < targetSuspectCount) {
@@ -1110,7 +1165,7 @@ export function buildFallbackCase(params: {
       role: 'ضيف في المكان وقت الحادثة',
       personality: 'متحفظ وبيتكلم بحذر شديد.',
       alibi: 'كنت قاعد في الطرف البعيد مع باقي المعازيم.',
-      motive: 'مفيش دافع مباشر واضح لكن كان قريب من المدخل.',
+      motive: 'عنده خلاف مالي مع الضحية وكان قريب من المدخل.',
       secret: 'شاف حركة غريبة في الممر بس افتكرها طبيعية.',
       isCulprit: false,
       telltaleFlaw: 'وجوده المتأخر بيزود الشك بس مفيش دليل مادي ضده.',
@@ -1132,11 +1187,52 @@ export function buildFallbackCase(params: {
         ? 'مستوحاة من حقيقية'
         : 'قضية خيالية — أجواء مصرية';
 
-  // Ensure clues respect difficulty cluesCount (cycling or slicing cleanly)
-  const scaledClues = template.clues.slice(
-    0,
-    Math.max(4, Math.min(template.clues.length, difficulty.cluesCount)),
+  // Ensure clues respect difficulty cluesCount and never leak omitted suspect names
+  const scaledClues = template.clues
+    .slice(0, Math.max(4, Math.min(template.clues.length, difficulty.cluesCount)))
+    .map((c) => ({
+      ...c,
+      title: sanitizeTextFromOmittedSuspects(c.title, omittedTokens),
+      description: sanitizeTextFromOmittedSuspects(c.description, omittedTokens),
+      innocentExplanation: sanitizeTextFromOmittedSuspects(
+        c.innocentExplanation,
+        omittedTokens,
+      ),
+      culpritConnection: sanitizeTextFromOmittedSuspects(
+        c.culpritConnection,
+        omittedTokens,
+      ),
+    }));
+
+  const contradictions = template.contradictions
+    .slice(0, Math.max(2, difficulty.contradictionsCount))
+    .map((item) => sanitizeTextFromOmittedSuspects(item, omittedTokens));
+
+  const discussionPrompts = template.discussionPrompts.map((p) =>
+    sanitizeTextFromOmittedSuspects(p, omittedTokens),
   );
+
+  const solution = {
+    ...template.solution,
+    timeline: template.solution.timeline.map((step) =>
+      sanitizeTextFromOmittedSuspects(step, omittedTokens),
+    ),
+    howItWasDone: sanitizeTextFromOmittedSuspects(
+      template.solution.howItWasDone,
+      omittedTokens,
+    ),
+    keyCluesUsed: template.solution.keyCluesUsed.map((k) =>
+      sanitizeTextFromOmittedSuspects(k, omittedTokens),
+    ),
+    commonMistakes: sanitizeTextFromOmittedSuspects(
+      template.solution.commonMistakes,
+      omittedTokens,
+    ),
+    trickExplanation: sanitizeTextFromOmittedSuspects(
+      template.solution.trickExplanation,
+      omittedTokens,
+    ),
+  };
 
   return {
     id: `${template.id}-${params.seed}`,
@@ -1152,12 +1248,9 @@ export function buildFallbackCase(params: {
     difficulty,
     suspects,
     clues: scaledClues,
-    contradictions: template.contradictions.slice(
-      0,
-      Math.max(2, difficulty.contradictionsCount),
-    ),
-    discussionPrompts: template.discussionPrompts,
-    solution: template.solution,
+    contradictions,
+    discussionPrompts,
+    solution,
     historicalMeta:
       params.category === 'inspired_by_real'
         ? {

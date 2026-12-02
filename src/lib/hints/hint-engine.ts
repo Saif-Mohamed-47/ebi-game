@@ -248,21 +248,33 @@ export async function confirmAndGenerateHint(params: {
             ? 'تلميح أقوى: يربط بين دليلين أو يكشف تناقض واضح في حجة الغياب من غير ما يقول اسم الجاني مباشرة.'
             : 'تلميح شبه الحل: يشير بوضوح كبير لطريقة تنفيذ الحيلة ونقطة ضعف الجاني الحاسمة من غير ما يكتب "الجاني هو فلان" حرفياً.';
 
+      const culpritSuspect = caseData.suspects.find((s) => s.isCulprit);
+      const culpritName =
+        caseData.solution?.culpritName ?? culpritSuspect?.name ?? '';
+
       const { data, provider } = await llmCaller<{ hintText?: string }>({
-        systemPrompt: `أنت ضابط الإشراف في لعبة EBI. المطلوب تكتب تلميحاً ذكياً بالعامية المصرية للاعبين حسب المستوى المطلوب، مع احترام وقائع القضية بدقة. أرجع JSON صافي فقط: {"hintText": "..."}`,
+        systemPrompt: `أنت ضابط الإشراف في لعبة EBI. المطلوب تكتب تلميحاً ذكياً بالعامية المصرية للاعبين حسب المستوى المطلوب، مع احترام وقائع القضية بدقة. ممنوع ذكر اسم الجاني أبداً. أرجع JSON صافي فقط: {"hintText": "..."}`,
         userPrompt: `القضية: ${caseData.title}
 الحيلة: ${caseData.trickName}
 التناقضات: ${caseData.contradictions.join(' | ')}
-الجاني الحقيقي (للمعرفة فقط): ${caseData.solution.culpritName} (${caseData.suspects.find((s) => s.isCulprit)?.telltaleFlaw ?? ''})
+الجاني الحقيقي (للمعرفة فقط — ممنوع ذكر اسمه): ${culpritName} (${culpritSuspect?.telltaleFlaw ?? ''})
 الأدلة المضللة: ${caseData.clues.filter((c) => c.isRedHerring).map((c) => `${c.title}: ${c.innocentExplanation}`).join(' | ')}
 
 المطلوب (${offer.tierLabelAr}): ${tierInstruction}`,
         temperature: 0.4,
-        maxTokens: 2048,
+        maxTokens: 1024,
+        timeoutMs: 8000,
+        maxRetries: 1,
       });
 
-      if (data.hintText?.trim()) {
-        hintText = data.hintText.trim();
+      const candidateHint = data.hintText?.trim();
+      const leaksCulpritName =
+        Boolean(culpritName) &&
+        Boolean(candidateHint) &&
+        candidateHint!.includes(culpritName);
+
+      if (candidateHint && !leaksCulpritName) {
+        hintText = candidateHint;
         mode = provider === 'groq' ? 'ai_groq' : 'ai_gemini';
       }
     } catch {

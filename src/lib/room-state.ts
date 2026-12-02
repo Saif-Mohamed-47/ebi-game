@@ -564,7 +564,7 @@ export function closeVotingAndStartReveal(
   room: RoomState,
   now: number = Date.now(),
 ): RoomState {
-  const culpritId = room.activeCase?.solution.culpritId;
+  const culpritId = room.activeCase?.solution?.culpritId;
   const votes = room.voting?.votes ?? [];
 
   const updatedPlayers = room.players.map((p) => {

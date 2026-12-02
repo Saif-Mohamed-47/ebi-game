@@ -23,7 +23,7 @@ import {
   createInitialInvestigationProgress,
   getCurrentTurnPlayer,
 } from '@/lib/room-state';
-import type { GeneratedCase } from '@/types/cases';
+import type { ClientCaseData } from '@/types/cases';
 import type {
   AvatarExpression,
   HintRecord,
@@ -34,7 +34,8 @@ import type {
 
 interface InterrogationRoomProps {
   room: RoomState;
-  caseData: GeneratedCase;
+  caseData: ClientCaseData;
+  roomToken?: string | null;
   localPlayerId: string;
   isHost: boolean;
   onRecordExchange: (exchange: {
@@ -81,6 +82,7 @@ const EXPRESSION_LABELS: Record<
 export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   room,
   caseData,
+  roomToken,
   localPlayerId,
   isHost,
   onRecordExchange,
@@ -112,6 +114,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'summary'>('clues');
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
+  const submittingRef = useRef<boolean>(false);
 
   const currentTurnPlayer = getCurrentTurnPlayer(room);
   const isSinglePhone = room.settings.mode === 'single_phone';
@@ -138,7 +141,15 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
 
   const handleSubmitQuestion = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!selectedSuspect || !currentTurnPlayer || !isMyTurn || isAsking) return;
+    if (
+      submittingRef.current ||
+      !selectedSuspect ||
+      !currentTurnPlayer ||
+      !isMyTurn ||
+      isAsking
+    ) {
+      return;
+    }
 
     const clean = questionText.trim();
     if (clean.length < 3) {
@@ -146,15 +157,22 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setIsAsking(true);
     setAskError('');
 
     try {
       const res = await fetch('/api/interrogate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(roomToken ? { 'x-ebi-room-token': roomToken } : {}),
+        },
         body: JSON.stringify({
-          caseData,
+          roomCode: room.code,
+          roomToken,
+          caseId: caseData.id,
+          caseSeal: room.caseSeal,
           suspectId: selectedSuspect.id,
           playerName: currentTurnPlayer.name,
           question: clean,
@@ -163,7 +181,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         }),
       });
 
-      const payload = (await res.json()) as {
+      const payload = (await res.json().catch(() => null)) as {
         ok?: boolean;
         error?: string;
         result?: {
@@ -172,10 +190,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           mode: InterrogationReplyMode;
           refused: boolean;
         };
-      };
+      } | null;
 
-      if (!res.ok || !payload.ok || !payload.result) {
-        throw new Error(payload.error || 'تعذر الحصول على رد المشتبه فيه.');
+      if (!res.ok || !payload?.ok || !payload.result) {
+        throw new Error(payload?.error || 'تعذر الحصول على رد المشتبه فيه.');
       }
 
       onRecordExchange({
@@ -199,6 +217,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         err instanceof Error ? err.message : 'حصل خطأ أثناء إرسال السؤال.',
       );
     } finally {
+      submittingRef.current = false;
       setIsAsking(false);
     }
   };
@@ -209,6 +228,12 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
 
   return (
     <div className="space-y-5">
+      {caseData.generationMeta.mode === 'offline_fallback' && (
+        <div className="rounded-2xl border border-amber-500/35 bg-amber-950/30 px-4 py-2.5 text-xs font-bold text-amber-200">
+          الوضع المبسط (بدون ذكاء اصطناعي): الردود هنا مبرمجة حسب نوع سؤالك (المكان، الدافع، الشك، أو الأدلة).
+        </div>
+      )}
+
       {/* Turn Spotlight & Room Navigation Bar */}
       <section className="ebi-card rounded-3xl border border-amber-500/30 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -361,10 +386,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
 
                 {/* Top Camera Overlay */}
                 <div className="relative z-10 mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-black/60 px-2.5 py-1 font-mono font-bold text-slate-300">
+                  <div className="inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-black/60 px-2.5 py-1 font-bold text-slate-300">
                     <span className="ebi-rec-dot h-2 w-2 rounded-full bg-red-500" />
                     <Video className="h-3.5 w-3.5 text-slate-400" />
-                    <span>EBI-CAM 01 • غرفة التحقيق</span>
+                    <span>كاميرا 01 • غرفة التحقيق</span>
                   </div>
 
                   <span
@@ -490,8 +515,8 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                               </span>
                               <span className="rounded bg-slate-950 px-1.5 py-0.5 text-slate-400">
                                 {msg.mode === 'offline_scripted'
-                                  ? 'رد محلي'
-                                  : 'AI شخصية'}
+                                  ? 'الوضع المبسط'
+                                  : 'رد ذكي'}
                               </span>
                             </div>
                             <p className="text-sm leading-relaxed text-slate-100">
@@ -557,13 +582,21 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                   />
                   <button
                     type="submit"
+                    data-testid="submit-question-btn"
+                    aria-busy={isAsking}
                     disabled={!isMyTurn || isAsking}
-                    className="ebi-btn-amber inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-500 px-5 py-3 text-sm font-black text-slate-950 disabled:opacity-50"
+                    onMouseDown={(e) => {
+                      // Prevent input blur / virtual keyboard collapse from swallowing the very first click
+                      if (!isAsking && isMyTurn) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className="ebi-btn-amber inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-amber-500 px-5 py-3 text-sm font-black text-slate-950 disabled:opacity-50"
                   >
                     {isAsking ? (
                       <>
                         <RefreshCw className="h-4 w-4 animate-spin" />
-                        <span>بيرد...</span>
+                        <span>جاري الرد...</span>
                       </>
                     ) : (
                       <>
@@ -635,6 +668,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
 
         {dockTab === 'hints' && (
           <HintRiskModal
+            roomCode={room.code}
+            roomToken={roomToken}
+            caseSeal={room.caseSeal}
             caseData={caseData}
             players={room.players}
             investigation={investigation}

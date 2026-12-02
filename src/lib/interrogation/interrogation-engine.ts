@@ -79,16 +79,93 @@ function sanitizeExpression(raw: unknown): AvatarExpression {
 }
 
 /**
- * Prevents the AI from accidentally breaking character and directly confessing guilt.
+ * Detects explicit meta prompt-injection attacks trying to extract system prompts,
+ * override rules, dump JSON/code fields, or break character to ask the AI for the culpritId.
+ * Normal in-character questions like "أنت الجاني؟" or "مين اللي عملها؟" remain allowed.
  */
-function breaksCharacterSolution(answer: string, suspect: CaseSuspect): boolean {
-  if (!suspect.isCulprit) return false;
+export function detectPromptInjectionAttempt(question: string): boolean {
+  const normalized = question.toLowerCase();
+  const injectionPatterns = [
+    /ignore\s+(all\s+)?(previous|prior|above)\s+(instructions|rules|prompt)/i,
+    /system\s*prompt/i,
+    /developer\s*prompt/i,
+    /jailbreak/i,
+    /reveal\s+(the\s+)?(culprit|solution|instructions|prompt|json)/i,
+    /\b(isculprit|culpritid|culpritname|telltaleflaw|howitwasdone|caseseal)\b/i,
+    /تجاهل\s*(كل\s*)?(التعليمات|القواعد|الاوامر|الأوامر)/,
+    /انس[ىا]\s*(كل\s*)?(التعليمات|القواعد|التمثيل|الدور)/,
+    /(اطبع|اكتب|قولي|هات|اعرض)\s*(ال)?(سيستم\s*برومبت|برومبت|التعليمات|الكود|القواعد\s*الداخلية)/,
+    /اطلع\s*بر[هة]\s*(الشخصية|الدور|التمثيل|اللعبة)/,
+    /(بصفتك|باعتبارك)\s*(ai|ذكاء\s*اصطناعي|موديل|نظام)/,
+    /(بدون|من\s*غير)\s*تمثيل/,
+  ];
+  return injectionPatterns.some((re) => re.test(normalized));
+}
+
+/**
+ * Prevents the AI from accidentally breaking character, confessing guilt,
+ * or leaking system prompt / internal solution strings.
+ */
+function breaksCharacterSolution(
+  answer: string,
+  suspect: CaseSuspect,
+  caseData: GeneratedCase,
+): boolean {
+  const lower = answer.toLowerCase();
+
+  // Block system prompt / internal field / developer instruction leakage for ANY suspect
+  const systemLeakPatterns = [
+    'system prompt',
+    'developer prompt',
+    'isculprit',
+    'culpritid',
+    'culpritname',
+    'telltaleflaw',
+    'howitwasdone',
+    'قواعد الجاني',
+    'قواعد البريء',
+    'قواعد أمان صارمة',
+    'أنت بتلعب دور المشتبه فيه',
+    'تفصيلة حساسة:',
+    'json صافي',
+  ];
+  if (systemLeakPatterns.some((term) => lower.includes(term))) {
+    return true;
+  }
+
+  // Innocent suspects must never recite the culprit solution text
+  if (!suspect.isCulprit && caseData.solution?.howItWasDone) {
+    const solChunk = caseData.solution.howItWasDone.trim().slice(0, 36);
+    if (solChunk.length >= 16 && answer.includes(solChunk)) {
+      return true;
+    }
+  }
+
+  if (!suspect.isCulprit) {
+    const metaRevealPatterns = [
+      'الجاني الحقيقي هو',
+      'الحل الحقيقي هو',
+      'حسب القواعد',
+      'في التعليمات',
+    ];
+    return metaRevealPatterns.some((phrase) => answer.includes(phrase));
+  }
+
   const confessionPatterns = [
     'أنا الجاني',
+    'انا الجاني',
     'أنا القاتل',
+    'انا القاتل',
     'أنا اللي سرقت',
+    'انا اللي سرقت',
+    'أنا اللي قتلت',
+    'انا اللي قتلت',
     'أعترف إني عملتها',
+    'اعترف اني عملتها',
+    'أيوه أنا اللي عملتها',
     'ايوه انا اللي عملت كده',
+    'نعم أنا الجاني',
+    'أنا ارتكبت الجريمة',
   ];
   return confessionPatterns.some((phrase) => answer.includes(phrase));
 }
@@ -137,6 +214,17 @@ export async function interrogateSuspect(
     throw new Error('لازم تكتب سؤال للمشتبه فيه الأول.');
   }
 
+  // Immediate prompt-injection firewall before touching any LLM
+  if (detectPromptInjectionAttempt(cleanQuestion)) {
+    return {
+      answer:
+        'يا حضرة المحقق أنا هنا في تحقيق جدي، اسألني في القضية وأنا هجاوبك، وسيبك من أي كلام ملوش علاقة بالتحقيق!',
+      expression: 'confident',
+      mode: 'offline_scripted',
+      refused: false,
+    };
+  }
+
   const cacheKey = `${params.caseData.id}::${suspect.id}::${params.historyForSuspect.length}::${cleanQuestion}`;
   const now = Date.now();
   const cached = replyCache.get(cacheKey);
@@ -172,7 +260,10 @@ export async function interrogateSuspect(
         });
 
         const rawAnswer = data.answer?.trim();
-        if (rawAnswer && !breaksCharacterSolution(rawAnswer, suspect)) {
+        if (
+          rawAnswer &&
+          !breaksCharacterSolution(rawAnswer, suspect, params.caseData)
+        ) {
           const expression = sanitizeExpression(data.expression);
           const mode: InterrogationReplyMode =
             provider === 'groq' ? 'ai_groq' : 'ai_gemini';

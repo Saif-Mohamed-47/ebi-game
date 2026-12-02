@@ -114,6 +114,79 @@ export interface GeneratedCase {
   generationMeta: CaseGenerationMeta;
 }
 
+export type PublicCaseSuspect = Omit<
+  CaseSuspect,
+  'isCulprit' | 'telltaleFlaw' | 'secret'
+>;
+
+export type PublicCaseClue = Omit<
+  CaseClue,
+  'isRedHerring' | 'innocentExplanation' | 'culpritConnection'
+>;
+
+export interface PublicCaseData {
+  id: string;
+  seed: string;
+  category: CaseCategory;
+  bannerText: string;
+  settingLabel: string;
+  title: string;
+  incidentSummary: string;
+  suspectCount: number;
+  difficulty: DifficultyProfile;
+  suspects: PublicCaseSuspect[];
+  clues: PublicCaseClue[];
+  discussionPrompts: string[];
+  generationMeta: CaseGenerationMeta;
+}
+
+export interface CaseSuspectReveal {
+  id: string;
+  isCulprit: boolean;
+  telltaleFlaw: string;
+  secret: string;
+}
+
+export interface CaseClueReveal {
+  id: string;
+  isRedHerring: boolean;
+  innocentExplanation: string;
+  culpritConnection: string;
+}
+
+export interface CaseRevealPayload {
+  caseId: string;
+  solution: CaseSolution;
+  trickId: string;
+  trickName: string;
+  contradictions: string[];
+  historicalMeta?: CaseHistoricalMeta;
+  verifierConclusion: string;
+  suspectsReveal: CaseSuspectReveal[];
+  cluesReveal: CaseClueReveal[];
+}
+
+export type ClientCaseSuspect = PublicCaseSuspect &
+  Partial<Pick<CaseSuspect, 'isCulprit' | 'telltaleFlaw' | 'secret'>>;
+
+export type ClientCaseClue = PublicCaseClue &
+  Partial<
+    Pick<
+      CaseClue,
+      'isRedHerring' | 'innocentExplanation' | 'culpritConnection'
+    >
+  >;
+
+export interface ClientCaseData extends Omit<PublicCaseData, 'suspects' | 'clues'> {
+  suspects: ClientCaseSuspect[];
+  clues: ClientCaseClue[];
+  trickId?: string;
+  trickName?: string;
+  contradictions?: string[];
+  solution?: CaseSolution;
+  historicalMeta?: CaseHistoricalMeta;
+}
+
 export interface CaseVerificationResult {
   passed: boolean;
   predictedCulpritId: string | null;

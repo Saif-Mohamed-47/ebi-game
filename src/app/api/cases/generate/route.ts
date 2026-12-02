@@ -1,6 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { generateOrLoadCase } from '@/lib/cases/case-engine';
+import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import { clampSuspectCount } from '@/lib/difficulty';
+import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
+import {
+  checkApiRateLimit,
+  createRateLimitErrorResponse,
+  getClientIpKey,
+} from '@/lib/security/rate-limit';
+import {
+  sealCaseForServer,
+  verifyRoomSessionToken,
+} from '@/lib/security/server-vault';
 import type { CaseCategory, EgyptianSetting } from '@/types/game';
 
 export const dynamic = 'force-dynamic';
@@ -22,8 +34,19 @@ const VALID_SETTINGS = new Set<EgyptianSetting>([
 ]);
 
 export async function POST(req: NextRequest) {
+  const clientKey = getClientIpKey(req);
+  const rateLimit = checkApiRateLimit('cases_generate', clientKey, {
+    maxRequests: 15,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rateLimit.allowed) {
+    return createRateLimitErrorResponse(rateLimit.retryAfterSeconds);
+  }
+
   try {
     const body = (await req.json()) as {
+      roomCode?: string;
+      roomToken?: string;
       seed?: string;
       category?: string;
       egyptianSetting?: string;
@@ -32,6 +55,26 @@ export async function POST(req: NextRequest) {
       forceFallback?: boolean;
       bypassCache?: boolean;
     };
+
+    const roomCode = normalizeRoomCode(body.roomCode ?? '');
+    if (!isValidRoomCode(roomCode)) {
+      return NextResponse.json(
+        { ok: false, error: 'كود الغرفة مطلوب ومكون من 4 حروف.' },
+        { status: 400 },
+      );
+    }
+
+    const token = req.headers.get('x-ebi-room-token') ?? body.roomToken;
+    const session = verifyRoomSessionToken(token, roomCode);
+    if (!session || !session.isHost) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'جلسة الغرفة غير صالحة أو انتهت. المضيف بس يقدر يبدأ القضية.',
+        },
+        { status: 403 },
+      );
+    }
 
     const seed =
       typeof body.seed === 'string' && body.seed.trim()
@@ -52,10 +95,7 @@ export async function POST(req: NextRequest) {
 
     const suspectCount = clampSuspectCount(Number(body.suspectCount ?? 5));
 
-    const forwardedFor = req.headers.get('x-forwarded-for') ?? 'local';
-    const clientKey = forwardedFor.split(',')[0].trim() || 'local';
-
-    const caseData = await generateOrLoadCase({
+    const fullCase = await generateOrLoadCase({
       seed,
       category,
       egyptianSetting,
@@ -66,15 +106,19 @@ export async function POST(req: NextRequest) {
       clientKey,
     });
 
+    // Store complete case on server only & seal ciphertext for stateless serverless hops
+    const caseSeal = sealCaseForServer(fullCase, roomCode);
+    const publicCase = sanitizeCaseForClient(fullCase);
+
     return NextResponse.json({
       ok: true,
-      caseData,
+      caseData: publicCase,
+      caseSeal,
     });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'حدث خطأ أثناء تجهيز القضية.';
+    console.error('[EBI cases/generate] error:', err);
     return NextResponse.json(
-      { ok: false, error: message },
+      { ok: false, error: toFriendlyArabicAiError(err) },
       { status: 500 },
     );
   }
