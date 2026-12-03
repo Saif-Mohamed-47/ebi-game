@@ -6,6 +6,10 @@ import {
   SKIN_TONES,
   randomizeAvatar,
 } from '@/lib/avatar';
+import {
+  containsForeignScriptCharacters,
+  containsPlaceholderCharacterLabel,
+} from '@/lib/security/text-sanitize';
 import type { GeneratedCase } from '@/types/cases';
 import type { AvatarAccessory, AvatarConfig, HairStyle } from '@/types/game';
 
@@ -207,13 +211,47 @@ export function validateGeneratedCaseStructure(
     errors.push('Solution must explain how it was done and the underlying trick.');
   }
 
-  // Safety check against disallowed topics
+  // Safety, foreign-script (CJK), and placeholder-character checks across ALL text fields
   const fullText = [
     candidate.title,
+    candidate.settingLabel,
     candidate.incidentSummary,
-    ...candidate.clues.map((c) => c.description),
+    candidate.trickName,
+    ...candidate.suspects.flatMap((s) => [
+      s.name,
+      s.role,
+      s.personality,
+      s.alibi,
+      s.motive,
+      s.secret,
+      s.telltaleFlaw,
+    ]),
+    ...candidate.clues.flatMap((c) => [
+      c.title,
+      c.description,
+      c.innocentExplanation,
+      c.culpritConnection,
+    ]),
+    ...(candidate.contradictions ?? []),
+    ...(candidate.discussionPrompts ?? []),
+    candidate.solution.culpritName,
+    ...(candidate.solution.timeline ?? []),
     candidate.solution.howItWasDone,
+    candidate.solution.commonMistakes,
+    candidate.solution.trickExplanation,
   ].join(' ');
+
+  if (containsForeignScriptCharacters(fullText)) {
+    errors.push(
+      'Generated case contains unexpected non-Arabic/Latin script characters (CJK/foreign letters).',
+    );
+  }
+
+  if (containsPlaceholderCharacterLabel(fullText)) {
+    errors.push(
+      'Case uses placeholder character label (e.g. "شخصية رقم 1" or "المجني عليه (شخصية...)"); every victim and character must have a realistic Egyptian name.',
+    );
+  }
 
   for (const term of DISALLOWED_SENSITIVE_TERMS) {
     if (fullText.includes(term)) {

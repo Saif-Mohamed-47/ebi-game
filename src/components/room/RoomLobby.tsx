@@ -169,7 +169,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [aiUnavailablePrompt, setAiUnavailablePrompt] = useState<{
     messageAr: string;
     overrideSeed?: string;
+    isRateLimited?: boolean;
   } | null>(null);
+  const [rateLimitSeconds, setRateLimitSeconds] = useState(0);
 
   // Room session token & Phase 5 voting / reveal fetch state
   const [roomToken, setRoomToken] = useState<string | null>(null);
@@ -187,6 +189,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   useEffect(() => {
     roomTokenRef.current = roomToken;
   }, [roomToken]);
+
+  useEffect(() => {
+    if (rateLimitSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setRateLimitSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [rateLimitSeconds]);
 
   useEffect(() => {
     roomRef.current = room;
@@ -878,8 +888,29 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           ok?: boolean;
           caseData?: ClientCaseData;
           caseSeal?: string;
+          retryAfterSeconds?: number;
           error?: string;
         } | null;
+
+        if (res.status === 429) {
+          const retrySec = Math.max(
+            1,
+            Number(
+              payload?.retryAfterSeconds ??
+                res.headers.get('Retry-After') ??
+                60,
+            ) || 60,
+          );
+          setRateLimitSeconds(retrySec);
+          setAiUnavailablePrompt({
+            messageAr:
+              payload?.error ||
+              `تم تجاوز حد طلبات توليد القضايا بالذكاء الاصطناعي مؤقتاً. تقدر تكمل بقضية احتياطية فوراً أو تستنّى ${retrySec} ثانية.`,
+            overrideSeed: options?.overrideSeed,
+            isRateLimited: true,
+          });
+          return;
+        }
 
         if (!res.ok || !payload?.ok || !payload.caseData || !payload.caseSeal) {
           throw new Error(payload?.error || 'تعذر تجهيز القضية حالياً.');
@@ -2054,27 +2085,62 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               {/* Historical Case Selector when real_old */}
               {room.settings.category === 'real_old' &&
                 enabledHistoricalOptions.length > 0 && (
-                  <div className="mb-6">
+                  <div className="relative z-20 mb-6 space-y-2.5 pointer-events-auto">
                     <label
                       htmlFor="historical-case-select"
-                      className="mb-2 block text-sm font-extrabold text-white"
+                      className="block text-sm font-extrabold text-white"
                     >
                       اختيار قضية تاريخية معيّنة (أو عشوائي حسب كود القضية)
                     </label>
-                    <select
+                    <div
                       id="historical-case-select"
-                      disabled={!isHost}
-                      value={selectedHistoricalId}
-                      onChange={(e) => setSelectedHistoricalId(e.target.value)}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs font-bold text-slate-200 focus:border-amber-400 focus:outline-none disabled:opacity-70"
+                      role="listbox"
+                      aria-label="اختيار قضية تاريخية"
+                      className="max-h-56 space-y-1.5 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950/90 p-2"
                     >
-                      <option value="">اختيار تلقائي حسب كود القضية</option>
-                      {enabledHistoricalOptions.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          [{c.id}] {c.country} ({c.year}) — {c.category} ({c.trick_ar})
-                        </option>
-                      ))}
-                    </select>
+                      <button
+                        type="button"
+                        data-historical-id=""
+                        disabled={!isHost}
+                        aria-pressed={selectedHistoricalId === ''}
+                        onClick={() => setSelectedHistoricalId('')}
+                        className={`relative z-10 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-right text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-65 ${
+                          selectedHistoricalId === ''
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-800 bg-slate-900/75 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <span>اختيار تلقائي حسب كود القضية</span>
+                        {selectedHistoricalId === '' && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                        )}
+                      </button>
+                      {enabledHistoricalOptions.map((c) => {
+                        const isPicked = selectedHistoricalId === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            data-historical-id={c.id}
+                            disabled={!isHost}
+                            aria-pressed={isPicked}
+                            onClick={() => setSelectedHistoricalId(c.id)}
+                            className={`relative z-10 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-right text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-65 ${
+                              isPicked
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-slate-800 bg-slate-900/75 text-slate-300 hover:border-slate-600'
+                            }`}
+                          >
+                            <span>
+                              [{c.id}] {c.country} ({c.year}) — {c.category} ({c.trick_ar})
+                            </span>
+                            {isPicked && (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -2156,7 +2222,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                     className="h-4 w-4 rounded accent-amber-500"
                   />
                   <span>
-                    تشغيل الوضع المبسط (5 قضايا مكتوبة بدون ذكاء اصطناعي — ردود مبرمجة حسب نوع السؤال لتجربة سريعة أو توفير الحصة)
+                    تشغيل الوضع المبسط (12 قضية مكتوبة بدون ذكاء اصطناعي — ردود مبرمجة حسب نوع السؤال لتجربة سريعة أو توفير الحصة)
                   </span>
                 </label>
               )}
@@ -2166,8 +2232,20 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   role="alert"
                   className="mb-4 space-y-3 rounded-2xl border-2 border-amber-500/50 bg-amber-950/35 p-4 text-xs"
                 >
-                  <div className="font-black text-amber-300">
-                    تنبيه جاهزية الذكاء الاصطناعي
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-black text-amber-300">
+                      {aiUnavailablePrompt.isRateLimited
+                        ? 'حد طلبات الذكاء الاصطناعي (429)'
+                        : 'تنبيه جاهزية الذكاء الاصطناعي'}
+                    </span>
+                    {rateLimitSeconds > 0 && (
+                      <span
+                        data-testid="rate-limit-countdown"
+                        className="rounded-full border border-amber-400/40 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-200"
+                      >
+                        الانتظار: {rateLimitSeconds}ث
+                      </span>
+                    )}
                   </div>
                   <p className="leading-relaxed text-amber-100">
                     {aiUnavailablePrompt.messageAr}
@@ -2175,28 +2253,32 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setRateLimitSeconds(0);
                         void requestAndStartCase({
                           overrideSeed: aiUnavailablePrompt.overrideSeed,
                           forceFallbackOverride: true,
                           skipReadinessCheck: true,
-                        })
-                      }
+                        });
+                      }}
                       className="ebi-btn-amber rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950"
                     >
                       كمّل بقضية احتياطية دلوقتي
                     </button>
                     <button
                       type="button"
+                      disabled={rateLimitSeconds > 0}
                       onClick={() =>
                         void requestAndStartCase({
                           overrideSeed: aiUnavailablePrompt.overrideSeed,
                           bypassCache: true,
                         })
                       }
-                      className="rounded-xl border border-amber-400/40 bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-slate-800"
+                      className="rounded-xl border border-amber-400/40 bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-55"
                     >
-                      استنّى وحاول بالذكاء الاصطناعي تاني
+                      {rateLimitSeconds > 0
+                        ? `استنّى (${rateLimitSeconds}ث)`
+                        : 'استنّى وحاول بالذكاء الاصطناعي تاني'}
                     </button>
                     <button
                       type="button"

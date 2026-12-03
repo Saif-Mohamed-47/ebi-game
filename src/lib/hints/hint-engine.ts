@@ -5,6 +5,10 @@ import {
   type LlmJsonCallOptions,
   type LlmJsonCallResult,
 } from '@/lib/llm/provider';
+import {
+  containsForeignScriptCharacters,
+  stripForeignScriptCharacters,
+} from '@/lib/security/text-sanitize';
 import { generateId } from '@/lib/room-code';
 import type { GeneratedCase } from '@/types/cases';
 import type {
@@ -252,30 +256,38 @@ export async function confirmAndGenerateHint(params: {
       const culpritName =
         caseData.solution?.culpritName ?? culpritSuspect?.name ?? '';
 
-      const { data, provider } = await llmCaller<{ hintText?: string }>({
-        systemPrompt: `أنت ضابط الإشراف في لعبة EBI. المطلوب تكتب تلميحاً ذكياً بالعامية المصرية للاعبين حسب المستوى المطلوب، مع احترام وقائع القضية بدقة. ممنوع ذكر اسم الجاني أبداً. أرجع JSON صافي فقط: {"hintText": "..."}`,
-        userPrompt: `القضية: ${caseData.title}
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const { data, provider } = await llmCaller<{ hintText?: string }>({
+          systemPrompt: `أنت ضابط الإشراف في لعبة EBI. المطلوب تكتب تلميحاً ذكياً بالعامية المصرية للاعبين حسب المستوى المطلوب، مع احترام وقائع القضية بدقة. ممنوع ذكر اسم الجاني أبداً، واستخدم العربية والإنجليزية/الأرقام فقط بدون أي حروف صينية أو غريبة. أرجع JSON صافي فقط: {"hintText": "..."}`,
+          userPrompt: `القضية: ${caseData.title}
 الحيلة: ${caseData.trickName}
 التناقضات: ${caseData.contradictions.join(' | ')}
 الجاني الحقيقي (للمعرفة فقط — ممنوع ذكر اسمه): ${culpritName} (${culpritSuspect?.telltaleFlaw ?? ''})
 الأدلة المضللة: ${caseData.clues.filter((c) => c.isRedHerring).map((c) => `${c.title}: ${c.innocentExplanation}`).join(' | ')}
 
 المطلوب (${offer.tierLabelAr}): ${tierInstruction}`,
-        temperature: 0.4,
-        maxTokens: 1024,
-        timeoutMs: 8000,
-        maxRetries: 1,
-      });
+          temperature: 0.4,
+          maxTokens: 1024,
+          timeoutMs: 8000,
+          maxRetries: 1,
+        });
 
-      const candidateHint = data.hintText?.trim();
-      const leaksCulpritName =
-        Boolean(culpritName) &&
-        Boolean(candidateHint) &&
-        candidateHint!.includes(culpritName);
+        let candidateHint = data.hintText?.trim();
+        if (candidateHint && containsForeignScriptCharacters(candidateHint)) {
+          if (attempt === 0) continue;
+          candidateHint = stripForeignScriptCharacters(candidateHint);
+        }
+        const leaksCulpritName =
+          Boolean(culpritName) &&
+          Boolean(candidateHint) &&
+          candidateHint!.includes(culpritName);
 
-      if (candidateHint && !leaksCulpritName) {
-        hintText = candidateHint;
-        mode = provider === 'groq' ? 'ai_groq' : 'ai_gemini';
+        if (candidateHint && candidateHint.length >= 6 && !leaksCulpritName) {
+          hintText = candidateHint;
+          mode = provider === 'groq' ? 'ai_groq' : 'ai_gemini';
+          break;
+        }
+        break;
       }
     } catch {
       // Keep crisp offline hint text

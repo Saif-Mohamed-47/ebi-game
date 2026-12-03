@@ -38,13 +38,6 @@ const VALID_SETTINGS = new Set<EgyptianSetting>([
 
 export async function POST(req: NextRequest) {
   const clientKey = getClientIpKey(req);
-  const rateLimit = checkApiRateLimit('cases_generate', clientKey, {
-    maxRequests: 15,
-    windowMs: 10 * 60 * 1000,
-  });
-  if (!rateLimit.allowed) {
-    return createRateLimitErrorResponse(rateLimit.retryAfterSeconds);
-  }
 
   try {
     const parsedBody = await parseJsonBodySafe<{
@@ -94,6 +87,17 @@ export async function POST(req: NextRequest) {
     )
       ? (body.category as CaseCategory)
       : 'fictional';
+
+    const isOfflineOrArchive = Boolean(body.forceFallback) || category === 'real_old';
+    if (!isOfflineOrArchive) {
+      const rateLimit = checkApiRateLimit('cases_generate', clientKey, {
+        maxRequests: 15,
+        windowMs: 10 * 60 * 1000,
+      });
+      if (!rateLimit.allowed) {
+        return createRateLimitErrorResponse(rateLimit.retryAfterSeconds);
+      }
+    }
 
     const egyptianSetting: EgyptianSetting = VALID_SETTINGS.has(
       body.egyptianSetting as EgyptianSetting,

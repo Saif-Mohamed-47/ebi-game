@@ -226,11 +226,16 @@ export async function generateResultShareCardPng(params: {
         ? '#fcd34d'
         : '#fca5a5';
     ctx.font = '600 18px Cairo, sans-serif';
+    const rawNet = entry.basePoints + entry.speedBonus - entry.hintPenalty;
+    const penaltyText =
+      entry.hintPenalty > 0
+        ? ` • خصم -${entry.hintPenalty}${rawNet < 0 ? ' (الحد الأدنى 0)' : ''}`
+        : '';
     const statusText = entry.wasBlocked
       ? 'محروم من التصويت'
       : entry.votedCorrectly
-        ? `تصويت صح${entry.speedBonus > 0 ? ` (+${entry.speedBonus} سرعة)` : ''}`
-        : 'تصويت خطأ';
+        ? `تصويت صح${entry.speedBonus > 0 ? ` (+${entry.speedBonus} سرعة)` : ''}${penaltyText}`
+        : `تصويت خطأ${penaltyText}`;
     ctx.fillText(statusText, width - 246, rowY + 67);
 
     // Points on left

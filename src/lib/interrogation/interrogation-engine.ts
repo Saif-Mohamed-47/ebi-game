@@ -9,6 +9,10 @@ import {
   type LlmJsonCallOptions,
   type LlmJsonCallResult,
 } from '@/lib/llm/provider';
+import {
+  containsForeignScriptCharacters,
+  stripForeignScriptCharacters,
+} from '@/lib/security/text-sanitize';
 import type { CaseSuspect, GeneratedCase } from '@/types/cases';
 import type {
   AvatarExpression,
@@ -244,46 +248,66 @@ export async function interrogateSuspect(
   if (providersAvailable && !params.forceOffline) {
     const quota = checkAndConsumeInterrogationQuota(params.clientKey ?? 'local');
     if (quota.allowed) {
-      try {
-        const { data, provider } = await llmCaller<RawAiInterrogationReply>({
-          systemPrompt: buildInterrogationSystemPrompt({
-            caseData: params.caseData,
-            suspect,
-            historyForSuspect: params.historyForSuspect,
-          }),
-          userPrompt: buildInterrogationUserPrompt({
-            playerName: params.playerName,
-            question: cleanQuestion,
-          }),
-          temperature: 0.6,
-          maxTokens: 2048,
-        });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const systemPrompt =
+            attempt === 0
+              ? buildInterrogationSystemPrompt({
+                  caseData: params.caseData,
+                  suspect,
+                  historyForSuspect: params.historyForSuspect,
+                })
+              : `${buildInterrogationSystemPrompt({
+                  caseData: params.caseData,
+                  suspect,
+                  historyForSuspect: params.historyForSuspect,
+                })}\nتحذير حاسم: أعد كتابة الرد باللغة العربية المصرية الصافية فقط وبدون أي حروف صينية أو أجنبية غريبة!`;
 
-        const rawAnswer = data.answer?.trim();
-        if (
-          rawAnswer &&
-          !breaksCharacterSolution(rawAnswer, suspect, params.caseData)
-        ) {
-          const expression = sanitizeExpression(data.expression);
-          const mode: InterrogationReplyMode =
-            provider === 'groq' ? 'ai_groq' : 'ai_gemini';
-
-          replyCache.set(cacheKey, {
-            answer: rawAnswer,
-            expression,
-            mode,
-            expiresAt: now + REPLY_CACHE_TTL_MS,
+          const { data, provider } = await llmCaller<RawAiInterrogationReply>({
+            systemPrompt,
+            userPrompt: buildInterrogationUserPrompt({
+              playerName: params.playerName,
+              question: cleanQuestion,
+            }),
+            temperature: 0.6,
+            maxTokens: 2048,
           });
 
-          return {
-            answer: rawAnswer,
-            expression,
-            mode,
-            refused: false,
-          };
+          let rawAnswer = data.answer?.trim();
+          if (rawAnswer && containsForeignScriptCharacters(rawAnswer)) {
+            if (attempt === 0) {
+              continue; // Retry once to regenerate cleanly without CJK/foreign letters
+            }
+            rawAnswer = stripForeignScriptCharacters(rawAnswer);
+          }
+
+          if (
+            rawAnswer &&
+            rawAnswer.length >= 6 &&
+            !breaksCharacterSolution(rawAnswer, suspect, params.caseData)
+          ) {
+            const expression = sanitizeExpression(data.expression);
+            const mode: InterrogationReplyMode =
+              provider === 'groq' ? 'ai_groq' : 'ai_gemini';
+
+            replyCache.set(cacheKey, {
+              answer: rawAnswer,
+              expression,
+              mode,
+              expiresAt: now + REPLY_CACHE_TTL_MS,
+            });
+
+            return {
+              answer: rawAnswer,
+              expression,
+              mode,
+              refused: false,
+            };
+          }
+          break;
+        } catch {
+          break; // Fall back smoothly to deterministic scripted character responder
         }
-      } catch {
-        // Fall back smoothly to deterministic scripted character responder
       }
     }
   }

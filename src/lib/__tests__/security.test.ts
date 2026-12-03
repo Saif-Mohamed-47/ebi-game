@@ -895,4 +895,101 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       (globalThis as { window?: unknown }).window = origWindow;
     }
   });
+
+  it('exempts offline fallback and real_old archive cases from AI rate limit (429) and includes retryAfterSeconds on 429', async () => {
+    const code = 'RLBYPE';
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: {
+        id: 'host-rl',
+        name: 'سيف',
+        avatar: DEFAULT_AVATAR_CONFIG,
+      },
+      now: 1000,
+    });
+    const crRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'create',
+        code,
+        room: hostRoom,
+      }),
+    );
+    const hostToken = ((await crRes.json()) as { roomToken: string }).roomToken;
+
+    // Consume all 15 AI cases_generate requests from one IP
+    for (let i = 0; i < 15; i += 1) {
+      const r = await generateCaseRoute(
+        makeJsonReq(
+          'http://localhost/api/cases/generate',
+          {
+            roomCode: code,
+            roomToken: hostToken,
+            seed: `RL-AI-${i}`,
+            category: 'fictional',
+            egyptianSetting: 'ahwa',
+            suspectCount: 4,
+            forceFallback: false,
+          },
+          { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostToken },
+        ),
+      );
+      expect(r.status).toBe(200);
+    }
+
+    // 16th AI request returns 429 with Retry-After and retryAfterSeconds
+    const limitedRes = await generateCaseRoute(
+      makeJsonReq(
+        'http://localhost/api/cases/generate',
+        {
+          roomCode: code,
+          roomToken: hostToken,
+          seed: 'RL-AI-16',
+          category: 'fictional',
+          egyptianSetting: 'ahwa',
+          suspectCount: 4,
+          forceFallback: false,
+        },
+        { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(limitedRes.status).toBe(429);
+    const limitedJson = (await limitedRes.json()) as { retryAfterSeconds?: number };
+    expect(limitedJson.retryAfterSeconds).toBeGreaterThan(0);
+
+    // Offline fallback (forceFallback: true) and real_old MUST STILL SUCCEED with 200
+    const offlineOk = await generateCaseRoute(
+      makeJsonReq(
+        'http://localhost/api/cases/generate',
+        {
+          roomCode: code,
+          roomToken: hostToken,
+          seed: 'RL-OFF-1',
+          category: 'fictional',
+          egyptianSetting: 'ahwa',
+          suspectCount: 4,
+          forceFallback: true,
+        },
+        { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(offlineOk.status).toBe(200);
+
+    const histOk = await generateCaseRoute(
+      makeJsonReq(
+        'http://localhost/api/cases/generate',
+        {
+          roomCode: code,
+          roomToken: hostToken,
+          seed: 'RL-HIST-1',
+          category: 'real_old',
+          egyptianSetting: 'random',
+          suspectCount: 4,
+          forceFallback: false,
+        },
+        { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(histOk.status).toBe(200);
+  });
 });

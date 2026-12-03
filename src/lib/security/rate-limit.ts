@@ -71,15 +71,17 @@ export function checkApiRateLimit(
 }
 
 export function createRateLimitErrorResponse(retryAfterSeconds: number): NextResponse {
+  const cleanSeconds = Math.max(1, retryAfterSeconds);
   return NextResponse.json(
     {
       ok: false,
-      error: `طلبات كتير في وقت قصير. استنّى ${Math.max(1, retryAfterSeconds)} ثانية وجرب تاني.`,
+      retryAfterSeconds: cleanSeconds,
+      error: `طلبات كتير في وقت قصير. استنّى ${cleanSeconds} ثانية وجرب تاني، أو كمّل بقضية احتياطية فوراً.`,
     },
     {
       status: 429,
       headers: {
-        'Retry-After': String(Math.max(1, retryAfterSeconds)),
+        'Retry-After': String(cleanSeconds),
       },
     },
   );

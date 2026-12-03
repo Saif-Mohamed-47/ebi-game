@@ -429,67 +429,78 @@ export const StagedRevealPanel: React.FC<StagedRevealPanelProps> = ({
           <div className="grid gap-6 lg:grid-cols-12">
             {/* Leaderboard */}
             <section className="space-y-3 rounded-3xl border border-amber-500/30 bg-slate-900/85 p-5 lg:col-span-7">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="flex items-center gap-2 text-lg font-black text-white">
                   <Trophy className="h-5 w-5 text-amber-400" />
                   <span>لوحة الترتيب والنقاط</span>
                 </h2>
-                {summary.roomHintPenalty > 0 && (
-                  <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-[11px] font-bold text-red-300">
-                    خصم تلميحات الغرفة: -{summary.roomHintPenalty}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {summary.roomHintPenalty > 0 && (
+                    <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-[11px] font-bold text-red-300">
+                      خصم تلميحات الغرفة: -{summary.roomHintPenalty}
+                    </span>
+                  )}
+                  <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 text-[10px] font-semibold text-slate-400">
+                    الحد الأدنى 0
                   </span>
-                )}
+                </div>
               </div>
 
               <div className="space-y-2.5">
-                {summary.leaderboard.map((entry) => (
-                  <div
-                    key={entry.playerId}
-                    className={`flex items-center justify-between gap-3 rounded-2xl border p-3 ${
-                      entry.rank === 1
-                        ? 'border-amber-400/60 bg-amber-500/10'
-                        : 'border-slate-800 bg-slate-950/75'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-900 font-mono text-xs font-black text-amber-300">
-                        #{entry.rank}
-                      </span>
-                      <PlayerAvatar
-                        config={entry.avatar}
-                        expression={entry.finalExpression}
-                        size={46}
-                      />
-                      <div>
-                        <div className="flex items-center gap-1.5 text-sm font-black text-white">
-                          <span>{entry.playerName}</span>
-                          {entry.rank === 1 && (
-                            <Award className="h-4 w-4 text-amber-400" />
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {entry.wasBlocked
-                            ? 'محروم من التصويت'
-                            : entry.votedCorrectly
-                              ? `صح (+${entry.basePoints})${entry.speedBonus > 0 ? ` + سرعة (+${entry.speedBonus})` : ''}`
-                              : `غلط (0)`}
-                          {entry.hintPenalty > 0
-                            ? ` • خصم تلميح (-${entry.hintPenalty})`
-                            : ''}
+                {summary.leaderboard.map((entry) => {
+                  const rawNet =
+                    entry.basePoints + entry.speedBonus - entry.hintPenalty;
+                  const wasClampedToZero = rawNet < 0;
+                  return (
+                    <div
+                      key={entry.playerId}
+                      className={`flex items-center justify-between gap-3 rounded-2xl border p-3 ${
+                        entry.rank === 1
+                          ? 'border-amber-400/60 bg-amber-500/10'
+                          : 'border-slate-800 bg-slate-950/75'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-900 font-mono text-xs font-black text-amber-300">
+                          #{entry.rank}
+                        </span>
+                        <PlayerAvatar
+                          config={entry.avatar}
+                          expression={entry.finalExpression}
+                          size={46}
+                        />
+                        <div>
+                          <div className="flex items-center gap-1.5 text-sm font-black text-white">
+                            <span>{entry.playerName}</span>
+                            {entry.rank === 1 && (
+                              <Award className="h-4 w-4 text-amber-400" />
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {entry.wasBlocked
+                              ? 'محروم من التصويت'
+                              : entry.votedCorrectly
+                                ? `صح (+${entry.basePoints})${entry.speedBonus > 0 ? ` + سرعة (+${entry.speedBonus})` : ''}`
+                                : `غلط (0)`}
+                            {entry.hintPenalty > 0
+                              ? ` • خصم تلميح (-${entry.hintPenalty})`
+                              : ''}
+                            {wasClampedToZero ? ' • الحد الأدنى 0' : ''}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    <div className="text-left">
-                      <div className="font-mono text-xl font-black text-amber-300">
-                        {entry.totalPoints}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {getArabicPointsLabelOnly(entry.totalPoints)}
+                      <div className="text-left">
+                        <div className="font-mono text-xl font-black text-amber-300">
+                          {entry.totalPoints}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {getArabicPointsLabelOnly(entry.totalPoints)}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
 

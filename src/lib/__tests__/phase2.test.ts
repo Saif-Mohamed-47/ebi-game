@@ -403,4 +403,75 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
     expect(res.suspects).toHaveLength(10);
     expect(new Set(res.suspects.map((s) => s.motive)).size).toBe(10);
   });
+
+  it('rejects CJK foreign characters ("بال邮") and placeholder victim names ("المجني عليه (شخصية رقم 1)") and regenerates cleanly', async () => {
+    let genAttempt = 0;
+    const cjkAndVictimCaller: LlmCaller = vi.fn(async (opts) => {
+      if (opts.systemPrompt.includes('Logic Verifier')) {
+        return {
+          provider: 'gemini' as const,
+          data: {
+            culpritId: 's1',
+            hasContradiction: false,
+            multiplePossibleCulprits: false,
+            reasoning: 'الأدلة بتشير لـ s1 فقط.',
+          } as never,
+        };
+      }
+
+      genAttempt += 1;
+      const dirtySummary =
+        genAttempt === 1
+          ? 'اختفى المجني عليه (شخصية رقم 1) من مكتبه بال邮 السريع وسط شكوك الموجودين.'
+          : 'اختفت ساعة التاجر الحاج فؤاد السويفي من مكتبه في التوفيقية أثناء العاصفة.';
+
+      return {
+        provider: 'gemini' as const,
+        data: {
+          settingLabel: 'شركة تجارية بالتوفيقية',
+          title: 'اختفاء ساعة الحاج فؤاد',
+          incidentSummary: dirtySummary,
+          trickName: 'تبديل مفتاح',
+          suspects: [
+            { id: 's1', name: 'تامر الساعي', role: 'ساعي المكتب', personality: 'متحفز وبيتكلم بسرعة', alibi: 'كنت في الدور التاني', motive: 'أزمة إيجار متأخر', secret: 'معاه نسخة احتياطي', isCulprit: true, telltaleFlaw: 'كدب في التوقيت' },
+            { id: 's2', name: 'سهام المحاسبة', role: 'محاسبة الضحية', personality: 'هادية ومنظمة جداً', alibi: 'كنت على مكتبي قدام الكاميرا', motive: 'تهديد بخصم مكافأة', secret: 'شافت حركة في الممر', isCulprit: false, telltaleFlaw: 'نست تقفل الدرج' },
+            { id: 's3', name: 'جلال البواب', role: 'حارس العمارة', personality: 'بسيط وبيحكي بتلقائية', alibi: 'كنت قدام البوابة الرئيسية', motive: 'خلاف على الإكرامية', secret: 'نام دقيقة قبل الضهر', isCulprit: false, telltaleFlaw: 'ارتبك من صوت المدير' },
+            { id: 's4', name: 'وليد الشريك', role: 'شريك تجاري قديم', personality: 'واثق وصوته عالي', alibi: 'كنت في اجتماع عملاء بره', motive: 'نزاع شراكة قديم', secret: 'سأل على المفتاح الصبح', isCulprit: false, telltaleFlaw: 'رجع متأخر للمكتب' },
+          ],
+          clues: [
+            { id: 'c1', round: 1, title: 'كاميرا المدخل', description: 'وليد رجع المكتب بعد السرقة بـ 10 دقايق.', isRedHerring: true, innocentExplanation: 'راجع بعد الاجتماع', culpritConnection: 'مضلل' },
+            { id: 'c2', round: 1, title: 'ساعة الدور التاني', description: 'تامر ساب الدور التاني في الوقت الحرج.', isRedHerring: false, innocentExplanation: 'نزل يجيب طلب', culpritConnection: 'يربط تامر بمكان الحادثة' },
+            { id: 'c3', round: 2, title: 'بصمة على درج الحاج فؤاد', description: 'أثر واضح على درج المكتب الداخلي.', isRedHerring: false, innocentExplanation: 'أثر قديم', culpritConnection: 'يطابق قفاز تامر' },
+            { id: 'c4', round: 2, title: 'شهادة عامل الكافيه', description: 'سهام كانت قدام الكاميرا طول الفترة.', isRedHerring: false, innocentExplanation: 'ثبوت البراءة', culpritConnection: 'يستبعد سهام' },
+            { id: 'c5', round: 3, title: 'شريط الشمع المرمي', description: 'بقايا شمع نسخ مفتاح في باسكت الساعي.', isRedHerring: false, innocentExplanation: 'ظرف بريد قديم', culpritConnection: 'يثبت استنساخ المفتاح' },
+          ],
+          contradictions: ['تامر قال ما نزلش من الدور التاني عكس الكاميرا.'],
+          discussionPrompts: ['مين نسخ المفتاح؟'],
+          solution: {
+            culpritId: 's1',
+            culpritName: 'تامر الساعي',
+            timeline: ['أخد طبعة المفتاح', 'دخل المكتب وقت الهدوء'],
+            howItWasDone: 'استغل وظيفته لنسخ المفتاح بالشمع ودخل المكتب.',
+            keyCluesUsed: ['ساعة الدور التاني', 'شريط الشمع المرمي'],
+            commonMistakes: 'الشك في وليد وجلال.',
+            trickExplanation: 'استنساخ مفتاح بشمع الأظرف.',
+          },
+        } as never,
+      };
+    });
+
+    const generated = await generateOrLoadCase({
+      seed: 'EBI-CJK-VICTIM',
+      category: 'inspired_by_real',
+      egyptianSetting: 'wust_elbalad',
+      suspectCount: 4,
+      llmCaller: cjkAndVictimCaller,
+    });
+
+    expect(genAttempt).toBe(2);
+    expect(generated.generationMeta.mode).toBe('ai_gemini');
+    expect(generated.incidentSummary).not.toContain('邮');
+    expect(generated.incidentSummary).not.toContain('شخصية رقم 1');
+    expect(generated.incidentSummary).toContain('الحاج فؤاد');
+  });
 });
