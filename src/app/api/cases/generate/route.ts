@@ -4,13 +4,17 @@ import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import { clampSuspectCount } from '@/lib/difficulty';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
-import { parseJsonBodySafe } from '@/lib/security/http';
+import {
+  createMissingSessionSecretResponse,
+  parseJsonBodySafe,
+} from '@/lib/security/http';
 import {
   checkApiRateLimit,
   getClientIpKey,
 } from '@/lib/security/rate-limit';
 import {
   getRoomUsedCaseTemplates,
+  isSessionSecretConfigError,
   recordRoomUsedCaseTemplate,
   sealCaseForServer,
   verifyRoomSessionToken,
@@ -145,6 +149,9 @@ export async function POST(req: NextRequest) {
       caseSeal,
     });
   } catch (err) {
+    if (isSessionSecretConfigError(err)) {
+      return createMissingSessionSecretResponse();
+    }
     console.error('[EBI cases/generate] error:', err);
     return NextResponse.json(
       { ok: false, error: toFriendlyArabicAiError(err) },

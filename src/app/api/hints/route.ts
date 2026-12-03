@@ -5,13 +5,17 @@ import {
 } from '@/lib/hints/hint-engine';
 import { checkAndConsumeInterrogationQuota } from '@/lib/interrogation/interrogation-engine';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
-import { parseJsonBodySafe } from '@/lib/security/http';
+import {
+  createMissingSessionSecretResponse,
+  parseJsonBodySafe,
+} from '@/lib/security/http';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
   getClientIpKey,
 } from '@/lib/security/rate-limit';
 import {
+  isSessionSecretConfigError,
   unsealCaseForServer,
   verifyRoomSessionToken,
 } from '@/lib/security/server-vault';
@@ -125,7 +129,10 @@ export async function POST(req: NextRequest) {
       { ok: false, error: 'نوع طلب التلميح غير صحيح.' },
       { status: 400 },
     );
-  } catch {
+  } catch (err) {
+    if (isSessionSecretConfigError(err)) {
+      return createMissingSessionSecretResponse();
+    }
     return NextResponse.json(
       { ok: false, error: 'تعذر تجهيز التلميح دلوقتي، جرب تاني.' },
       { status: 500 },

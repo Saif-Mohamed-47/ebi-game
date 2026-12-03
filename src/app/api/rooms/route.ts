@@ -11,7 +11,10 @@ import {
   updateRoomSettings,
   upsertPlayerInRoom,
 } from '@/lib/room-state';
-import { parseJsonBodySafe } from '@/lib/security/http';
+import {
+  createMissingSessionSecretResponse,
+  parseJsonBodySafe,
+} from '@/lib/security/http';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
@@ -23,6 +26,7 @@ import {
   setStoredRoom,
 } from '@/lib/security/room-store';
 import {
+  isSessionSecretConfigError,
   issueRevealAuthorizationToken,
   issueRoomSessionToken,
   unsealCaseForServer,
@@ -139,7 +143,12 @@ function consumeBadCodeAttempt(ip: string, now: number): NextResponse | null {
   return null;
 }
 
-export async function GET(req: NextRequest) {
+function withNoStore(res: NextResponse): NextResponse {
+  res.headers.set('Cache-Control', 'no-store');
+  return res;
+}
+
+async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
   const ip = getClientIpKey(req);
   const rl = checkApiRateLimit('rooms_get', ip, {
     maxRequests: 120,
@@ -195,13 +204,21 @@ export async function GET(req: NextRequest) {
   const allowSolution =
     entry.votingClosed && entry.room.phase === 'reveal';
 
-  return NextResponse.json(
-    {
-      ok: true,
-      room: scrubRoomActiveCaseIfNeeded(entry.room, allowSolution),
-    },
-    { headers: NO_STORE_HEADERS },
-  );
+  return NextResponse.json({
+    ok: true,
+    room: scrubRoomActiveCaseIfNeeded(entry.room, allowSolution),
+  });
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    return withNoStore(await handleGetRooms(req));
+  } catch (err) {
+    if (isSessionSecretConfigError(err)) {
+      return createMissingSessionSecretResponse();
+    }
+    throw err;
+  }
 }
 
 interface RoomsPostBody {
@@ -253,6 +270,17 @@ interface RoomsPostBody {
 }
 
 export async function POST(req: NextRequest) {
+  try {
+    return await handlePostRooms(req);
+  } catch (err) {
+    if (isSessionSecretConfigError(err)) {
+      return createMissingSessionSecretResponse();
+    }
+    throw err;
+  }
+}
+
+async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
   const ip = getClientIpKey(req);
   const rl = checkApiRateLimit('rooms_post', ip, {
     maxRequests: 120,
@@ -313,6 +341,13 @@ export async function POST(req: NextRequest) {
     });
     const safeRoom = updateRoomSettings(baseRoom, body.room.settings ?? {}, now);
 
+    // Issue token BEFORE persisting so production secret misconfiguration fails closed cleanly
+    const roomToken = issueRoomSessionToken({
+      roomCode: code,
+      playerId: safeRoom.hostId,
+      isHost: true,
+      now,
+    });
     await setStoredRoom(
       code,
       {
@@ -323,12 +358,6 @@ export async function POST(req: NextRequest) {
       },
       now,
     );
-    const roomToken = issueRoomSessionToken({
-      roomCode: code,
-      playerId: safeRoom.hostId,
-      isHost: true,
-      now,
-    });
     return NextResponse.json({ ok: true, room: safeRoom, roomToken });
   }
 

@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { buildRevealPayload } from '@/lib/cases/case-sanitizer';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
-import { parseJsonBodySafe } from '@/lib/security/http';
+import {
+  createMissingSessionSecretResponse,
+  parseJsonBodySafe,
+} from '@/lib/security/http';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
   getClientIpKey,
 } from '@/lib/security/rate-limit';
 import {
+  isSessionSecretConfigError,
   unsealCaseForServer,
   verifyRevealAuthorizationToken,
   verifyRoomSessionToken,
@@ -96,7 +100,10 @@ export async function POST(req: NextRequest) {
       ok: true,
       reveal: buildRevealPayload(fullCase),
     });
-  } catch {
+  } catch (err) {
+    if (isSessionSecretConfigError(err)) {
+      return createMissingSessionSecretResponse();
+    }
     return NextResponse.json(
       { ok: false, error: 'تعذر فتح ملف الكشف حالياً.' },
       { status: 500 },

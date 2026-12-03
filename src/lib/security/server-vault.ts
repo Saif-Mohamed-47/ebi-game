@@ -43,9 +43,30 @@ interface SealedCaseEnvelope {
 
 const globalForVault = globalThis as unknown as {
   __ebiSecretKey?: Buffer;
+  __ebiDevSecretWarned?: boolean;
   __ebiCaseVault?: Map<string, VaultCaseEntry>;
   __ebiRoomUsedCases?: Map<string, string[]>;
 };
+
+export const MIN_SESSION_SECRET_LENGTH = 32;
+
+export class SessionSecretConfigError extends Error {
+  readonly statusCode = 503;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionSecretConfigError';
+  }
+}
+
+export function isSessionSecretConfigError(
+  err: unknown,
+): err is SessionSecretConfigError {
+  return (
+    err instanceof SessionSecretConfigError ||
+    (err instanceof Error && err.name === 'SessionSecretConfigError')
+  );
+}
 
 const caseVault =
   globalForVault.__ebiCaseVault ?? new Map<string, VaultCaseEntry>();
@@ -77,14 +98,30 @@ export function recordRoomUsedCaseTemplate(
 }
 
 function getServerSecretBytes(): Buffer {
-  const configuredSecret =
-    process.env.EBI_SESSION_SECRET?.trim() ||
-    process.env.GEMINI_API_KEY?.trim() ||
-    process.env.GROQ_API_KEY?.trim() ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  const configuredSecret = process.env.EBI_SESSION_SECRET?.trim() ?? '';
 
-  if (configuredSecret) {
+  if (configuredSecret.length >= MIN_SESSION_SECRET_LENGTH) {
     return createHash('sha256').update(`ebi-vault:${configuredSecret}`).digest();
+  }
+
+  const reason = !configuredSecret
+    ? 'EBI_SESSION_SECRET is not set'
+    : `EBI_SESSION_SECRET is too short (${configuredSecret.length} chars; minimum ${MIN_SESSION_SECRET_LENGTH} required)`;
+
+  if (process.env.NODE_ENV === 'production') {
+    console.error(
+      `[EBI Security] CRITICAL: ${reason}. Configure a strong random EBI_SESSION_SECRET (>= 32 chars) in production environment variables.`,
+    );
+    throw new SessionSecretConfigError(
+      `${reason} in production environment.`,
+    );
+  }
+
+  if (!globalForVault.__ebiDevSecretWarned) {
+    globalForVault.__ebiDevSecretWarned = true;
+    console.warn(
+      `[EBI Security] Warning: ${reason}. Using an ephemeral local development secret key (valid for this process only).`,
+    );
   }
 
   if (!globalForVault.__ebiSecretKey) {
@@ -226,10 +263,11 @@ export function unsealCaseForServer(params: {
   if (parts.length !== 3) return null;
 
   try {
+    const key = getServerSecretBytes();
     const iv = Buffer.from(parts[0], 'base64url');
     const tag = Buffer.from(parts[1], 'base64url');
     const ciphertext = Buffer.from(parts[2], 'base64url');
-    const decipher = createDecipheriv('aes-256-gcm', getServerSecretBytes(), iv);
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([
       decipher.update(ciphertext),
@@ -251,7 +289,10 @@ export function unsealCaseForServer(params: {
     });
 
     return parsed.fullCase;
-  } catch {
+  } catch (err) {
+    if (isSessionSecretConfigError(err)) {
+      throw err;
+    }
     return null;
   }
 }
@@ -319,6 +360,8 @@ export function verifyRevealAuthorizationToken(params: {
 export function resetServerVaultForTests(): void {
   caseVault.clear();
   roomUsedCases.clear();
+  globalForVault.__ebiSecretKey = undefined;
+  globalForVault.__ebiDevSecretWarned = false;
   const g = globalThis as unknown as { __ebiRoomsStore?: Map<string, unknown> };
   g.__ebiRoomsStore?.clear();
 }

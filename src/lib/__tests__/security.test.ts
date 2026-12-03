@@ -31,7 +31,11 @@ import {
   clearMemoryRoomStoreForTests,
   getRoomStoreDriver,
 } from '@/lib/security/room-store';
-import { resetServerVaultForTests } from '@/lib/security/server-vault';
+import {
+  issueRoomSessionToken,
+  resetServerVaultForTests,
+  verifyRoomSessionToken,
+} from '@/lib/security/server-vault';
 import { purgeLegacyEbiStorage } from '@/lib/security/storage-cleanup';
 
 function makeJsonReq(
@@ -1338,5 +1342,126 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     const ids = (finalJson.room.investigation?.theories ?? []).map((t) => t.id);
     expect(ids).toContain('conc-host-1');
     expect(ids).toContain('conc-guest-1');
+
+    // Verify GET /api/rooms enforces Cache-Control: no-store across 400, 403, and 404 too
+    const badCodeGet = await getRoomsRoute(
+      new NextRequest('http://localhost/api/rooms?code=BAD', {
+        headers: { 'x-forwarded-for': '203.0.113.88' },
+      }),
+    );
+    expect(badCodeGet.status).toBe(400);
+    expect(badCodeGet.headers.get('cache-control')).toBe('no-store');
+
+    const unauthGet = await getRoomsRoute(
+      new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+        headers: { 'x-forwarded-for': '203.0.113.88' },
+      }),
+    );
+    expect(unauthGet.status).toBe(403);
+    expect(unauthGet.headers.get('cache-control')).toBe('no-store');
+
+    const missingRoomToken = issueRoomSessionToken({
+      roomCode: 'ZZZZZZ',
+      playerId: generatePlayerUuid(),
+      isHost: false,
+    });
+    const missingGet = await getRoomsRoute(
+      new NextRequest('http://localhost/api/rooms?code=ZZZZZZ', {
+        headers: {
+          'x-forwarded-for': '203.0.113.88',
+          'x-ebi-room-token': missingRoomToken,
+        },
+      }),
+    );
+    expect(missingGet.status).toBe(404);
+    expect(missingGet.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('rejects missing/short EBI_SESSION_SECRET in production with error log + HTTP 503 (never falls back to AI/Supabase keys or random secret)', async () => {
+    const env = process.env as Record<string, string | undefined>;
+    const origNodeEnv = env.NODE_ENV;
+    const origSession = env.EBI_SESSION_SECRET;
+    const origGemini = env.GEMINI_API_KEY;
+    const origGroq = env.GROQ_API_KEY;
+    const origSupa = env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      resetServerVaultForTests();
+      env.NODE_ENV = 'production';
+      env.GEMINI_API_KEY = 'AIzaSyFakeGeminiKeyThatMustNotBeUsedAsSecret';
+      env.GROQ_API_KEY = 'gsk_FakeGroqKeyThatMustNotBeUsedAsSecret';
+      env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'supabase_anon_key_must_not_be_used_either';
+      delete env.EBI_SESSION_SECRET;
+
+      const room = createInitialRoomState({
+        code: 'PRODXY',
+        mode: 'online',
+        hostPlayer: { id: generatePlayerUuid(), name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      });
+
+      const resMissing = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', { action: 'create', code: 'PRODXY', room }),
+      );
+      expect(resMissing.status).toBe(503);
+      expect(resMissing.headers.get('cache-control')).toBe('no-store');
+      const bodyMissing = (await resMissing.json()) as { error?: string };
+      expect(bodyMissing.error).toContain('الخدمة غير متوفرة');
+      expect(JSON.stringify(bodyMissing)).not.toContain('EBI_SESSION_SECRET');
+      expect(errorSpy).toHaveBeenCalled();
+
+      // Too short (< 32 chars) must also fail closed with 503 in production
+      env.EBI_SESSION_SECRET = 'too-short-secret-123';
+      const resShort = await generateCaseRoute(
+        makeJsonReq('http://localhost/api/cases/generate', {
+          roomCode: 'PRODXY',
+          roomToken: 'ebi_rt_dummy.sig',
+        }),
+      );
+      expect(resShort.status).toBe(503);
+      const bodyShort = (await resShort.json()) as { error?: string };
+      expect(bodyShort.error).toContain('الخدمة غير متوفرة');
+    } finally {
+      env.NODE_ENV = origNodeEnv;
+      if (origSession !== undefined) env.EBI_SESSION_SECRET = origSession;
+      else delete env.EBI_SESSION_SECRET;
+      if (origGemini !== undefined) env.GEMINI_API_KEY = origGemini;
+      else delete env.GEMINI_API_KEY;
+      if (origGroq !== undefined) env.GROQ_API_KEY = origGroq;
+      else delete env.GROQ_API_KEY;
+      if (origSupa !== undefined) env.NEXT_PUBLIC_SUPABASE_ANON_KEY = origSupa;
+      else delete env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      resetServerVaultForTests();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('allows an ephemeral process-local signing secret in development mode with a console warning', () => {
+    const env = process.env as Record<string, string | undefined>;
+    const origNodeEnv = env.NODE_ENV;
+    const origSession = env.EBI_SESSION_SECRET;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      resetServerVaultForTests();
+      env.NODE_ENV = 'development';
+      delete env.EBI_SESSION_SECRET;
+
+      const devToken = issueRoomSessionToken({
+        roomCode: 'DEVK99',
+        playerId: 'dev-host-1',
+        isHost: true,
+      });
+      const verified = verifyRoomSessionToken(devToken, 'DEVK99');
+      expect(verified?.playerId).toBe('dev-host-1');
+      expect(verified?.isHost).toBe(true);
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      env.NODE_ENV = origNodeEnv;
+      if (origSession !== undefined) env.EBI_SESSION_SECRET = origSession;
+      else delete env.EBI_SESSION_SECRET;
+      resetServerVaultForTests();
+      warnSpy.mockRestore();
+    }
   });
 });

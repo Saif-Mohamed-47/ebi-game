@@ -15,7 +15,7 @@ const ibmPlexMono = IBM_Plex_Mono({
   weight: ['500', '700'],
 });
 
-const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://ebi-game.vercel.app';
+const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://ebi-game-cyi2.vercel.app';
 
 export const metadata: Metadata = {
   metadataBase: new URL(appUrl),

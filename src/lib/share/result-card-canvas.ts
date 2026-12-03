@@ -250,7 +250,7 @@ export async function generateResultShareCardPng(params: {
   ctx.fillStyle = '#94a3b8';
   ctx.font = '600 22px Cairo, sans-serif';
   ctx.fillText(
-    'العبوا ضد جاني الذكاء الاصطناعي على ebi-game.vercel.app',
+    'العبوا ضد جاني الذكاء الاصطناعي على ebi-game-cyi2.vercel.app',
     width / 2,
     height - 74,
   );

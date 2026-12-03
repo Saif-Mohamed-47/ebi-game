@@ -56,3 +56,19 @@ export async function parseJsonBodySafe<T extends object>(
     };
   }
 }
+
+/**
+ * Returns HTTP 503 with a generic Arabic error when server signing secret is misconfigured in production.
+ */
+export function createMissingSessionSecretResponse(): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      error: 'الخدمة غير متوفرة حالياً بسبب إعدادات الأمان في الخادم.',
+    },
+    {
+      status: 503,
+      headers: { 'Cache-Control': 'no-store' },
+    },
+  );
+}
