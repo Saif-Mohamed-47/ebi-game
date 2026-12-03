@@ -1,4 +1,3 @@
-import { generateId } from '@/lib/room-code';
 import type {
   AvatarAccessory,
   AvatarConfig,
@@ -8,6 +7,26 @@ import type {
   HairStyle,
   LocalPlayerProfile,
 } from '@/types/game';
+
+/**
+ * Generates a cryptographically random UUID v4 player identifier.
+ */
+export function generatePlayerUuid(): string {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto) {
+    if (typeof globalThis.crypto.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID();
+    }
+    if (typeof globalThis.crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      globalThis.crypto.getRandomValues(bytes);
+      bytes[6] = (bytes[6] & 0x0f) | 0x40;
+      bytes[8] = (bytes[8] & 0x3f) | 0x80;
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+  }
+  throw new Error('Web Crypto API is unavailable for generating player UUID.');
+}
 
 export const AVATAR_STORAGE_KEY = 'ebi_local_profile_v1';
 
@@ -164,11 +183,16 @@ export function loadLocalPlayerProfile(): LocalPlayerProfile {
     const raw = window.localStorage.getItem(AVATAR_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<LocalPlayerProfile>;
+      const rawId = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+      const hasLegacyDetId = !rawId || rawId.startsWith('det_');
       const profile: LocalPlayerProfile = {
-        id: typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id : generateId('det'),
+        id: hasLegacyDetId ? generatePlayerUuid() : rawId,
         name: typeof parsed.name === 'string' ? parsed.name.slice(0, 24) : '',
         avatar: sanitizeAvatarConfig(parsed.avatar),
       };
+      if (hasLegacyDetId) {
+        saveLocalPlayerProfile(profile);
+      }
       return profile;
     }
   } catch {
@@ -176,7 +200,7 @@ export function loadLocalPlayerProfile(): LocalPlayerProfile {
   }
 
   const fresh: LocalPlayerProfile = {
-    id: generateId('det'),
+    id: generatePlayerUuid(),
     name: '',
     avatar: randomizeAvatar(),
   };
@@ -190,8 +214,14 @@ export function loadLocalPlayerProfile(): LocalPlayerProfile {
 export function saveLocalPlayerProfile(profile: LocalPlayerProfile): void {
   if (typeof window === 'undefined') return;
   try {
+    const cleanId =
+      typeof profile.id === 'string' &&
+      profile.id.trim() &&
+      !profile.id.trim().startsWith('det_')
+        ? profile.id.trim()
+        : generatePlayerUuid();
     const safe: LocalPlayerProfile = {
-      id: profile.id || generateId('det'),
+      id: cleanId,
       name: (profile.name || '').trim().slice(0, 24),
       avatar: sanitizeAvatarConfig(profile.avatar),
     };

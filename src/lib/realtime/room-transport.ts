@@ -220,13 +220,16 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
   return {
     mode: 'local_broadcast',
     send: async (msg) => {
-      bc?.postMessage(msg);
-      if (typeof window === 'undefined') return;
+      if (typeof window === 'undefined') {
+        bc?.postMessage(msg);
+        return;
+      }
 
       const token = getRoomToken?.() ?? null;
 
       try {
         if (msg.type === 'room:state') {
+          bc?.postMessage(msg);
           if (!token) return;
           lastSeenHash = `${msg.room.updatedAt}:${msg.room.players.length}:${msg.room.phase}:${msg.room.hostId}:${msg.room.voting?.votes?.length ?? 0}:${msg.room.interrogation?.messages?.length ?? 0}`;
           await fetch('/api/rooms', {
@@ -243,6 +246,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
             }),
           });
         } else if (msg.type === 'player:upsert') {
+          // Always verify join authorization on the server BEFORE broadcasting player:upsert
           const res = await fetch('/api/rooms', {
             method: 'POST',
             headers: {
@@ -257,6 +261,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
             }),
           });
           if (res.ok) {
+            bc?.postMessage(msg);
             const payload = (await res.json()) as {
               room?: RoomState | null;
               roomToken?: string;
@@ -273,6 +278,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
             }
           }
         } else if (msg.type === 'player:leave') {
+          bc?.postMessage(msg);
           if (!token) return;
           await fetch('/api/rooms', {
             method: 'POST',
@@ -287,6 +293,8 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
               playerId: msg.playerId,
             }),
           });
+        } else {
+          bc?.postMessage(msg);
         }
       } catch {
         // Ignore transient network errors

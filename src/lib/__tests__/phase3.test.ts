@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildFallbackCase } from '@/data/fallback-cases';
+import { OFFLINE_FALLBACK_CASES, buildFallbackCase } from '@/data/fallback-cases';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
 import { generateOrLoadCase } from '@/lib/cases/case-engine';
 import {
@@ -272,11 +272,15 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
   });
 
   it('gives female suspects appropriate avatars and context-aware offline answers about actions', () => {
+    const excludeOtherCases = OFFLINE_FALLBACK_CASES.filter(
+      (c) => c.id !== 'FB-FARAH-02',
+    ).map((c) => c.id);
     const caseData = buildFallbackCase({
       seed: 'EBI-GENDER-1',
       category: 'fictional',
       egyptianSetting: 'farah',
       suspectCount: 10,
+      excludeCaseIds: excludeOtherCases,
     });
 
     const amira = caseData.suspects.find((s) => s.name.includes('أميرة'))!;

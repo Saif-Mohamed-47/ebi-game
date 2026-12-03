@@ -719,6 +719,7 @@ export interface GenerateCaseParams {
   excludeCaseIds?: string[];
   clientKey?: string;
   forceFallback?: boolean;
+  fallbackReasonOverride?: string;
   bypassCache?: boolean;
   llmCaller?: LlmCaller;
 }
@@ -913,9 +914,11 @@ export async function generateOrLoadCase(
       egyptianSetting: params.egyptianSetting,
       suspectCount,
       excludeCaseIds: params.excludeCaseIds,
-      fallbackReason: params.forceFallback
-        ? 'تم تشغيل الوضع الاحتياطي بدون AI.'
-        : 'مفيش مفتاح Gemini أو Groq في .env — شغالين بالوضع الاحتياطي.',
+      fallbackReason:
+        params.fallbackReasonOverride ??
+        (params.forceFallback
+          ? 'تم تشغيل الوضع الاحتياطي بدون AI.'
+          : 'مفيش مفتاح Gemini أو Groq في .env — شغالين بالوضع الاحتياطي.'),
     });
     setCachedCase(cacheKey, fb);
     return fb;

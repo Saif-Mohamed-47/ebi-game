@@ -11,7 +11,12 @@ import { getEnabledRealOldCases, loadCasesDatabase } from '@/lib/cases-loader';
 import { adaptHistoricalCaseOffline } from '@/lib/cases/case-engine';
 import { resetAiHealthCacheForTests } from '@/lib/llm/provider';
 import { buildFallbackCase } from '@/data/fallback-cases';
-import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
+import {
+  AVATAR_STORAGE_KEY,
+  DEFAULT_AVATAR_CONFIG,
+  generatePlayerUuid,
+  loadLocalPlayerProfile,
+} from '@/lib/avatar';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import {
   detectPromptInjectionAttempt,
@@ -937,7 +942,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       expect(r.status).toBe(200);
     }
 
-    // 16th AI request returns 429 with Retry-After and retryAfterSeconds
+    // 16th AI request automatically falls back to offline_fallback with 200 and a clear Arabic notice
     const limitedRes = await generateCaseRoute(
       makeJsonReq(
         'http://localhost/api/cases/generate',
@@ -953,9 +958,19 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
         { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostToken },
       ),
     );
-    expect(limitedRes.status).toBe(429);
-    const limitedJson = (await limitedRes.json()) as { retryAfterSeconds?: number };
-    expect(limitedJson.retryAfterSeconds).toBeGreaterThan(0);
+    expect(limitedRes.status).toBe(200);
+    const limitedJson = (await limitedRes.json()) as {
+      ok?: boolean;
+      caseData?: {
+        generationMeta?: {
+          mode?: string;
+          fallbackReason?: string;
+        };
+      };
+    };
+    expect(limitedJson.ok).toBe(true);
+    expect(limitedJson.caseData?.generationMeta?.mode).toBe('offline_fallback');
+    expect(limitedJson.caseData?.generationMeta?.fallbackReason).toBeTruthy();
 
     // Offline fallback (forceFallback: true) and real_old MUST STILL SUCCEED with 200
     const offlineOk = await generateCaseRoute(
@@ -991,5 +1006,96 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       ),
     );
     expect(histOk.status).toBe(200);
+  });
+
+  it('uses crypto.randomUUID() for player IDs, upgrades legacy det_ IDs, and keeps host name unchanged after rejected join', async () => {
+    const uuidRegex =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    expect(generatePlayerUuid()).toMatch(uuidRegex);
+
+    const store = new Map<string, string>();
+    const prevWin = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    };
+    try {
+      // Fresh profile gets UUID without det_
+      const freshProfile = loadLocalPlayerProfile();
+      expect(freshProfile.id).not.toMatch(/^det_/);
+      expect(freshProfile.id).toMatch(uuidRegex);
+
+      // Legacy det_ stored profile gets auto-upgraded to UUID on load
+      store.set(
+        AVATAR_STORAGE_KEY,
+        JSON.stringify({
+          id: 'det_legacy123',
+          name: 'مضيف قديم',
+          avatar: DEFAULT_AVATAR_CONFIG,
+        }),
+      );
+      const upgraded = loadLocalPlayerProfile();
+      expect(upgraded.id).not.toBe('det_legacy123');
+      expect(upgraded.id).toMatch(uuidRegex);
+      expect(upgraded.name).toBe('مضيف قديم');
+    } finally {
+      if (prevWin === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWin;
+      }
+    }
+
+    // Rejected join attempting hostId must return 403 and NEVER modify host's name
+    const code = 'UUIDHS';
+    const hostId = generatePlayerUuid();
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: {
+        id: hostId,
+        name: 'سيف الأصلي',
+        avatar: DEFAULT_AVATAR_CONFIG,
+      },
+      now: 1000,
+    });
+    const crRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'create',
+        code,
+        room: hostRoom,
+      }),
+    );
+    const { roomToken: hostToken } = (await crRes.json()) as {
+      roomToken: string;
+    };
+
+    const spoofAttempt = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'join',
+        code,
+        player: {
+          id: hostId,
+          name: 'منتحل مرفوض',
+          avatar: DEFAULT_AVATAR_CONFIG,
+          isReady: false,
+        },
+      }),
+    );
+    expect(spoofAttempt.status).toBe(403);
+
+    const getRes = await getRoomsRoute(
+      new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+        headers: { 'x-ebi-room-token': hostToken },
+      }),
+    );
+    const getJson = (await getRes.json()) as {
+      room: { players: Array<{ id: string; name: string }> };
+    };
+    expect(getJson.room.players).toHaveLength(1);
+    expect(getJson.room.players[0].name).toBe('سيف الأصلي');
   });
 });

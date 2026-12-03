@@ -15,30 +15,25 @@ import {
 } from '@/lib/cases/case-engine';
 import { validateGeneratedCaseStructure } from '@/lib/cases/case-validator';
 import { extractJsonFromText } from '@/lib/llm/provider';
-import type { EgyptianSetting } from '@/types/game';
 
-describe('12+ handcrafted offline fallback cases', () => {
-  it('includes at least 12 distinct cases across all Egyptian settings and validates across 3, 5, 10, 12 suspects', () => {
-    expect(OFFLINE_FALLBACK_CASES.length).toBeGreaterThanOrEqual(12);
+describe('24+ handcrafted offline fallback cases', () => {
+  it('includes at least 24 distinct cases across all Egyptian settings and validates across 3, 5, 10, 12 suspects', () => {
+    expect(OFFLINE_FALLBACK_CASES.length).toBeGreaterThanOrEqual(24);
 
-    const settings: Exclude<EgyptianSetting, 'random'>[] = [
-      'ahwa',
-      'farah',
-      'yacht_marina',
-      'ezba_saeid',
-      'wust_elbalad',
-    ];
-
-    for (const setting of settings) {
+    for (const template of OFFLINE_FALLBACK_CASES) {
+      const excludeOthers = OFFLINE_FALLBACK_CASES.filter(
+        (c) => c.id !== template.id,
+      ).map((c) => c.id);
       for (const suspectCount of [3, 5, 10, 12]) {
         const built = buildFallbackCase({
-          seed: `TEST-${setting}-${suspectCount}`,
+          seed: `TEST-${template.id}-${suspectCount}`,
           category: 'fictional',
-          egyptianSetting: setting,
+          egyptianSetting: template.setting,
           suspectCount,
+          excludeCaseIds: excludeOthers,
         });
         const report = validateGeneratedCaseStructure(built, suspectCount);
-        expect(report.valid, report.errors.join('; ')).toBe(true);
+        expect(report.valid, `${template.id}: ${report.errors.join('; ')}`).toBe(true);
         expect(built.suspects).toHaveLength(suspectCount);
         expect(built.suspects.filter((s) => s.isCulprit)).toHaveLength(1);
       }

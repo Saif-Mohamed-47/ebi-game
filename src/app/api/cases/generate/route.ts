@@ -7,7 +7,6 @@ import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
 import { parseJsonBodySafe } from '@/lib/security/http';
 import {
   checkApiRateLimit,
-  createRateLimitErrorResponse,
   getClientIpKey,
 } from '@/lib/security/rate-limit';
 import {
@@ -89,13 +88,15 @@ export async function POST(req: NextRequest) {
       : 'fictional';
 
     const isOfflineOrArchive = Boolean(body.forceFallback) || category === 'real_old';
+    let quotaExceededFallbackReason: string | undefined;
     if (!isOfflineOrArchive) {
       const rateLimit = checkApiRateLimit('cases_generate', clientKey, {
         maxRequests: 15,
         windowMs: 10 * 60 * 1000,
       });
       if (!rateLimit.allowed) {
-        return createRateLimitErrorResponse(rateLimit.retryAfterSeconds);
+        quotaExceededFallbackReason =
+          'تم تجاوز حد طلبات توليد القضايا بالذكاء الاصطناعي حالياً — تم التحويل تلقائياً لقضية احتياطية مكتوبة يدوياً.';
       }
     }
 
@@ -110,7 +111,7 @@ export async function POST(req: NextRequest) {
     const clientExcluded = Array.isArray(body.excludeCaseIds)
       ? body.excludeCaseIds
           .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-          .slice(-60)
+          .slice(-120)
       : [];
     const serverUsed = getRoomUsedCaseTemplates(roomCode);
     const combinedExcluded =
@@ -123,7 +124,8 @@ export async function POST(req: NextRequest) {
       suspectCount,
       preferredHistoricalCaseId: body.preferredHistoricalCaseId,
       excludeCaseIds: combinedExcluded,
-      forceFallback: Boolean(body.forceFallback),
+      forceFallback: Boolean(body.forceFallback) || Boolean(quotaExceededFallbackReason),
+      fallbackReasonOverride: quotaExceededFallbackReason,
       bypassCache: Boolean(body.bypassCache),
       clientKey,
     });

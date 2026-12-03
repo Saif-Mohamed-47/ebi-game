@@ -13,38 +13,58 @@ import {
   detectQuestionTopic,
   generateOfflineSuspectReply,
 } from '@/lib/interrogation/offline-responder';
-import type { EgyptianSetting } from '@/types/game';
-
-const SETTINGS: Exclude<EgyptianSetting, 'random'>[] = [
-  'ahwa',
-  'farah',
-  'yacht_marina',
-  'ezba_saeid',
-  'wust_elbalad',
-];
 
 function extractShortName(fullName: string): string {
-  const honorifics = new Set(['عم', 'طنط', 'الحاج', 'الشيخ', 'القبطان', 'الأستاذ', 'د.', 'د']);
+  const honorifics = new Set([
+    'عم',
+    'طنط',
+    'الحاج',
+    'الشيخ',
+    'القبطان',
+    'قبطان',
+    'الأستاذ',
+    'أستاذ',
+    'الدكتور',
+    'دكتور',
+    'المهندس',
+    'مهندس',
+    'الكابتن',
+    'كابتن',
+    'المعلم',
+    'الأسطى',
+    'د.',
+    'د',
+  ]);
   const tokens = fullName
     .replace(/["«»]/g, '')
     .trim()
     .split(/\s+/)
-    .filter((t) => t.length >= 3 && !honorifics.has(t));
-  return tokens[0] ?? fullName;
+    .filter((t) => t.length >= 2 && !honorifics.has(t));
+  const compoundPrefixes = new Set(['عبد', 'أبو', 'ابو', 'ام', 'أم']);
+  if (
+    tokens[0] &&
+    tokens[1] &&
+    (compoundPrefixes.has(tokens[0]) || tokens[1] === 'الله' || tokens[1] === 'الدين')
+  ) {
+    return `${tokens[0]} ${tokens[1]}`;
+  }
+  return tokens.find((t) => t.length >= 3) ?? tokens[0] ?? fullName;
 }
 
 describe('Item 5 Fallback Cases Name Integrity & Motive Fairness Script', () => {
-  it('ensures zero phantom suspect names exist in clues, contradictions, prompts, or solution across all 5 cases and suspect counts 3..12', () => {
-    for (let sIdx = 0; sIdx < SETTINGS.length; sIdx += 1) {
-      const setting = SETTINGS[sIdx];
-      const template = OFFLINE_FALLBACK_CASES[sIdx];
-
+  it('ensures zero phantom suspect names exist in clues, contradictions, prompts, or solution across all 24 cases and suspect counts 3..12', () => {
+    expect(OFFLINE_FALLBACK_CASES.length).toBeGreaterThanOrEqual(24);
+    for (const template of OFFLINE_FALLBACK_CASES) {
       for (const suspectCount of [3, 4, 5, 6, 8, 10, 12]) {
+        const excludedOthers = OFFLINE_FALLBACK_CASES.filter(
+          (c) => c.id !== template.id,
+        ).map((c) => c.id);
         const built = buildFallbackCase({
-          seed: `NAME-AUDIT-${setting}-${suspectCount}`,
+          seed: `NAME-AUDIT-${template.id}-${suspectCount}`,
           category: 'fictional',
-          egyptianSetting: setting,
+          egyptianSetting: template.setting,
           suspectCount,
+          excludeCaseIds: excludedOthers,
         });
 
         const activeIds = new Set(built.suspects.map((s) => s.id));
@@ -67,25 +87,37 @@ describe('Item 5 Fallback Cases Name Integrity & Motive Fairness Script', () => 
           if (!activeShortNames.has(omittedShort)) {
             expect(
               auditedText,
-              `${setting} (count=${suspectCount}) leaked omitted suspect "${omitted.name}"`,
+              `${template.id} (count=${suspectCount}) leaked omitted suspect "${omitted.name}"`,
             ).not.toContain(omittedShort);
           }
         }
+
+        // Verify suspect uniqueness (names, motives, personalities, alibis) across all 24 cases
+        expect(new Set(built.suspects.map((s) => s.name)).size).toBe(suspectCount);
+        expect(new Set(built.suspects.map((s) => s.motive)).size).toBe(suspectCount);
+        expect(new Set(built.suspects.map((s) => s.personality)).size).toBe(suspectCount);
+        expect(new Set(built.suspects.map((s) => s.alibi)).size).toBe(suspectCount);
       }
     }
   });
 
-  it('includes حازم in the 5-suspect Yacht case and avoids early motive giveaways across all 5 cases', () => {
+  it('includes حازم in FB-YACHT-03 at 5 suspects and avoids early motive giveaways across all 24 cases', () => {
+    const otherYachtIds = OFFLINE_FALLBACK_CASES.filter(
+      (c) => c.id !== 'FB-YACHT-03',
+    ).map((c) => c.id);
     const yacht5 = buildFallbackCase({
       seed: 'EBI-YACHT-DEFAULT-5',
       category: 'fictional',
       egyptianSetting: 'yacht_marina',
       suspectCount: 5,
+      excludeCaseIds: otherYachtIds,
     });
     expect(yacht5.suspects.some((s) => s.name.includes('حازم'))).toBe(true);
 
     for (const template of OFFLINE_FALLBACK_CASES) {
-      const culprit = template.suspects.find((s) => s.isCulprit)!;
+      const culprits = template.suspects.filter((s) => s.isCulprit);
+      expect(culprits).toHaveLength(1);
+      const culprit = culprits[0];
       expect(culprit.motive).not.toContain('العقد المزوّر');
       expect(culprit.motive).not.toContain('بينقل الأسهم');
       expect(culprit.motive).not.toContain('أبعاد اللوحة');
@@ -94,6 +126,15 @@ describe('Item 5 Fallback Cases Name Integrity & Motive Fairness Script', () => 
         expect(s.motive).not.toContain('مفيش دافع');
         expect(s.motive).not.toContain('مستحيل تسرق');
       }
+      expect(new Set(template.suspects.map((s) => s.name)).size).toBe(
+        template.suspects.length,
+      );
+      expect(new Set(template.suspects.map((s) => s.motive)).size).toBe(
+        template.suspects.length,
+      );
+      expect(new Set(template.suspects.map((s) => s.personality)).size).toBe(
+        template.suspects.length,
+      );
     }
   });
 });
@@ -191,12 +232,14 @@ describe('Item 4 Offline Interrogation Templates by Question Type', () => {
   });
 });
 
-describe('Items 3-5 & 7: 12+ offline cases, non-repeat, clues scale, historical balance, and Arabic formatting', () => {
-  it('provides at least 12 distinct offline cases with red herrings and avoids repeating in same session', () => {
-    expect(OFFLINE_FALLBACK_CASES.length).toBeGreaterThanOrEqual(12);
+describe('Items 3-5 & 7 + Expansion: 24+ offline cases, uniform first pick, non-repeat, clues scale, historical balance, and Arabic formatting', () => {
+  it('provides at least 24 distinct offline cases with red herrings and avoids repeating in same session', () => {
+    const total = OFFLINE_FALLBACK_CASES.length;
+    expect(total).toBeGreaterThanOrEqual(24);
+    expect(new Set(OFFLINE_FALLBACK_CASES.map((c) => c.id)).size).toBe(total);
 
     const seenTemplates = new Set<string>();
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < total; i += 1) {
       const built = buildFallbackCase({
         seed: `SESSION-ROUND-${i}`,
         category: 'fictional',
@@ -211,6 +254,23 @@ describe('Items 3-5 & 7: 12+ offline cases, non-repeat, clues scale, historical 
       seenTemplates.add(tplId);
       expect(built.clues.some((c) => c.isRedHerring)).toBe(true);
     }
+  });
+
+  it('chooses the first offline case with genuine uniform randomness across seeds rather than repeating FB-EZBA-04', () => {
+    const firstPicks = new Map<string, number>();
+    for (let i = 0; i < 120; i += 1) {
+      const built = buildFallbackCase({
+        seed: `EBI-RAND-${i.toString(36).toUpperCase()}-${(i * 7919) % 997}`,
+        category: 'fictional',
+        egyptianSetting: 'random',
+        suspectCount: 5,
+      });
+      const tplId = built.id.match(/^(FB-[A-Z]+-\d+)/)?.[1] ?? '';
+      firstPicks.set(tplId, (firstPicks.get(tplId) ?? 0) + 1);
+    }
+    // Should spread well across the 24 cases and never fixate on FB-EZBA-04
+    expect(firstPicks.size).toBeGreaterThanOrEqual(18);
+    expect(firstPicks.get('FB-EZBA-04') ?? 0).toBeLessThan(18);
   });
 
   it('scales clues to >= max(5, suspectCount - 2), avoids generic witness names, and uses Arabic translations', () => {
@@ -285,9 +345,10 @@ describe('Items 3-5 & 7: 12+ offline cases, non-repeat, clues scale, historical 
     expect(getArabicPointsLabelOnly(2)).toBe('نقطتان');
   });
 
-  it('cycles cleanly through all 12 offline cases without repeats even on a specific setting, then reshuffles for cycle 2', () => {
+  it('cycles cleanly through all 24 offline cases without repeats even on a specific setting, then reshuffles for cycle 2', () => {
+    const total = OFFLINE_FALLBACK_CASES.length;
     const history: string[] = [];
-    for (let i = 0; i < 24; i += 1) {
+    for (let i = 0; i < total * 2; i += 1) {
       const built = buildFallbackCase({
         seed: `CYCLE-${i}`,
         category: 'fictional',
@@ -301,11 +362,11 @@ describe('Items 3-5 & 7: 12+ offline cases, non-repeat, clues scale, historical 
       history.push(tplId);
     }
 
-    const cycle1 = history.slice(0, 12);
-    const cycle2 = history.slice(12, 24);
-    expect(new Set(cycle1).size).toBe(12);
-    expect(new Set(cycle2).size).toBe(12);
-    expect(cycle1[11]).not.toBe(cycle2[0]);
+    const cycle1 = history.slice(0, total);
+    const cycle2 = history.slice(total, total * 2);
+    expect(new Set(cycle1).size).toBe(total);
+    expect(new Set(cycle2).size).toBe(total);
+    expect(cycle1[total - 1]).not.toBe(cycle2[0]);
     expect(cycle1.join(',')).not.toBe(cycle2.join(','));
   });
 });

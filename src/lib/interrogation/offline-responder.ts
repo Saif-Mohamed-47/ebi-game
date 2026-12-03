@@ -275,6 +275,11 @@ export function detectQuestionTopic(
     return 'secret_pressure';
   }
 
+  // Explicit motive questions take precedence over incidental clue-keyword overlap (e.g. victim title "المعلم")
+  if (/(دافعك|دافع|خلافك|مصلحتك|بتكرهه|عايز تنتقم|خلاف مالي)/.test(q)) {
+    return 'motive_conflict';
+  }
+
   if (
     overlapsWords(question, suspect.secret) ||
     /(عملت|حصل|في النص|قبل ما|بعد ما|رجعت|دخلت|نزلت|طلعت|خرجت|شنطه|تليفون|سلك|موتور)/.test(

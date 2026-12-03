@@ -169,9 +169,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [aiUnavailablePrompt, setAiUnavailablePrompt] = useState<{
     messageAr: string;
     overrideSeed?: string;
-    isRateLimited?: boolean;
   } | null>(null);
-  const [rateLimitSeconds, setRateLimitSeconds] = useState(0);
 
   // Room session token & Phase 5 voting / reveal fetch state
   const [roomToken, setRoomToken] = useState<string | null>(null);
@@ -189,14 +187,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   useEffect(() => {
     roomTokenRef.current = roomToken;
   }, [roomToken]);
-
-  useEffect(() => {
-    if (rateLimitSeconds <= 0) return;
-    const timer = window.setInterval(() => {
-      setRateLimitSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [rateLimitSeconds]);
 
   useEffect(() => {
     roomRef.current = room;
@@ -252,6 +242,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         localSnapshot?.settings.mode === 'single_phone';
 
       let initialRoom: RoomState | null = null;
+      let joinRejected = false;
 
       if (isSinglePhoneMode) {
         initialRoom =
@@ -341,8 +332,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 roomTokenRef.current = joinPayload.roomToken;
               }
             } else {
-              if (!cancelled && joinPayload?.error) {
-                setJoinError(joinPayload.error);
+              joinRejected = true;
+              if (!cancelled) {
+                setJoinError(joinPayload?.error || 'تعذر الانضمام للغرفة.');
               }
               const base = createInitialRoomState({
                 code,
@@ -365,7 +357,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               };
             }
           } catch {
-            // Fall back to waiting state
+            joinRejected = true;
+            if (!cancelled) {
+              setJoinError('تعذر الاتصال بالسيرفر للتحقق من الغرفة.');
+            }
           }
         } else {
           // Host opening or refreshing room
@@ -453,6 +448,15 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
       if (cancelled) return;
 
+      if (joinRejected) {
+        if (initialRoom) {
+          setRoom(initialRoom);
+          roomRef.current = initialRoom;
+        }
+        setConnectionStatus('offline');
+        return;
+      }
+
       setRoom(initialRoom);
       roomRef.current = initialRoom;
       saveRoomSnapshotLocal(initialRoom);
@@ -476,6 +480,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               msg.room.phase !== current.phase);
 
           if (shouldAdoptHost || shouldUpdateSameHost) {
+            if (isJoinFlow && msg.room.hostId === profile.id) {
+              setRoom(msg.room);
+              return;
+            }
             const existingSelf = msg.room.players.find(
               (p) => p.id === profile.id,
             );
@@ -524,6 +532,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         }
 
         if (msg.type === 'player:upsert') {
+          // Never allow external/peer player:upsert events to alter or overwrite the host's identity/name
+          if (msg.player.id === current.hostId) {
+            return;
+          }
           const next = upsertPlayerInRoom(current, msg.player);
           setRoom(next);
           if (current.hostId === profile.id) {
@@ -888,29 +900,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           ok?: boolean;
           caseData?: ClientCaseData;
           caseSeal?: string;
-          retryAfterSeconds?: number;
           error?: string;
         } | null;
-
-        if (res.status === 429) {
-          const retrySec = Math.max(
-            1,
-            Number(
-              payload?.retryAfterSeconds ??
-                res.headers.get('Retry-After') ??
-                60,
-            ) || 60,
-          );
-          setRateLimitSeconds(retrySec);
-          setAiUnavailablePrompt({
-            messageAr:
-              payload?.error ||
-              `تم تجاوز حد طلبات توليد القضايا بالذكاء الاصطناعي مؤقتاً. تقدر تكمل بقضية احتياطية فوراً أو تستنّى ${retrySec} ثانية.`,
-            overrideSeed: options?.overrideSeed,
-            isRateLimited: true,
-          });
-          return;
-        }
 
         if (!res.ok || !payload?.ok || !payload.caseData || !payload.caseSeal) {
           throw new Error(payload?.error || 'تعذر تجهيز القضية حالياً.');
@@ -926,7 +917,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           usedCaseTemplateIdsRef.current = [
             ...usedCaseTemplateIdsRef.current,
             tplId,
-          ].slice(-60);
+          ].slice(-120);
           if (typeof window !== 'undefined') {
             try {
               window.sessionStorage.setItem(
@@ -2222,7 +2213,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                     className="h-4 w-4 rounded accent-amber-500"
                   />
                   <span>
-                    تشغيل الوضع المبسط (12 قضية مكتوبة بدون ذكاء اصطناعي — ردود مبرمجة حسب نوع السؤال لتجربة سريعة أو توفير الحصة)
+                    تشغيل الوضع المبسط (24 قضية مكتوبة بدون ذكاء اصطناعي — ردود مبرمجة حسب نوع السؤال لتجربة سريعة أو توفير الحصة)
                   </span>
                 </label>
               )}
@@ -2232,20 +2223,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   role="alert"
                   className="mb-4 space-y-3 rounded-2xl border-2 border-amber-500/50 bg-amber-950/35 p-4 text-xs"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-black text-amber-300">
-                      {aiUnavailablePrompt.isRateLimited
-                        ? 'حد طلبات الذكاء الاصطناعي (429)'
-                        : 'تنبيه جاهزية الذكاء الاصطناعي'}
-                    </span>
-                    {rateLimitSeconds > 0 && (
-                      <span
-                        data-testid="rate-limit-countdown"
-                        className="rounded-full border border-amber-400/40 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-200"
-                      >
-                        الانتظار: {rateLimitSeconds}ث
-                      </span>
-                    )}
+                  <div className="font-black text-amber-300">
+                    تنبيه جاهزية الذكاء الاصطناعي
                   </div>
                   <p className="leading-relaxed text-amber-100">
                     {aiUnavailablePrompt.messageAr}
@@ -2253,32 +2232,28 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setRateLimitSeconds(0);
+                      onClick={() =>
                         void requestAndStartCase({
                           overrideSeed: aiUnavailablePrompt.overrideSeed,
                           forceFallbackOverride: true,
                           skipReadinessCheck: true,
-                        });
-                      }}
+                        })
+                      }
                       className="ebi-btn-amber rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-black text-slate-950"
                     >
                       كمّل بقضية احتياطية دلوقتي
                     </button>
                     <button
                       type="button"
-                      disabled={rateLimitSeconds > 0}
                       onClick={() =>
                         void requestAndStartCase({
                           overrideSeed: aiUnavailablePrompt.overrideSeed,
                           bypassCache: true,
                         })
                       }
-                      className="rounded-xl border border-amber-400/40 bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-55"
+                      className="rounded-xl border border-amber-400/40 bg-slate-900 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-slate-800"
                     >
-                      {rateLimitSeconds > 0
-                        ? `استنّى (${rateLimitSeconds}ث)`
-                        : 'استنّى وحاول بالذكاء الاصطناعي تاني'}
+                      استنّى وحاول بالذكاء الاصطناعي تاني
                     </button>
                     <button
                       type="button"

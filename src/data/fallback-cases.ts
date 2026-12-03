@@ -6,8 +6,9 @@ import type {
   GeneratedCase,
 } from '@/types/cases';
 import type { CaseCategory, EgyptianSetting } from '@/types/game';
+import { OFFLINE_FALLBACK_CASES_EXTRA } from './fallback-cases-extra';
 
-interface RawFallbackSuspect {
+export interface RawFallbackSuspect {
   id: string;
   name: string;
   role: string;
@@ -19,7 +20,7 @@ interface RawFallbackSuspect {
   telltaleFlaw: string;
 }
 
-interface RawFallbackCase {
+export interface RawFallbackCase {
   id: string;
   setting: Exclude<EgyptianSetting, 'random'>;
   settingLabel: string;
@@ -2316,6 +2317,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
       trickExplanation: 'بصمة وأثر مادي في القفل + استنساخ مفتاح بطبعة صابون وتزييف حجة عمل مسائي.',
     },
   },
+  ...OFFLINE_FALLBACK_CASES_EXTRA,
 ];
 
 const EXTRA_EGYPTIAN_SUSPECTS_POOL: Array<Omit<RawFallbackSuspect, 'id'>> = [
@@ -2413,13 +2415,37 @@ const SUPPLEMENTARY_WITNESSES_POOL = [
 
 function extractSuspectNameTokens(fullName: string): string[] {
   const cleaned = fullName.replace(/["«»]/g, '').trim();
-  const honorifics = new Set(['عم', 'طنط', 'الحاج', 'الشيخ', 'القبطان', 'الأستاذ', 'د.', 'د']);
+  const honorifics = new Set([
+    'عم',
+    'طنط',
+    'الحاج',
+    'الشيخ',
+    'القبطان',
+    'قبطان',
+    'الأستاذ',
+    'أستاذ',
+    'الدكتور',
+    'دكتور',
+    'المهندس',
+    'مهندس',
+    'الكابتن',
+    'كابتن',
+    'المعلم',
+    'الأسطى',
+    'د.',
+    'د',
+  ]);
   const tokens = cleaned
     .split(/\s+/)
-    .filter((t) => t.length >= 3 && !honorifics.has(t));
-  // Prefer full phrase and primary first/given name (e.g. "عادل السباك" and "عادل")
+    .filter((t) => t.length >= 2 && !honorifics.has(t));
+  // Treat compound Arabic given names ("عبد الله", "أبو الفضل", "منة الله", "سيف الدين") as a unit
+  const compoundPrefixes = new Set(['عبد', 'أبو', 'ابو', 'ام', 'أم']);
+  const firstUnit =
+    tokens[0] && tokens[1] && (compoundPrefixes.has(tokens[0]) || tokens[1] === 'الله' || tokens[1] === 'الدين')
+      ? `${tokens[0]} ${tokens[1]}`
+      : tokens[0];
   const variants = new Set<string>([cleaned]);
-  if (tokens[0]) variants.add(tokens[0]);
+  if (firstUnit && firstUnit.length >= 3) variants.add(firstUnit);
   return Array.from(variants).sort((a, b) => b.length - a.length);
 }
 
@@ -2434,6 +2460,15 @@ function sanitizeTextFromOmittedSuspects(
     }
   }
   return out;
+}
+
+function fisherYatesShuffle<T>(items: readonly T[], rng: () => number): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }
 
 function scaleAndEnrichOfflineClues(params: {
@@ -2514,7 +2549,7 @@ function scaleAndEnrichOfflineClues(params: {
     culpritConnection: `يعزز كشف الثغرة الزمنية الخاصة بـ ${culprit.name}.`,
   });
 
-  const orderedExtras = [...dynamicExtras].sort(() => rng() - 0.5);
+  const orderedExtras = fisherYatesShuffle(dynamicExtras, rng);
   for (const extra of orderedExtras) {
     if (clues.length >= desiredCluesCount) break;
     if (usedTitles.has(extra.title.trim()) || usedDescriptions.has(extra.description.trim())) {
@@ -2532,7 +2567,7 @@ function scaleAndEnrichOfflineClues(params: {
 }
 
 /**
- * Selects and adapts one of the 12 handcrafted offline Egyptian fallback cases
+ * Selects and adapts one of the 24+ handcrafted offline Egyptian fallback cases
  * to match the requested suspect count (3..12), category banner, and seed,
  * avoiding session repeats via `excludeCaseIds`, guaranteeing named Egyptian witnesses
  * (zero "الشاهد رقم X"), and scaling clues to at least `max(5, suspectCount - 2)`.
@@ -2546,12 +2581,16 @@ export function buildFallbackCase(params: {
   fallbackReason?: string;
 }): GeneratedCase {
   const rng = createSeededRng(params.seed);
+  // Warm up PRNG slightly so seeds with shared prefixes (e.g. "EBI-...") spread uniformly on first draw
+  for (let w = 0; w < 6; w += 1) {
+    rng();
+  }
   const targetSuspectCount = clampSuspectCount(params.suspectCount);
   const difficulty = computeDifficultyProfile(targetSuspectCount);
   const minRequiredClues = Math.max(5, targetSuspectCount - 2);
   const desiredCluesCount = Math.max(minRequiredClues, difficulty.cluesCount);
 
-  // Track exact 12-case cycle state so NO case repeats before all 12 finish,
+  // Track exact N-case cycle state so NO case repeats before all N finish,
   // and once a cycle completes, start a new cycle with a fresh shuffled order.
   const validIds = new Set(OFFLINE_FALLBACK_CASES.map((c) => c.id));
   const currentCycleUsed = new Set<string>();
@@ -2585,21 +2624,22 @@ export function buildFallbackCase(params: {
     cycleNumber > 0
       ? createSeededRng(`${params.seed}:cycle:${cycleNumber}`)
       : rng;
+  if (cycleNumber > 0) {
+    for (let w = 0; w < 6; w += 1) {
+      cycleRng();
+    }
+  }
 
   let template: RawFallbackCase;
   if (params.egyptianSetting !== 'random') {
     const settingUnplayed = unplayedPool.filter(
       (c) => c.setting === params.egyptianSetting,
     );
-    if (settingUnplayed.length > 0) {
-      template = settingUnplayed[0];
-    } else {
-      // Never repeat a played case just to satisfy setting; finish all 12 in shuffled order first
-      const shuffledRest = [...unplayedPool].sort(() => cycleRng() - 0.5);
-      template = shuffledRest[0];
-    }
+    const candidatePool = settingUnplayed.length > 0 ? settingUnplayed : unplayedPool;
+    const shuffledCandidates = fisherYatesShuffle(candidatePool, cycleRng);
+    template = shuffledCandidates[0];
   } else {
-    const shuffledPool = [...unplayedPool].sort(() => cycleRng() - 0.5);
+    const shuffledPool = fisherYatesShuffle(unplayedPool, cycleRng);
     template = shuffledPool[0];
   }
 
@@ -2655,8 +2695,8 @@ export function buildFallbackCase(params: {
     });
   }
 
-  // Deterministic shuffle based on seed so culprit isn't always first
-  const shuffled = [...selectedRaw].sort(() => rng() - 0.5);
+  // Deterministic Fisher-Yates shuffle based on seed so culprit isn't always first
+  const shuffled = fisherYatesShuffle(selectedRaw, rng);
 
   const suspects: CaseSuspect[] = shuffled.map((s) => ({
     ...s,
