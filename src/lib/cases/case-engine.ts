@@ -43,6 +43,7 @@ export type LlmCaller = <T>(
 interface RawAiCasePayload {
   settingLabel?: string;
   title?: string;
+  victim?: string;
   incidentSummary?: string;
   trickName?: string;
   suspects?: Array<{
@@ -87,6 +88,28 @@ interface RawVerifierPayload {
 }
 
 const MAX_GENERATION_ATTEMPTS = 2;
+
+const HISTORICAL_VICTIM_LABELS: Record<string, string> = {
+  'IN-02': 'ضحية مجهولة الهوية في سيارة فؤاد',
+  'IN-03': 'زوجة رضا صاحب المصنع',
+  'IN-04': 'الدائن نبيل',
+  'IN-05': 'السيدات ضحايا الاحتيال',
+  'IN-06': 'العالم جامع التحف',
+  'IN-08': 'التاجر وزوجته',
+  'IN-10': 'المستكشفون ومشترو المخطوطات',
+};
+
+function inferVictimFromSummary(summary: string): string | undefined {
+  if (!summary) return undefined;
+  const titledMatch = summary.match(
+    /(?:الحاج|المعلم|الدكتور|د\.|الأستاذ|المهندس|الرسام|العروسة|العمدة|الشيخ|رجل الأعمال)\s+["«]?([\u0600-\u06FF]+(?:\s+[\u0600-\u06FF]+)?)["»]?/,
+  );
+  if (titledMatch) {
+    return titledMatch[0].replace(/["«»]/g, '').trim();
+  }
+  const quotedMatch = summary.match(/["«]([\u0600-\u06FF\s]{3,32})["»]/);
+  return quotedMatch ? quotedMatch[1].trim() : undefined;
+}
 
 function normalizeClues(rawClues: RawAiCasePayload['clues']): CaseClue[] {
   return (rawClues ?? []).map((c, idx) => {
@@ -664,6 +687,7 @@ export function adaptHistoricalCaseOffline(params: {
     bannerText: 'مستوحاة من قضية حقيقية قديمة، الأسماء متغيرة',
     settingLabel: `${params.record.country} (${params.record.year})`,
     title: `ملف أرشيفي (${params.record.year}): ${params.record.category}`,
+    victim: HISTORICAL_VICTIM_LABELS[params.record.id],
     incidentSummary: `${params.record.summary_ar} (${params.record.name_note}).`,
     trickId: params.record.trick_id,
     trickName: params.record.trick_ar,
@@ -851,6 +875,7 @@ export async function generateOrLoadCase(
         bannerText: 'مستوحاة من قضية حقيقية قديمة، الأسماء متغيرة',
         settingLabel: `${chosenRecord.country} (${chosenRecord.year})`,
         title: data.title?.trim() || `ملف تاريخي (${chosenRecord.year}): ${chosenRecord.category}`,
+        victim: HISTORICAL_VICTIM_LABELS[chosenRecord.id],
         incidentSummary: `${chosenRecord.summary_ar} (${chosenRecord.name_note}).`,
         trickId: chosenRecord.trick_id,
         trickName: chosenRecord.trick_ar,
@@ -910,17 +935,18 @@ export async function generateOrLoadCase(
 
   // --- Mode A (`fictional`) & Mode C (`inspired_by_real`) ---
   if (!providersAvailable || params.forceFallback) {
+    const fallbackReason =
+      params.fallbackReasonOverride ??
+      (params.forceFallback
+        ? undefined
+        : 'مفيش مفتاح Gemini أو Groq في .env — شغالين بالوضع الاحتياطي.');
     const fb = buildFallbackCase({
       seed: cleanSeed,
       category: params.category,
       egyptianSetting: params.egyptianSetting,
       suspectCount,
       excludeCaseIds: params.excludeCaseIds,
-      fallbackReason:
-        params.fallbackReasonOverride ??
-        (params.forceFallback
-          ? 'تم تشغيل الوضع الاحتياطي بدون AI.'
-          : 'مفيش مفتاح Gemini أو Groq في .env — شغالين بالوضع الاحتياطي.'),
+      fallbackReason,
     });
     setCachedCase(cacheKey, fb);
     return fb;
@@ -1001,6 +1027,9 @@ export async function generateOrLoadCase(
             : 'قضية خيالية — أجواء مصرية',
         settingLabel: data.settingLabel?.trim() || 'موقع مصري',
         title: data.title?.trim() || 'قضية غامضة في EBI',
+        victim:
+          data.victim?.trim() ||
+          inferVictimFromSummary(data.incidentSummary?.trim() || ''),
         incidentSummary: data.incidentSummary?.trim() || '',
         trickId: primaryTrick.id,
         trickName: data.trickName?.trim() || primaryTrick.name,

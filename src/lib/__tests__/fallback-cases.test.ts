@@ -377,7 +377,23 @@ describe('Items 3-5 & 7 + Expansion: 24+ offline cases, uniform first pick, non-
       expect(serialized, `${template.id} typo تمويه الريح`).not.toContain('تمويه الريح');
       expect(serialized, `${template.id} typo أطباع`).not.toContain('أطباع الحلويات');
       expect(serialized, `${template.id} unnamed victim`).toMatch(/["«][^"»]{2,}["»]/);
+      expect(template.victim?.trim().length, `${template.id} missing victim field`).toBeGreaterThanOrEqual(4);
+      expect(template.victim, `${template.id} generic victim`).not.toBe('البروفيسور');
     }
+
+    const downtown16 = buildFallbackCase({
+      seed: 'CHECK-DT16',
+      category: 'fictional',
+      egyptianSetting: 'wust_elbalad',
+      suspectCount: 8,
+      excludeCaseIds: OFFLINE_FALLBACK_CASES.filter((c) => c.id !== 'FB-DOWNTOWN-16').map(
+        (c) => c.id,
+      ),
+    });
+    expect(downtown16.victim).toBe('الدكتور شكري المنياوي');
+    expect(JSON.stringify(downtown16)).not.toContain('البروفيسور');
+    expect(downtown16.generationMeta.verifierConclusion).toBe('');
+    expect(downtown16.generationMeta.verifierConclusion).not.toContain('تم فحص التناسق');
 
     const fb = buildFallbackCase({
       seed: 'GENDER-CHECK-13',

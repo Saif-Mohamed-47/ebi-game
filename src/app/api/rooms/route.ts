@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
+  MAX_ROOM_PLAYERS,
+  appendPlayerTheory,
   castPlayerVote,
   createInitialRoomState,
+  mergeTheoriesById,
   removePlayerFromRoom,
   startVotingPhase,
   updateRoomSettings,
@@ -29,12 +32,35 @@ import {
 import type {
   AvatarConfig,
   AvatarExpression,
+  PlayerTheory,
   RoomPhase,
   RoomSettings,
   RoomState,
 } from '@/types/game';
 
 export const dynamic = 'force-dynamic';
+
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+const roomMutationLocks = new Map<string, Promise<unknown>>();
+
+async function withRoomLock<T>(code: string, task: () => Promise<T>): Promise<T> {
+  const prev = roomMutationLocks.get(code) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => gate);
+  roomMutationLocks.set(code, chained);
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (roomMutationLocks.get(code) === chained) {
+      roomMutationLocks.delete(code);
+    }
+  }
+}
 
 const BAD_CODE_WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_BAD_CODE_ATTEMPTS_PER_MIN = 10;
@@ -70,6 +96,7 @@ function scrubRoomActiveCaseIfNeeded(
       bannerText: ac.bannerText,
       settingLabel: ac.settingLabel,
       title: ac.title,
+      victim: ac.victim,
       incidentSummary: ac.incidentSummary,
       suspectCount: ac.suspectCount,
       difficulty: ac.difficulty,
@@ -91,7 +118,9 @@ function scrubRoomActiveCaseIfNeeded(
       discussionPrompts: ac.discussionPrompts,
       generationMeta: {
         ...ac.generationMeta,
-        verifierConclusion: 'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.',
+        verifierConclusion: ac.generationMeta.verifiedByAi
+          ? 'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.'
+          : '',
       },
     },
   };
@@ -166,10 +195,13 @@ export async function GET(req: NextRequest) {
   const allowSolution =
     entry.votingClosed && entry.room.phase === 'reveal';
 
-  return NextResponse.json({
-    ok: true,
-    room: scrubRoomActiveCaseIfNeeded(entry.room, allowSolution),
-  });
+  return NextResponse.json(
+    {
+      ok: true,
+      room: scrubRoomActiveCaseIfNeeded(entry.room, allowSolution),
+    },
+    { headers: NO_STORE_HEADERS },
+  );
 }
 
 interface RoomsPostBody {
@@ -181,6 +213,7 @@ interface RoomsPostBody {
     | 'kick_player'
     | 'update_settings'
     | 'advance_phase'
+    | 'append_theory'
     | 'start_voting'
     | 'cast_vote'
     | 'close_voting';
@@ -207,6 +240,16 @@ interface RoomsPostBody {
   blockedVoterIds?: string[];
   votesCount?: number;
   eligibleVotersCount?: number;
+  theory?: {
+    id?: string;
+    playerId?: string;
+    playerName?: string;
+    playerAvatar?: AvatarConfig;
+    suspectedId?: string;
+    suspectedName?: string;
+    theoryText?: string;
+    timestamp?: number;
+  };
 }
 
 export async function POST(req: NextRequest) {
@@ -310,6 +353,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, error: 'اسم اللاعب ومعرّفه مطلوبين للدخول.' },
         { status: 400 },
+      );
+    }
+
+    // Enforce maximum 12 players per room
+    const alreadyInRoom = existing.players.some((p) => p.id === cleanPlayerId);
+    if (!alreadyInRoom && existing.players.length >= MAX_ROOM_PLAYERS) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `الغرفة مكتملة (الحد الأقصى ${MAX_ROOM_PLAYERS} لاعباً).`,
+        },
+        { status: 409, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -423,10 +478,28 @@ export async function POST(req: NextRequest) {
         if (idx === -1) mergedVotes.push(v);
       }
 
+      const sameCase =
+        existing.activeCase?.id &&
+        incoming.activeCase?.id &&
+        existing.activeCase.id === incoming.activeCase.id;
+      const mergedTheories =
+        sameCase && incoming.phase !== 'lobby'
+          ? mergeTheoriesById(
+              existing.investigation?.theories ?? [],
+              incoming.investigation?.theories ?? [],
+            )
+          : incoming.investigation?.theories ?? [];
+
       const merged: RoomState = {
         ...incoming,
         hostId: existing.hostId,
         players: mergedPlayers,
+        investigation: incoming.investigation
+          ? {
+              ...incoming.investigation,
+              theories: mergedTheories,
+            }
+          : existing.investigation ?? null,
         voting:
           incoming.voting || existing.voting
             ? {
@@ -572,6 +645,103 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       room: scrubRoomActiveCaseIfNeeded(updated, false),
+    });
+  }
+
+  // 5b) APPEND THEORY: concurrent-safe append-only discussion theory record with unique id + timestamp
+  if (body.action === 'append_theory' && body.theory) {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح لإضافة نظرية.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const cleanTheoryText = body.theory.theoryText?.trim().slice(0, 400);
+    if (!cleanTheoryText || cleanTheoryText.length < 5) {
+      return NextResponse.json(
+        { ok: false, error: 'اكتب النظرية (5 حروف على الأقل).' },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
+          },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const latestRoom = latestEntry.room;
+      const canActForSinglePhone =
+        latestRoom.settings.mode === 'single_phone' && verified.isHost;
+      const requestedAuthorId = body.theory?.playerId?.trim() || verified.playerId;
+
+      if (requestedAuthorId !== verified.playerId && !canActForSinglePhone) {
+        return NextResponse.json(
+          { ok: false, error: 'ممنوع إرسال نظرية باسم لاعب تاني.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const authorPlayer = latestRoom.players.find(
+        (p) => p.id === requestedAuthorId,
+      );
+      if (!authorPlayer) {
+        return NextResponse.json(
+          { ok: false, error: 'اللاعب مش موجود في الغرفة.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const theoryPayload: Omit<PlayerTheory, 'id' | 'timestamp' | 'updatedAt'> & {
+        id?: string;
+        timestamp?: number;
+      } = {
+        id: body.theory?.id?.trim() || crypto.randomUUID(),
+        playerId: authorPlayer.id,
+        playerName: authorPlayer.name,
+        playerAvatar: authorPlayer.avatar,
+        suspectedId: body.theory?.suspectedId,
+        suspectedName: body.theory?.suspectedName,
+        theoryText: cleanTheoryText,
+        timestamp:
+          typeof body.theory?.timestamp === 'number' &&
+          Number.isFinite(body.theory.timestamp)
+            ? body.theory.timestamp
+            : now,
+      };
+
+      const updated = appendPlayerTheory(latestRoom, theoryPayload, now);
+      await setStoredRoom(
+        code,
+        {
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: latestEntry.votingStartedAt,
+          votingClosed: latestEntry.votingClosed,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          theory:
+            updated.investigation?.theories.find(
+              (t) => t.id === theoryPayload.id,
+            ) ?? null,
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
     });
   }
 
@@ -812,6 +982,103 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       room: scrubRoomActiveCaseIfNeeded(updated, false),
+    });
+  }
+
+  // 5b) APPEND THEORY: concurrent-safe append-only discussion theory record with unique id + timestamp
+  if (body.action === 'append_theory' && body.theory) {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح لإضافة نظرية.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const cleanTheoryText = body.theory.theoryText?.trim().slice(0, 400);
+    if (!cleanTheoryText || cleanTheoryText.length < 5) {
+      return NextResponse.json(
+        { ok: false, error: 'اكتب النظرية (5 حروف على الأقل).' },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
+          },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const latestRoom = latestEntry.room;
+      const canActForSinglePhone =
+        latestRoom.settings.mode === 'single_phone' && verified.isHost;
+      const requestedAuthorId = body.theory?.playerId?.trim() || verified.playerId;
+
+      if (requestedAuthorId !== verified.playerId && !canActForSinglePhone) {
+        return NextResponse.json(
+          { ok: false, error: 'ممنوع إرسال نظرية باسم لاعب تاني.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const authorPlayer = latestRoom.players.find(
+        (p) => p.id === requestedAuthorId,
+      );
+      if (!authorPlayer) {
+        return NextResponse.json(
+          { ok: false, error: 'اللاعب مش موجود في الغرفة.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const theoryPayload: Omit<PlayerTheory, 'id' | 'timestamp' | 'updatedAt'> & {
+        id?: string;
+        timestamp?: number;
+      } = {
+        id: body.theory?.id?.trim() || crypto.randomUUID(),
+        playerId: authorPlayer.id,
+        playerName: authorPlayer.name,
+        playerAvatar: authorPlayer.avatar,
+        suspectedId: body.theory?.suspectedId,
+        suspectedName: body.theory?.suspectedName,
+        theoryText: cleanTheoryText,
+        timestamp:
+          typeof body.theory?.timestamp === 'number' &&
+          Number.isFinite(body.theory.timestamp)
+            ? body.theory.timestamp
+            : now,
+      };
+
+      const updated = appendPlayerTheory(latestRoom, theoryPayload, now);
+      await setStoredRoom(
+        code,
+        {
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: latestEntry.votingStartedAt,
+          votingClosed: latestEntry.votingClosed,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          theory:
+            updated.investigation?.theories.find(
+              (t) => t.id === theoryPayload.id,
+            ) ?? null,
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
     });
   }
 

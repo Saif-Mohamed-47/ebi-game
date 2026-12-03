@@ -38,6 +38,7 @@ export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
     bannerText: fullCase.bannerText,
     settingLabel: fullCase.settingLabel,
     title: fullCase.title,
+    victim: fullCase.victim,
     incidentSummary: fullCase.incidentSummary,
     suspectCount: fullCase.suspectCount,
     difficulty: fullCase.difficulty,
@@ -47,7 +48,9 @@ export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
     generationMeta: {
       mode: fullCase.generationMeta.mode,
       verifiedByAi: fullCase.generationMeta.verifiedByAi,
-      verifierConclusion: 'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.',
+      verifierConclusion: fullCase.generationMeta.verifiedByAi
+        ? 'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.'
+        : '',
       attempts: fullCase.generationMeta.attempts,
       cached: fullCase.generationMeta.cached,
       fallbackReason: fullCase.generationMeta.fallbackReason,
@@ -105,6 +108,7 @@ export function mergeRevealIntoCase(
     bannerText: publicCase.bannerText,
     settingLabel: publicCase.settingLabel,
     title: publicCase.title,
+    victim: publicCase.victim,
     incidentSummary: publicCase.incidentSummary,
     trickId: reveal.trickId,
     trickName: reveal.trickName,

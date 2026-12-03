@@ -8,14 +8,15 @@ import {
 } from '@/lib/security/storage-cleanup';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { GeneratedCase } from '@/types/cases';
-import type { ConnectionStatus, Player, RoomState, TransportMode } from '@/types/game';
+import type { ConnectionStatus, Player, PlayerTheory, RoomState, TransportMode } from '@/types/game';
 
 export type RoomWireMessage =
   | { type: 'room:state'; room: RoomState; senderId: string }
   | { type: 'room:request_sync'; senderId: string }
   | { type: 'player:upsert'; player: Omit<Player, 'isHost' | 'joinedAt'>; senderId: string }
   | { type: 'player:leave'; playerId: string; senderId: string }
-  | { type: 'player:toggle_ready'; playerId: string; senderId: string };
+  | { type: 'player:toggle_ready'; playerId: string; senderId: string }
+  | { type: 'theory:append'; theory: PlayerTheory; senderId: string };
 
 export interface RoomTransportOptions {
   code: string;
@@ -201,13 +202,19 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
     bc.postMessage({ type: 'room:request_sync', senderId: localPlayerId } satisfies RoomWireMessage);
   }
 
+  const computeRoomStateHash = (r: RoomState): string => {
+    const theories = r.investigation?.theories ?? [];
+    const lastTheoryId = theories[theories.length - 1]?.id ?? '';
+    return `${r.updatedAt}:${r.players.length}:${r.phase}:${r.hostId}:${r.voting?.votes?.length ?? 0}:${r.interrogation?.messages?.length ?? 0}:${theories.length}:${lastTheoryId}`;
+  };
+
   const pollServerRoom = async () => {
     if (disposed) return;
     const token = getRoomToken?.() ?? null;
     if (!token) return;
     const serverRoom = await fetchRoomFromLocalServer(code, token);
     if (disposed || !serverRoom) return;
-    const hash = `${serverRoom.updatedAt}:${serverRoom.players.length}:${serverRoom.phase}:${serverRoom.hostId}:${serverRoom.voting?.votes?.length ?? 0}:${serverRoom.interrogation?.messages?.length ?? 0}`;
+    const hash = computeRoomStateHash(serverRoom);
     if (hash !== lastSeenHash) {
       lastSeenHash = hash;
       onMessage({
@@ -242,7 +249,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
         if (msg.type === 'room:state') {
           bc?.postMessage(msg);
           if (!token) return;
-          lastSeenHash = `${msg.room.updatedAt}:${msg.room.players.length}:${msg.room.phase}:${msg.room.hostId}:${msg.room.voting?.votes?.length ?? 0}:${msg.room.interrogation?.messages?.length ?? 0}`;
+          lastSeenHash = computeRoomStateHash(msg.room);
           await fetch('/api/rooms', {
             method: 'POST',
             headers: {

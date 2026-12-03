@@ -156,8 +156,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
             </div>
           </div>
 
-          {(caseData.generationMeta.fallbackReason ||
-            caseData.generationMeta.mode === 'offline_fallback') && (
+          {caseData.generationMeta.fallbackReason && (
             <div className="mb-4 flex items-start gap-2.5 rounded-2xl border-2 border-amber-500/50 bg-amber-950/50 px-4 py-3 text-xs font-bold text-amber-100 shadow-lg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
               <div className="space-y-0.5">
@@ -167,8 +166,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                     : 'تنبيه حول توليد القضية'}
                 </div>
                 <p className="font-semibold text-amber-100/90">
-                  {caseData.generationMeta.fallbackReason ||
-                    'هذه القضية تعمل حالياً من بنك القضايا الاحتياطية المكتوبة يدوياً.'}
+                  {caseData.generationMeta.fallbackReason}
                 </p>
               </div>
             </div>
@@ -180,6 +178,11 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                 <MapPin className="h-3.5 w-3.5" />
                 {caseData.settingLabel}
               </span>
+              {caseData.victim && (
+                <span className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-red-200">
+                  الضحية / صاحب البلاغ: {caseData.victim}
+                </span>
+              )}
               <span className="rounded-lg bg-slate-900 px-2.5 py-1 text-slate-300">
                 الصعوبة: {caseData.difficulty.levelLabel} ({caseData.suspectCount} مشتبه فيهم)
               </span>
@@ -398,18 +401,21 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
-                <div className="flex items-center gap-1.5 font-bold text-emerald-300">
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>نتيجة التحقق المنطقي</span>
-                </div>
-                <p className="mt-1 text-slate-200">
-                  {caseData.generationMeta.verifierConclusion}
-                </p>
-                <p className="mt-1 text-slate-400">
-                  عدد المحاولات: {caseData.generationMeta.attempts}
-                </p>
-              </div>
+              {caseData.generationMeta.verifiedByAi &&
+                caseData.generationMeta.verifierConclusion && (
+                  <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
+                    <div className="flex items-center gap-1.5 font-bold text-emerald-300">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>نتيجة التحقق المنطقي</span>
+                    </div>
+                    <p className="mt-1 text-slate-200">
+                      {caseData.generationMeta.verifierConclusion}
+                    </p>
+                    <p className="mt-1 text-slate-400">
+                      عدد المحاولات: {caseData.generationMeta.attempts}
+                    </p>
+                  </div>
+                )}
             </div>
 
             <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-3.5">

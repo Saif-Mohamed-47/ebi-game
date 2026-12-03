@@ -25,6 +25,7 @@ export interface RawFallbackCase {
   setting: Exclude<EgyptianSetting, 'random'>;
   settingLabel: string;
   title: string;
+  victim: string;
   incidentSummary: string;
   trickId: string;
   trickName: string;
@@ -49,6 +50,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'ahwa',
     settingLabel: 'قهوة بلدي في باب اللوق',
     title: 'سرقة خزنة القهوجي في ماتش القمة',
+    victim: 'المعلم سيد',
     incidentSummary:
       'أثناء إذاعة ماتش قمة ساخن على قهوة "الكوكب" في باب اللوق، النور قطع 4 دقائق في الدقيقة 88. لما النور رجع، المعلم "سيد" اكتشف إن ظرف الجمعية (180 ألف جنيه) اختفى من درج الكاشير المقفول بمفتاح واحد، وكاميرا المحل اتطفت قبل الماتش بـ 10 دقائق بحجة تصليح السلك.',
     trickId: 'alibi_lie',
@@ -283,6 +285,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'farah',
     settingLabel: 'فرح شعبي في شبرا',
     title: 'لغز الشبكة المختفية في الكوشة',
+    victim: 'العروسة ندى',
     incidentSummary:
       'في فرح شعبي كبير فوق سطح عمارة في شبرا، وسط الزغاريد والدي جي، العروسة "ندى" اكتشفت إن علبة الشبكة الدهب اختفت من شنطة أوضة التجهيز المقفولة، والعلبة الفاضية اتلاقت مرمية في بلكونة الدور التالت مع كوباية عصير مانجا مرمية.',
     trickId: 'drugging',
@@ -517,6 +520,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'yacht_marina',
     settingLabel: 'يخت في مارينا الساحل الشمالي',
     title: 'تزوير عقد الشراكة في عرض البحر',
+    victim: 'رجل الأعمال عزت',
     incidentSummary:
       'على يخت فخم في مارينا، رجل الأعمال "عزت" أعلن إنه هيبيع حصته في الشركة الصبح، لكن أثناء العشاء في عرض البحر اتفاجئ بإن توقيعه موجود على عقد تنازل "مؤرخ بتاريخ قديم" اختفى من خزنة الكابينة الرئيسية اللي ما اتفتحتش غير برقم سري.',
     trickId: 'forged_doc',
@@ -699,6 +703,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'ezba_saeid',
     settingLabel: 'عزبة قديمة في الصعيد',
     title: 'اختفاء صك الأرض من دوار العمدة',
+    victim: 'الحاج زهران',
     incidentSummary:
       'في عزبة عريقة في صعيد مصر، عميد العيلة الحاج "زهران" جمع كبار العيلة في الدوار لتقسيم ميراث قطعة أرض غالية. الصبح بدري لقوا صك الملكية الأصلي مفقود من الصندوق الخشب المقفول، ومفيش حد غريب دخل العزبة اللي عليها غفر طول الليل.',
     trickId: 'physical_trace',
@@ -881,6 +886,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'wust_elbalad',
     settingLabel: 'شقة أثرية في وسط البلد',
     title: 'لوحة الرسام المفقودة في شقة التوفيقية',
+    victim: 'الرسام رأفت',
     incidentSummary:
       'في شقة كلاسيك بسقف عالي في وسط البلد، الرسام المسن "رأفت" استضاف تلاميذه ومعارفه في أمسية لعرض لوحته النادرة قبل بيعها لمتحف. فجأة انطفت الأباجورة الرئيسية واتسمع صوت إزاز اتكسر، ولما فتحوا الكشاف لقوا اللوحة الأصلية اختفت واتحط مكانها نسخة مطبوعة!',
     trickId: 'paper_trail',
@@ -1063,6 +1069,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'ahwa',
     settingLabel: 'قهوة البورصة في محطة الرمل بالإسكندرية',
     title: 'اختفاء دفتر الديون في قهوة البورصة',
+    victim: 'الحاج مختار',
     incidentSummary:
       'في قعدة حسابات ليلية على قهوة البورصة بالإسكندرية، تاجر الأقمشة الحاج "مختار" ساب دفتر الكمبيالات بتاعه في شنطة جلد جنب الكرسي ودخل الحمام دقيقتين، ولما رجع لقى السوستة مقفولة والدفتر اختفى وسط زحمة الطاولة وفرصة قطع الشبكة بالشارع.',
     trickId: 'paper_trail',
@@ -1252,6 +1259,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'farah',
     settingLabel: 'قاعة أفراح مطلة على النيل في المنيل',
     title: 'سرقة عُهدة النقوط وقت تقطيع التورتة',
+    victim: 'العريس حسام والحاج صلاح',
     incidentSummary:
       'في فرح عائلي في قاعة بالمنيل للعريس "حسام" ووالده الحاج "صلاح"، لحظة إطفاء الأنوار وتقديم التورتة لمدة 3 دقايق، ظرف النقوط الكبير (110 آلاف جنيه) اختفى من درج مكتب استقبال القاعة واتساب مكانه ظرف متدبس شبهه جواه أوراق دعاية.',
     trickId: 'alibi_lie',
@@ -1431,6 +1439,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'yacht_marina',
     settingLabel: 'يخت خاص في مارينا الجونة بالبحر الأحمر',
     title: 'سرقة العقد الماسي في سهرة يخت الجونة',
+    victim: 'ياسمين',
     incidentSummary:
       'خلال رحلة مسائية في الجونة للاحتفال بتأسيس شركة سياحة، العقد الماسي المعروض في الصندوق الزجاجي لصاحبة اليخت "ياسمين" اختفى بعد ما جرس إنذار المحرك ضرب لمدة دقيقتين والحارس نام فجأة على الكرسي.',
     trickId: 'drugging',
@@ -1610,6 +1619,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'ezba_saeid',
     settingLabel: 'عزبة بساتين المانجو في المنيا',
     title: 'تسميم خزان السماد وحرق محصول العزبة',
+    victim: 'المهندس عصام عبد الرازق',
     incidentSummary:
       'في عزبة مشهورة بزراعة المانجو بالمنيا يملكها المهندس "عصام عبد الرازق"، الصبح اكتشف صاحبها والعاملون إن خزان الري الرئيسي اتخلط بمبيد عشبي حارق دمّر نص المحصول قبل التصدير، وبوابة المخزن الخلفي مفتوحة بدون كسر وكاميرا البوابة مفصولة.',
     trickId: 'physical_trace',
@@ -1788,6 +1798,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'wust_elbalad',
     settingLabel: 'مكتبة تراثية عريقة في شارع قصر النيل بوسط البلد',
     title: 'سرقة المخطوط النادر في ليلة المطر',
+    victim: 'الأستاذ شوقي فريد',
     incidentSummary:
       'في مكتبة تراثية مغلقة في وسط البلد يملكها الأستاذ "شوقي فريد" وقت أمطار غزيرة، مخطوط نادر معروض جوه فترينة زجاجية مقفولة اختفى، والزوار اكتشفوا الصبح إن ساعة الحائط الأثرية في المكتبة متأخرة 40 دقيقة عشان تغطي وقت الخروج.',
     trickId: 'forged_doc',
@@ -1966,6 +1977,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'wust_elbalad',
     settingLabel: 'قاعة مزاد خيري في فندق الزمالك',
     title: 'اختلاس صندوق تبرعات مزاد الخيرية',
+    victim: 'الدكتور حامد توفيق',
     incidentSummary:
       'في ختام مزاد خيري لجمعية أثرية بفندق في الزمالك بإدارة الدكتور "حامد توفيق"، التبرعات الكاش والشيكات اتقفلت في شنطة مشفّرة، بس لما المراجع جه يفرغها بعد ساعة لقاها فاضية تماماً والتشفير متغيرش ولا اتكسر!',
     trickId: 'paper_trail',
@@ -2144,6 +2156,7 @@ export const OFFLINE_FALLBACK_CASES: RawFallbackCase[] = [
     setting: 'ahwa',
     settingLabel: 'قهوة تجار الجملة بسوق العتبة',
     title: 'لغز مفتاح مخزن الجملة في قهوة العتبة',
+    victim: 'الحاج عمران',
     incidentSummary:
       'في قهوة تجار العتبة الصبح، التاجر الحاج "عمران" ساب سلسلة مفاتيحه على الترابيزة دقيقة يرد على مكالمة، وبليل اتسرق مخزن البضاعة الغالية بتاعه من غير أي كسر في القفل الحديدي الكبير، ولا نسخة مفتاح ضاعت!',
     trickId: 'fingerprint',
@@ -2765,6 +2778,7 @@ export function buildFallbackCase(params: {
     bannerText,
     settingLabel: template.settingLabel,
     title: template.title,
+    victim: template.victim,
     incidentSummary: template.incidentSummary,
     trickId: template.trickId,
     trickName: template.trickName,
@@ -2784,7 +2798,7 @@ export function buildFallbackCase(params: {
     generationMeta: {
       mode: 'offline_fallback',
       verifiedByAi: false,
-      verifierConclusion: 'قضية احتياطية مكتوبة ومراجعة منطقياً يدوياً.',
+      verifierConclusion: '',
       attempts: 1,
       cached: false,
       fallbackReason: params.fallbackReason,

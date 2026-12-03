@@ -1212,4 +1212,131 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       vi.restoreAllMocks();
     }
   });
+
+  it('enforces Cache-Control: no-store on GET /api/rooms, 12-player cap with Arabic message, safe /api/ai/status output, and concurrent append_theory', async () => {
+    const origEnv = { ...process.env };
+    const origFetch = globalThis.fetch;
+
+    try {
+      // Simulate failing GEMINI key -> verify /api/ai/status NEVER leaks model names or failureReason
+      process.env.GEMINI_API_KEY = 'secret-test-key';
+      delete process.env.GROQ_API_KEY;
+      globalThis.fetch = vi.fn(async () => {
+        return new Response('{"error":{"code":429,"message":"quota limit exceeded gemini-3-flash-preview"}}', {
+          status: 429,
+        });
+      }) as typeof fetch;
+
+      const statusRes = await aiStatusRoute(
+        new NextRequest('http://localhost/api/ai/status?refresh=1', {
+          headers: { 'x-forwarded-for': '203.0.113.77' },
+        }),
+      );
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.headers.get('cache-control')).toBe('no-store');
+      const statusJson = (await statusRes.json()) as Record<string, unknown>;
+      expect(statusJson.ready).toBe(false);
+      expect(statusJson.status).toBe('unavailable');
+      expect(statusJson.diagnostics).toBeUndefined();
+      expect(statusJson.failureReason).toBeUndefined();
+      expect(statusJson.activeModel).toBeUndefined();
+      expect(JSON.stringify(statusJson)).not.toContain('gemini-3-flash-preview');
+      expect(JSON.stringify(statusJson)).not.toContain('quota limit exceeded');
+    } finally {
+      process.env = { ...origEnv };
+      globalThis.fetch = origFetch;
+    }
+
+    // 12-player cap + Cache-Control: no-store + concurrent append_theory
+    const code = 'CAPTHY';
+    const hostId = generatePlayerUuid();
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: { id: hostId, name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 1000,
+    });
+    const crRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', { action: 'create', code, room: hostRoom }),
+    );
+    const { roomToken: hostToken } = (await crRes.json()) as { roomToken: string };
+
+    let guestToken = '';
+    for (let i = 2; i <= 12; i += 1) {
+      const jr = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'join',
+          code,
+          player: { id: generatePlayerUuid(), name: `لاعب ${i}`, avatar: DEFAULT_AVATAR_CONFIG },
+        }),
+      );
+      expect(jr.status).toBe(200);
+      if (i === 2) {
+        guestToken = ((await jr.json()) as { roomToken: string }).roomToken;
+      }
+    }
+
+    // 13th player MUST be rejected with Arabic max-12 error
+    const overflowRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'join',
+        code,
+        player: { id: generatePlayerUuid(), name: 'لاعب 13', avatar: DEFAULT_AVATAR_CONFIG },
+      }),
+    );
+    expect(overflowRes.status).toBe(409);
+    const overflowJson = (await overflowRes.json()) as { error?: string };
+    expect(overflowJson.error).toContain('12');
+
+    // Authenticated GET returns Cache-Control: no-store
+    const getAuthRes = await getRoomsRoute(
+      new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+        headers: { 'x-ebi-room-token': hostToken },
+      }),
+    );
+    expect(getAuthRes.status).toBe(200);
+    expect(getAuthRes.headers.get('cache-control')).toBe('no-store');
+
+    // Concurrent append_theory from Host and Guest at the same instant preserves BOTH entries
+    const [r1, r2] = await Promise.all([
+      roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'append_theory',
+          code,
+          roomToken: hostToken,
+          theory: {
+            id: 'conc-host-1',
+            theoryText: 'نظرية المضيف سيف المتزامنة.',
+            timestamp: 9001,
+          },
+        }),
+      ),
+      roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'append_theory',
+          code,
+          roomToken: guestToken,
+          theory: {
+            id: 'conc-guest-1',
+            theoryText: 'نظرية اللاعب الثاني المتزامنة.',
+            timestamp: 9002,
+          },
+        }),
+      ),
+    ]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+
+    const finalGet = await getRoomsRoute(
+      new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+        headers: { 'x-ebi-room-token': guestToken },
+      }),
+    );
+    const finalJson = (await finalGet.json()) as {
+      room: { investigation?: { theories?: Array<{ id: string; theoryText: string }> } };
+    };
+    const ids = (finalJson.room.investigation?.theories ?? []).map((t) => t.id);
+    expect(ids).toContain('conc-host-1');
+    expect(ids).toContain('conc-guest-1');
+  });
 });

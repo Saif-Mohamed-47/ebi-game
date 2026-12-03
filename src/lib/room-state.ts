@@ -388,9 +388,46 @@ export function adjustDiscussionDuration(
   };
 }
 
-export function upsertPlayerTheory(
+function resolveTheoryKey(t: PlayerTheory): string {
+  return t.id?.trim() || `${t.playerId}:${t.timestamp ?? t.updatedAt ?? 0}`;
+}
+
+/**
+ * Merges two theory arrays append-only by unique theory `id` (preserving chronological order).
+ */
+export function mergeTheoriesById(
+  baseList: PlayerTheory[] = [],
+  incomingList: PlayerTheory[] = [],
+): PlayerTheory[] {
+  const byKey = new Map<string, PlayerTheory>();
+  for (const item of [...baseList, ...incomingList]) {
+    if (!item || !item.theoryText?.trim()) continue;
+    const normalized: PlayerTheory = {
+      ...item,
+      id: resolveTheoryKey(item),
+      timestamp: item.timestamp ?? item.updatedAt ?? 0,
+      updatedAt: item.updatedAt ?? item.timestamp ?? 0,
+    };
+    const key = normalized.id;
+    const prev = byKey.get(key);
+    if (!prev || normalized.updatedAt >= prev.updatedAt) {
+      byKey.set(key, normalized);
+    }
+  }
+  return Array.from(byKey.values()).sort(
+    (a, b) => (a.timestamp ?? a.updatedAt) - (b.timestamp ?? b.updatedAt),
+  );
+}
+
+/**
+ * Appends a theory entry with unique `id` and `timestamp` without overwriting other concurrent submissions.
+ */
+export function appendPlayerTheory(
   room: RoomState,
-  theory: Omit<PlayerTheory, 'updatedAt'>,
+  theory: Omit<PlayerTheory, 'id' | 'timestamp' | 'updatedAt'> & {
+    id?: string;
+    timestamp?: number;
+  },
   now: number = Date.now(),
 ): RoomState {
   const currentInv =
@@ -399,15 +436,63 @@ export function upsertPlayerTheory(
   const cleanText = theory.theoryText.trim().slice(0, 400);
   if (!cleanText) return room;
 
-  const nextEntry: PlayerTheory = {
-    ...theory,
+  const ts = theory.timestamp ?? now;
+  const entry: PlayerTheory = {
+    id: theory.id?.trim() || generateId('th'),
+    playerId: theory.playerId,
+    playerName: theory.playerName,
+    playerAvatar: theory.playerAvatar,
+    suspectedId: theory.suspectedId,
+    suspectedName: theory.suspectedName,
     theoryText: cleanText,
-    updatedAt: now,
+    timestamp: ts,
+    updatedAt: ts,
   };
 
+  return {
+    ...room,
+    investigation: {
+      ...currentInv,
+      theories: mergeTheoriesById(currentInv.theories, [entry]),
+    },
+    updatedAt: now,
+  };
+}
+
+export function upsertPlayerTheory(
+  room: RoomState,
+  theory: Omit<PlayerTheory, 'id' | 'timestamp' | 'updatedAt'> & {
+    id?: string;
+    timestamp?: number;
+  },
+  now: number = Date.now(),
+): RoomState {
+  const currentInv =
+    room.investigation ??
+    createInitialInvestigationProgress(room.settings.discussionMinutes);
+  const cleanText = theory.theoryText.trim().slice(0, 400);
+  if (!cleanText) return room;
+
   const existingIdx = currentInv.theories.findIndex(
-    (t) => t.playerId === theory.playerId,
+    (t) =>
+      (theory.id && t.id === theory.id) ||
+      (!theory.id && t.playerId === theory.playerId),
   );
+  const ts = theory.timestamp ?? now;
+  const nextEntry: PlayerTheory = {
+    ...theory,
+    id:
+      theory.id?.trim() ||
+      (existingIdx >= 0 ? currentInv.theories[existingIdx].id : undefined) ||
+      generateId('th'),
+    theoryText: cleanText,
+    timestamp:
+      existingIdx >= 0
+        ? currentInv.theories[existingIdx].timestamp ?? ts
+        : ts,
+    updatedAt: ts,
+  };
+
   const nextTheories =
     existingIdx >= 0
       ? currentInv.theories.map((t, i) => (i === existingIdx ? nextEntry : t))

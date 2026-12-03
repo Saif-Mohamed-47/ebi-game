@@ -14,7 +14,16 @@ import {
   type LlmCaller,
 } from '@/lib/cases/case-engine';
 import { validateGeneratedCaseStructure } from '@/lib/cases/case-validator';
+import {
+  interrogateSuspect,
+  resetInterrogationRuntimeCaches,
+} from '@/lib/interrogation/interrogation-engine';
 import { extractJsonFromText } from '@/lib/llm/provider';
+import {
+  containsCorruptedAiText,
+  containsMidWordDot,
+  containsMixedArabicLatinWord,
+} from '@/lib/security/text-sanitize';
 
 describe('24+ handcrafted offline fallback cases', () => {
   it('includes at least 24 distinct cases across all Egyptian settings and validates across 3, 5, 10, 12 suspects', () => {
@@ -106,6 +115,7 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
           data: {
             settingLabel: 'قهوة بلدي في السيدة',
             title: `قضية المحاولة ${genCount}`,
+            victim: 'الحاج سعيد القهوجي',
             incidentSummary:
               'انقطع النور في القهوة لمدة دقيقتين واختفت ساعة أثرية من جيب صاحب المكان.',
             trickName: 'حجة غياب مزيفة',
@@ -298,6 +308,7 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
         provider: 'groq' as const,
         data: {
           title: 'قضية غير متسقة',
+          victim: 'الأستاذ كريم السالم',
           incidentSummary: 'سرقة حصلت في مكان ما بالليل والمشتبهين كتير.',
           suspects: [
             { id: 's1', name: 'أ', role: 'شريك', alibi: 'في البيت', isCulprit: true },
@@ -353,6 +364,7 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
         data: {
           settingLabel: 'فندق قديم في وسط البلد',
           title: 'سرقة جوهرة المعرض',
+          victim: 'الكونتيسة نادية رفعت',
           incidentSummary: 'اختفت جوهرة من القاعة الرئيسية أثناء انقطاع النور لمدة دقيقتين.',
           trickName: 'تشتيت انتباه',
           suspects: Array.from({ length: 10 }, (_, idx) => ({
@@ -425,6 +437,7 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
         data: {
           settingLabel: 'شركة تجارية بالتوفيقية',
           title: 'اختفاء ساعة الحاج فؤاد',
+          victim: 'الحاج فؤاد السويفي',
           incidentSummary: dirtySummary,
           trickName: 'تبديل مفتاح',
           suspects: [
@@ -468,5 +481,185 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
     expect(generated.incidentSummary).not.toContain('邮');
     expect(generated.incidentSummary).not.toContain('شخصية رقم 1');
     expect(generated.incidentSummary).toContain('الحاج فؤاد');
+  });
+
+  it('rejects mixed Arabic+Latin tokens ("شoukry", "الشamy"), mid-word dots ("الس.وهاجي"), and Cyrillic/CJK while allowing whole-word Rolex & Mac', async () => {
+    expect(containsMixedArabicLatinWord('شoukry')).toBe(true);
+    expect(containsMixedArabicLatinWord('الشamy')).toBe(true);
+    expect(containsMixedArabicLatinWord('ساعة Rolex ذهبية مع لابتوب Mac')).toBe(false);
+
+    expect(containsMidWordDot('الس.وهاجي')).toBe(true);
+    expect(containsMidWordDot('وصل الساعة 10.5 وخرج. بعدها نام.')).toBe(false);
+
+    expect(containsCorruptedAiText('شخص روسي привет في التقرير')).toBe(true);
+    expect(containsCorruptedAiText('كان لابس ساعة Rolex وماسك جهاز Mac في الشارع')).toBe(false);
+
+    let attempt = 0;
+    const mixedScriptCaller: LlmCaller = vi.fn(async (opts) => {
+      if (opts.systemPrompt.includes('Logic Verifier')) {
+        return {
+          provider: 'gemini' as const,
+          data: {
+            culpritId: 's1',
+            hasContradiction: false,
+            multiplePossibleCulprits: false,
+            reasoning: 'الأدلة تحسم تورط s1.',
+          } as never,
+        };
+      }
+
+      attempt += 1;
+      const dirty = attempt === 1;
+      return {
+        provider: 'gemini' as const,
+        data: {
+          settingLabel: 'مكتب تحف في وسط البلد',
+          title: 'سرقة ساعة Rolex وملف Mac',
+          victim: 'الأستاذ ماجد الطوخي',
+          incidentSummary:
+            'اختفت ساعة Rolex الذهبية وجهاز Mac من مكتب الأستاذ ماجد الطوخي في وسط البلد وقت المطر.',
+          trickName: 'نسخ البطاقة الممغنطة',
+          suspects: [
+            {
+              id: 's1',
+              name: dirty ? 'علاء شoukry' : 'علاء شكري',
+              role: dirty ? 'مساعد الشamy المالي' : 'مساعد مالي',
+              personality: 'هادئ وواثق وبيتكلم باختصار.',
+              alibi: dirty ? 'كنت عند الس.وهاجي في الدور الأول' : 'كنت عند المحاسب السوهاجي في الدور الأول',
+              motive: 'مديونية بنكية عاجلة',
+              secret: 'نسخ كارت الدخول',
+              isCulprit: true,
+              telltaleFlaw: 'دخل الدور التاني الساعة 9 رغم إنكاره',
+            },
+            {
+              id: 's2',
+              name: 'دينا المنسي',
+              role: 'سكرتيرة',
+              personality: 'دقيقة ومرتبة وبتتكلم برسمية.',
+              alibi: 'كنت على مكتب الاستقبال',
+              motive: 'رفض زيادة المرتب',
+              secret: 'سابت الدرج مفتوح دقيقة',
+              isCulprit: false,
+              telltaleFlaw: 'نسيت تقفل الخزنة',
+            },
+            {
+              id: 's3',
+              name: 'رامي جاد',
+              role: 'حارس أمن',
+              personality: 'مندفع وصوته عالي شوية.',
+              alibi: 'كنت قدام المدخل الرئيسي',
+              motive: 'خصم حافز الشهر',
+              secret: 'كان بيسمع ماتش',
+              isCulprit: false,
+              telltaleFlaw: 'كاميرا الاستقبال فصلت عنده',
+            },
+            {
+              id: 's4',
+              name: 'ناهد سالم',
+              role: 'مصممة ديكور',
+              personality: 'مرحة وبتحكي بالتفصيل.',
+              alibi: 'كنت في المعرض المجاور',
+              motive: 'نزاع على عقد تصميم',
+              secret: 'سألت على موديل Mac الجديد',
+              isCulprit: false,
+              telltaleFlaw: 'معاها كتالوج المكتب',
+            },
+          ],
+          clues: [
+            { id: 'c1', round: 1, title: 'كاميرا السلم', description: 'دينا فضلت في الاستقبال طول الوقت.', isRedHerring: false, innocentExplanation: 'شغل طبيعي', culpritConnection: 'يستبعد دينا' },
+            { id: 'c2', round: 1, title: 'بصمة على جهاز Mac', description: 'أثر قديم لرامي على طرف مكتب لابتوب Mac.', isRedHerring: true, innocentExplanation: 'نقل الترابيزة الصبح', culpritConnection: 'دليل مضلل' },
+            { id: 'c3', round: 2, title: 'سجل كارت الدخول', description: 'كارت الصيانة فتح باب مكتب ساعة Rolex الساعة 9:10.', isRedHerring: false, innocentExplanation: 'فحص إنذار', culpritConnection: 'يطابق وقت اختفاء علاء' },
+            { id: 'c4', round: 2, title: 'شهادة السوهاجي', description: 'أكد إنه ما شافش علاء في الدور الأول وقتها.', isRedHerring: false, innocentExplanation: 'سوء تفاهم', culpritConnection: 'يكسر حجة غياب علاء' },
+            { id: 'c5', round: 3, title: 'علبة الساعة الفاضية', description: 'لقوها في درج شغله بعد الجرد.', isRedHerring: false, innocentExplanation: 'تشابه علب', culpritConnection: 'يدين علاء شكري' },
+          ],
+          contradictions: ['علاء قال كان في الدور الأول عكس سجل الدخول.'],
+          discussionPrompts: ['مين فتح الباب بالكارت المنسوخ؟'],
+          solution: {
+            culpritId: 's1',
+            culpritName: 'علاء شكري',
+            timeline: ['نسخ الكارت', 'دخل المكتب وقت المطر'],
+            howItWasDone: 'استخدم بطاقة دخول منسوخة لفتح المكتب وأخد الساعة.',
+            keyCluesUsed: ['سجل كارت الدخول', 'شهادة السوهاجي'],
+            commonMistakes: 'الشك في رامي.',
+            trickExplanation: 'استنساخ بطاقة الدخول.',
+          },
+        } as never,
+      };
+    });
+
+    const cleanedCase = await generateOrLoadCase({
+      seed: 'EBI-MIXED-BRANDS',
+      category: 'fictional',
+      egyptianSetting: 'wust_elbalad',
+      suspectCount: 4,
+      llmCaller: mixedScriptCaller,
+    });
+
+    expect(attempt).toBe(2);
+    expect(cleanedCase.generationMeta.mode).toBe('ai_gemini');
+    expect(cleanedCase.title).toContain('Rolex');
+    expect(cleanedCase.title).toContain('Mac');
+    expect(cleanedCase.suspects.some((s) => s.name === 'علاء شكري')).toBe(true);
+
+    // Interrogation sanitizer rejects mixed Arabic+Latin ("شoukry", "الشamy") and mid-word dot ("الس.وهاجي"), retries once cleanly
+    resetInterrogationRuntimeCaches();
+    let intAttempt = 0;
+    const intMockCaller = vi.fn(async () => {
+      intAttempt += 1;
+      if (intAttempt === 1) {
+        return {
+          provider: 'gemini' as const,
+          data: {
+            answer: 'اسمي علاء شoukry من الشamy وكنت عند الس.وهاجي وقتها.',
+            expression: 'nervous',
+          } as never,
+        };
+      }
+      return {
+        provider: 'gemini' as const,
+        data: {
+          answer: 'أنا كنت في الدور الأول ومعايا ساعة Rolex بتاعتي ومش علاقاتي بسرقة الجهاز.',
+          expression: 'confident',
+        } as never,
+      };
+    });
+
+    const intReply = await interrogateSuspect({
+      caseData: cleanedCase,
+      suspectId: 's1',
+      playerName: 'سيف',
+      question: 'كنت فين وقت اختفاء الساعة؟',
+      historyForSuspect: [],
+      llmCaller: intMockCaller,
+    });
+
+    expect(intAttempt).toBe(2);
+    expect(intReply.mode).toBe('ai_gemini');
+    expect(intReply.answer).toContain('Rolex');
+    expect(intReply.answer).not.toContain('شoukry');
+    expect(intReply.answer).not.toContain('الس.وهاجي');
+  });
+
+  it('omits fallbackReason banner when host explicitly selects forceFallback and removes "للغرفة" from quota wording', async () => {
+    const manualFallback = await generateOrLoadCase({
+      seed: 'EBI-MANUAL-FB',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      forceFallback: true,
+    });
+
+    expect(manualFallback.generationMeta.mode).toBe('offline_fallback');
+    expect(manualFallback.generationMeta.fallbackReason).toBeUndefined();
+    expect(manualFallback.generationMeta.verifiedByAi).toBe(false);
+    expect(manualFallback.generationMeta.verifierConclusion).toBe('');
+
+    for (let i = 0; i < 8; i += 1) {
+      checkAndConsumeAiQuota('ip_msg_test', 20000 + i);
+    }
+    const blocked = checkAndConsumeAiQuota('ip_msg_test', 20050);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).not.toContain('للغرفة');
+    expect(blocked.reason).toContain('قضية احتياطية');
   });
 });

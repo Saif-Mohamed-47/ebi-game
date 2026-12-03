@@ -70,25 +70,15 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
     [activeAuthorId, localPlayerId, room.players],
   );
 
-  const existingTheory = useMemo(
-    () =>
-      investigation.theories.find((t) => t.playerId === activeAuthor?.id),
-    [activeAuthor?.id, investigation.theories],
-  );
-
-  const [suspectedId, setSuspectedId] = useState<string>(
-    existingTheory?.suspectedId ?? '',
-  );
-  const [theoryText, setTheoryText] = useState<string>(
-    existingTheory?.theoryText ?? '',
-  );
+  const [suspectedId, setSuspectedId] = useState<string>('');
+  const [theoryText, setTheoryText] = useState<string>('');
   const [showTranscript, setShowTranscript] = useState(false);
 
-  // Sync draft when switching active author in single_phone mode
+  // Reset draft only when switching active author in single_phone mode
   useEffect(() => {
-    setSuspectedId(existingTheory?.suspectedId ?? '');
-    setTheoryText(existingTheory?.theoryText ?? '');
-  }, [activeAuthor?.id, existingTheory?.suspectedId, existingTheory?.theoryText]);
+    setSuspectedId('');
+    setTheoryText('');
+  }, [activeAuthor?.id]);
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
@@ -133,6 +123,8 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
       suspectedName: suspect?.name,
       theoryText: clean,
     });
+    setTheoryText('');
+    setSuspectedId('');
   };
 
   const messages = room.interrogation?.messages ?? [];
@@ -259,7 +251,7 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-base font-black text-white">
                 <Users className="h-5 w-5 text-amber-400" />
-                <span>نظريات المحققين ({investigation.theories.length}/{room.players.length})</span>
+                <span>سجل نظريات المحققين ({investigation.theories.length})</span>
               </h2>
 
               <button
@@ -341,9 +333,7 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-xs font-black text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  <span>
-                    {existingTheory ? 'تحديث نظريتي' : 'نشر نظريتي للغرفة'}
-                  </span>
+                  <span>نشر نظريتي للغرفة</span>
                 </button>
               </form>
             )}
@@ -357,7 +347,7 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
               ) : (
                 investigation.theories.map((t) => (
                   <article
-                    key={t.playerId}
+                    key={t.id || `${t.playerId}-${t.timestamp ?? t.updatedAt}`}
                     className="rounded-2xl border border-slate-800 bg-slate-950/75 p-3.5"
                   >
                     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">

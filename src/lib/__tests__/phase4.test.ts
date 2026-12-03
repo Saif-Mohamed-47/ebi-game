@@ -8,10 +8,12 @@ import {
 } from '@/lib/hints/hint-engine';
 import {
   adjustDiscussionDuration,
+  appendPlayerTheory,
   applyConfirmedHintToRoom,
   createInitialInterrogationState,
   createInitialInvestigationProgress,
   createInitialRoomState,
+  mergeTheoriesById,
   recordInterrogationExchange,
   startDiscussionPhase,
   unlockNextClueRound,
@@ -147,6 +149,50 @@ describe('Phase 4 gradual clue unlocking and discussion room', () => {
     );
     expect(room.investigation?.theories).toHaveLength(1);
     expect(room.investigation?.theories[0].theoryText).toContain('المؤقت الحراري');
+  });
+
+  it('appends theories with unique id and timestamp and merges concurrent client lists by id cleanly', () => {
+    let roomA = createInitialRoomState({
+      code: 'APNDXY',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 1000,
+    });
+    roomA = startDiscussionPhase(roomA, 1100);
+    let roomB = structuredClone(roomA);
+
+    roomA = appendPlayerTheory(
+      roomA,
+      {
+        id: 'th-host-1',
+        playerId: 'p1',
+        playerName: 'سيف',
+        playerAvatar: DEFAULT_AVATAR_CONFIG,
+        theoryText: 'المفتاح اتنسخ من القهوة.',
+        timestamp: 2000,
+      },
+      2000,
+    );
+    roomB = appendPlayerTheory(
+      roomB,
+      {
+        id: 'th-guest-1',
+        playerId: 'p2',
+        playerName: 'كريم',
+        playerAvatar: DEFAULT_AVATAR_CONFIG,
+        theoryText: 'الكاميرا اتفصلت قبلها بعشر دقايق.',
+        timestamp: 2001,
+      },
+      2001,
+    );
+
+    const merged = mergeTheoriesById(
+      roomA.investigation?.theories ?? [],
+      roomB.investigation?.theories ?? [],
+    );
+    expect(merged).toHaveLength(2);
+    expect(merged.map((t) => t.id)).toEqual(['th-host-1', 'th-guest-1']);
+    expect(mergeTheoriesById(merged, roomA.investigation?.theories ?? [])).toHaveLength(2);
   });
 });
 

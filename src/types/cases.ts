@@ -100,6 +100,7 @@ export interface GeneratedCase {
   bannerText: string;
   settingLabel: string;
   title: string;
+  victim?: string;
   incidentSummary: string;
   trickId: string;
   trickName: string;
@@ -131,6 +132,7 @@ export interface PublicCaseData {
   bannerText: string;
   settingLabel: string;
   title: string;
+  victim?: string;
   incidentSummary: string;
   suspectCount: number;
   difficulty: DifficultyProfile;

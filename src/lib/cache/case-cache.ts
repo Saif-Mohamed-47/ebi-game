@@ -109,7 +109,7 @@ export function checkAndConsumeAiQuota(
     clientRateMap.set(clientKey, { timestamps: recent });
     return {
       allowed: false,
-      reason: 'تم استهلاك حد التوليد المؤقت للغرفة، بنستخدم الوضع الاحتياطي أو الكاش عشان الحصة ما تخلصش.',
+      reason: 'تم استهلاك حد التوليد المؤقت، استخدمنا قضية احتياطية عشان نكمل اللعب بدون انتظار.',
       remainingInWindow: 0,
     };
   }

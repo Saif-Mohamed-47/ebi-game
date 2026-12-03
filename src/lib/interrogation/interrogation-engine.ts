@@ -10,8 +10,9 @@ import {
   type LlmJsonCallResult,
 } from '@/lib/llm/provider';
 import {
-  containsForeignScriptCharacters,
-  stripForeignScriptCharacters,
+  containsCorruptedAiText,
+  containsMixedArabicLatinWord,
+  sanitizeCorruptedAiText,
 } from '@/lib/security/text-sanitize';
 import type { CaseSuspect, GeneratedCase } from '@/types/cases';
 import type {
@@ -261,7 +262,7 @@ export async function interrogateSuspect(
                   caseData: params.caseData,
                   suspect,
                   historyForSuspect: params.historyForSuspect,
-                })}\nتحذير حاسم: أعد كتابة الرد باللغة العربية المصرية الصافية فقط وبدون أي حروف صينية أو أجنبية غريبة!`;
+                })}\nتحذير حاسم: أعد كتابة الرد باللغة العربية المصرية الصافية فقط، وممنوع تماماً خلط حروف إنجليزية جوه الكلمات العربية أو وضع نقط وسط الكلمة أو أي حروف صينية/روسية!`;
 
           const { data, provider } = await llmCaller<RawAiInterrogationReply>({
             systemPrompt,
@@ -276,11 +277,17 @@ export async function interrogateSuspect(
           });
 
           let rawAnswer = data.answer?.trim();
-          if (rawAnswer && containsForeignScriptCharacters(rawAnswer)) {
+          if (rawAnswer && containsCorruptedAiText(rawAnswer)) {
             if (attempt === 0) {
-              continue; // Retry once to regenerate cleanly without CJK/foreign letters
+              continue; // Retry once to regenerate cleanly without CJK/Cyrillic/mixed-Latin/mid-dots
             }
-            rawAnswer = stripForeignScriptCharacters(rawAnswer);
+            if (containsMixedArabicLatinWord(rawAnswer)) {
+              break; // Refuse corrupted mixed-script words like "شoukry" and use safe offline reply
+            }
+            rawAnswer = sanitizeCorruptedAiText(rawAnswer);
+            if (!rawAnswer || containsCorruptedAiText(rawAnswer)) {
+              break;
+            }
           }
 
           if (

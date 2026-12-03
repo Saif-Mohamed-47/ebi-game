@@ -8,6 +8,8 @@ import {
 } from '@/lib/avatar';
 import {
   containsForeignScriptCharacters,
+  containsMidWordDot,
+  containsMixedArabicLatinWord,
   containsPlaceholderCharacterLabel,
 } from '@/lib/security/text-sanitize';
 import type { GeneratedCase } from '@/types/cases';
@@ -114,6 +116,12 @@ export function validateGeneratedCaseStructure(
   if (!candidate.title || candidate.title.trim().length < 4) {
     errors.push('Case title is missing or too short.');
   }
+  if (
+    candidate.category !== 'real_old' &&
+    (!candidate.victim || candidate.victim.trim().length < 3)
+  ) {
+    errors.push('Case victim full name (victim field) is required.');
+  }
   if (!candidate.incidentSummary || candidate.incidentSummary.trim().length < 20) {
     errors.push('Incident summary is missing or too short.');
   }
@@ -211,9 +219,10 @@ export function validateGeneratedCaseStructure(
     errors.push('Solution must explain how it was done and the underlying trick.');
   }
 
-  // Safety, foreign-script (CJK), and placeholder-character checks across ALL text fields
+  // Safety, foreign-script (CJK/Cyrillic), mixed Arabic+Latin, mid-word dots, and placeholder checks
   const fullText = [
     candidate.title,
+    candidate.victim ?? '',
     candidate.settingLabel,
     candidate.incidentSummary,
     candidate.trickName,
@@ -243,7 +252,19 @@ export function validateGeneratedCaseStructure(
 
   if (containsForeignScriptCharacters(fullText)) {
     errors.push(
-      'Generated case contains unexpected non-Arabic/Latin script characters (CJK/foreign letters).',
+      'Generated case contains unexpected non-Arabic/Latin script characters (CJK/Cyrillic/foreign letters).',
+    );
+  }
+
+  if (containsMixedArabicLatinWord(fullText)) {
+    errors.push(
+      'Generated case mixes Arabic and Latin letters inside a single word (e.g. "شoukry" / "الشamy").',
+    );
+  }
+
+  if (containsMidWordDot(fullText)) {
+    errors.push(
+      'Generated case contains stray dots inside words (e.g. "الس.وهاجي").',
     );
   }
 

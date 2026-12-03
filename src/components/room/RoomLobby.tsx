@@ -66,16 +66,19 @@ import {
   CURRENT_CASE_CACHE_PREFIX,
   purgeLegacyEbiStorage,
 } from '@/lib/security/storage-cleanup';
-import { generateCaseSeed, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { generateCaseSeed, generateId, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
+  MAX_ROOM_PLAYERS,
   addLocalPassAndPlayPlayer,
   adjustDiscussionDuration,
+  appendPlayerTheory,
   applyConfirmedHintToRoom,
   castPlayerVote,
   closeVotingAndStartReveal,
   createInitialInterrogationState,
   createInitialInvestigationProgress,
   createInitialRoomState,
+  mergeTheoriesById,
   recordInterrogationExchange,
   removePlayerFromRoom,
   setAllPlayersExpression,
@@ -87,7 +90,6 @@ import {
   unlockNextClueRound,
   updateRoomSettings,
   upsertPlayerInRoom,
-  upsertPlayerTheory,
 } from '@/lib/room-state';
 import type {
   CaseRevealPayload,
@@ -159,6 +161,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [newLocalAvatar, setNewLocalAvatar] = useState<AvatarConfig>(
     DEFAULT_AVATAR_CONFIG,
   );
+  const [localPlayerError, setLocalPlayerError] = useState('');
 
   // Phase 2 case generation state
   const [isGeneratingCase, setIsGeneratingCase] = useState(false);
@@ -491,6 +494,18 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         const current = roomRef.current;
         if (!current) return;
 
+        if (msg.type === 'theory:append') {
+          setRoom((prev) => {
+            if (!prev) return prev;
+            return appendPlayerTheory(
+              prev,
+              msg.theory,
+              msg.theory.timestamp ?? Date.now(),
+            );
+          });
+          return;
+        }
+
         if (msg.type === 'room:state') {
           const isDifferentHost = msg.room.hostId !== current.hostId;
           const shouldAdoptHost =
@@ -499,11 +514,24 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               isJoinFlow ||
               msg.room.createdAt <= current.createdAt);
 
+          const currentTheories = current.investigation?.theories ?? [];
+          const incomingTheories = msg.room.investigation?.theories ?? [];
+          const sameActiveCase =
+            current.activeCase?.id &&
+            msg.room.activeCase?.id &&
+            current.activeCase.id === msg.room.activeCase.id;
+          const mergedTheories =
+            sameActiveCase && msg.room.phase !== 'lobby'
+              ? mergeTheoriesById(currentTheories, incomingTheories)
+              : incomingTheories;
+          const hasTheoryDelta = mergedTheories.length !== currentTheories.length;
+
           const shouldUpdateSameHost =
             !isDifferentHost &&
             (msg.room.updatedAt >= current.updatedAt ||
               msg.room.players.length !== current.players.length ||
-              msg.room.phase !== current.phase);
+              msg.room.phase !== current.phase ||
+              hasTheoryDelta);
 
           if (shouldAdoptHost || shouldUpdateSameHost) {
             if (isJoinFlow && msg.room.hostId === profile.id) {
@@ -513,12 +541,26 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             const existingSelf = msg.room.players.find(
               (p) => p.id === profile.id,
             );
-            const withSelf = upsertPlayerInRoom(msg.room, {
+            const withSelfBase = upsertPlayerInRoom(msg.room, {
               id: profile.id,
               name: profile.name,
               avatar: profile.avatar,
               isReady: existingSelf?.isReady ?? msg.room.hostId === profile.id,
             });
+            const withSelf: RoomState =
+              withSelfBase.investigation || current.investigation
+                ? {
+                    ...withSelfBase,
+                    investigation: {
+                      ...(withSelfBase.investigation ??
+                        current.investigation ??
+                        createInitialInvestigationProgress(
+                          withSelfBase.settings.discussionMinutes,
+                        )),
+                      theories: mergedTheories,
+                    },
+                  }
+                : withSelfBase;
             // Merge union of concurrent votes during active voting so server/broadcast votes aren't overwritten
             if (
               withSelf.phase === 'voting' &&
@@ -734,10 +776,15 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const handleAddLocalPlayer = (e: React.FormEvent) => {
     e.preventDefault();
     if (!room) return;
+    if (room.players.length >= MAX_ROOM_PLAYERS) {
+      setLocalPlayerError(`الغرفة مكتملة (الحد الأقصى ${MAX_ROOM_PLAYERS} لاعباً).`);
+      return;
+    }
     const clean = newLocalName.trim();
     if (clean.length < 2) return;
     const next = addLocalPassAndPlayPlayer(room, clean, newLocalAvatar);
     broadcastRoomUpdate(next);
+    setLocalPlayerError('');
     setNewLocalName('');
     setNewLocalAvatar(randomizeAvatar());
     setShowAddLocalModal(false);
@@ -1072,7 +1119,74 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     theoryText: string;
   }) => {
     if (!room) return;
-    broadcastRoomUpdate(upsertPlayerTheory(room, payload));
+    const now = Date.now();
+    const theoryId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : generateId('th');
+    const entry = {
+      id: theoryId,
+      playerId: payload.playerId,
+      playerName: payload.playerName,
+      playerAvatar: payload.playerAvatar,
+      suspectedId: payload.suspectedId,
+      suspectedName: payload.suspectedName,
+      theoryText: payload.theoryText.trim().slice(0, 400),
+      timestamp: now,
+      updatedAt: now,
+    };
+
+    if (room.settings.mode === 'single_phone') {
+      broadcastRoomUpdate(appendPlayerTheory(room, entry, now));
+      return;
+    }
+
+    setRoom((prev) => (prev ? appendPlayerTheory(prev, entry, now) : prev));
+    if (profile) {
+      void transportRef.current?.send({
+        type: 'theory:append',
+        theory: entry,
+        senderId: profile.id,
+      });
+    }
+
+    const activeToken = roomTokenRef.current;
+    if (activeToken) {
+      void fetch('/api/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-ebi-room-token': activeToken,
+        },
+        body: JSON.stringify({
+          action: 'append_theory',
+          code: room.code,
+          roomToken: activeToken,
+          theory: entry,
+        }),
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json()) as { ok?: boolean; room?: RoomState };
+          if (data.ok && data.room?.investigation) {
+            const serverTheories = data.room.investigation.theories ?? [];
+            setRoom((prev) => {
+              if (!prev) return data.room ?? prev;
+              const prevInv =
+                prev.investigation ??
+                createInitialInvestigationProgress(prev.settings.discussionMinutes);
+              return {
+                ...prev,
+                investigation: {
+                  ...prevInv,
+                  theories: mergeTheoriesById(prevInv.theories, serverTheories),
+                },
+              };
+            });
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleAdjustDiscussionTime = (deltaSeconds: number) => {
@@ -1827,14 +1941,26 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 {isSinglePhone ? (
                   <button
                     type="button"
+                    disabled={room.players.length >= MAX_ROOM_PLAYERS}
                     onClick={() => {
+                      if (room.players.length >= MAX_ROOM_PLAYERS) {
+                        setLocalPlayerError(
+                          `الغرفة مكتملة (الحد الأقصى ${MAX_ROOM_PLAYERS} لاعباً).`,
+                        );
+                        return;
+                      }
+                      setLocalPlayerError('');
                       setNewLocalAvatar(randomizeAvatar());
                       setShowAddLocalModal(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-slate-950 transition hover:bg-amber-400"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-black text-slate-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <UserPlus className="h-3.5 w-3.5" />
-                    <span>إضافة صاحب</span>
+                    <span>
+                      {room.players.length >= MAX_ROOM_PLAYERS
+                        ? `مكتملة (${MAX_ROOM_PLAYERS})`
+                        : 'إضافة صاحب'}
+                    </span>
                   </button>
                 ) : (
                   <button
@@ -1848,6 +1974,15 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   </button>
                 )}
               </div>
+
+              {localPlayerError && (
+                <div
+                  role="alert"
+                  className="mb-3 rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-200"
+                >
+                  {localPlayerError}
+                </div>
+              )}
 
               {/* Players List */}
               <div className="space-y-2.5">

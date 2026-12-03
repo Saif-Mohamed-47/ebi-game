@@ -179,12 +179,14 @@ export interface HintRecord {
 }
 
 export interface PlayerTheory {
+  id: string;
   playerId: string;
   playerName: string;
   playerAvatar: AvatarConfig;
   suspectedId?: string;
   suspectedName?: string;
   theoryText: string;
+  timestamp: number;
   updatedAt: number;
 }
 

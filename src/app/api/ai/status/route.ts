@@ -22,20 +22,42 @@ export async function GET(req: NextRequest) {
   try {
     const forceRefresh = req.nextUrl.searchParams.get('refresh') === '1';
     const health = await checkAiReadiness({ forceRefresh });
-    return NextResponse.json({
-      ok: true,
-      ...health,
-    });
+
+    if (health.ready) {
+      console.info(
+        `[EBI /api/ai/status] ready provider=${health.activeProvider} model=${health.activeModel ?? '-'} status=${health.status}`,
+      );
+    } else {
+      console.warn(
+        `[EBI /api/ai/status] unavailable reason=${health.failureReason ?? 'unknown'}`,
+      );
+    }
+
+    // Never expose internal model names, quota errors, or diagnostic payloads publicly
+    return NextResponse.json(
+      {
+        ok: true,
+        ready: health.ready,
+        status: health.status,
+        activeProvider: health.activeProvider,
+        messageAr: health.messageAr,
+        checkedAt: health.checkedAt,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   } catch (err) {
     console.error('[EBI /api/ai/status] Readiness check threw:', err);
-    return NextResponse.json({
-      ok: true,
-      ready: false,
-      status: 'unavailable',
-      activeProvider: null,
-      messageAr:
-        'سيرفر الذكاء الاصطناعي مشغول حالياً. تقدروا تستنوا شوية أو تكملوا بقضية احتياطية فوراً.',
-      checkedAt: Date.now(),
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        ready: false,
+        status: 'unavailable',
+        activeProvider: null,
+        messageAr:
+          'سيرفر الذكاء الاصطناعي مشغول حالياً. تقدروا تستنوا شوية أو تكملوا بقضية احتياطية فوراً.',
+        checkedAt: Date.now(),
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
+    );
   }
 }
