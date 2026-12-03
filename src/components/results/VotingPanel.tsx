@@ -2,11 +2,13 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   CheckCircle2,
   Eye,
   Gavel,
   Lock,
+  RefreshCw,
   Smartphone,
   Users,
 } from 'lucide-react';
@@ -19,6 +21,8 @@ interface VotingPanelProps {
   caseData: ClientCaseData;
   localPlayerId: string;
   isHost: boolean;
+  isSubmittingVote?: boolean;
+  voteError?: string;
   isClosingVoting?: boolean;
   revealError?: string;
   onCastVote: (payload: {
@@ -27,7 +31,7 @@ interface VotingPanelProps {
     suspectId: string;
     suspectName: string;
     reactionMs?: number;
-  }) => void;
+  }) => Promise<boolean> | boolean | void;
   onCloseVotingAndReveal: () => void;
 }
 
@@ -36,6 +40,8 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
   caseData,
   localPlayerId,
   isHost,
+  isSubmittingVote = false,
+  voteError = '',
   isClosingVoting = false,
   revealError = '',
   onCastVote,
@@ -60,8 +66,15 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
     eligiblePlayers.length > 0 &&
     eligiblePlayers.every((p) => votes.some((v) => v.playerId === p.id));
 
-  // Online mode local selection
+  // Online mode local selection & last failed payload for retry
   const [selectedSuspectId, setSelectedSuspectId] = useState<string>('');
+  const [lastPendingVote, setLastPendingVote] = useState<{
+    playerId: string;
+    playerName: string;
+    suspectId: string;
+    suspectName: string;
+    reactionMs?: number;
+  } | null>(null);
 
   // Single-phone secret pass-and-play ballot state
   const nextSinglePhoneVoter = useMemo(
@@ -86,8 +99,8 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
     isSinglePhone &&
     Boolean(nextSinglePhoneVoter && unlockedVoterId === nextSinglePhoneVoter.id);
 
-  const handleConfirmVote = () => {
-    if (!activeVoter || !selectedSuspectId) return;
+  const handleConfirmVote = async () => {
+    if (!activeVoter || !selectedSuspectId || isSubmittingVote) return;
     const suspect = caseData.suspects.find((s) => s.id === selectedSuspectId);
     if (!suspect) return;
 
@@ -95,16 +108,35 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
       ? Math.max(200, Date.now() - ballotOpenedAt)
       : undefined;
 
-    onCastVote({
+    const votePayload = {
       playerId: activeVoter.id,
       playerName: activeVoter.name,
       suspectId: suspect.id,
       suspectName: suspect.name,
       reactionMs,
-    });
+    };
+    setLastPendingVote(votePayload);
 
-    setSelectedSuspectId('');
-    setUnlockedVoterId(null);
+    const outcome = await onCastVote(votePayload);
+    if (outcome !== false) {
+      setSelectedSuspectId('');
+      setUnlockedVoterId(null);
+      setLastPendingVote(null);
+    }
+  };
+
+  const handleRetryVote = async () => {
+    if (isSubmittingVote) return;
+    if (lastPendingVote) {
+      const outcome = await onCastVote(lastPendingVote);
+      if (outcome !== false) {
+        setSelectedSuspectId('');
+        setUnlockedVoterId(null);
+        setLastPendingVote(null);
+      }
+    } else {
+      await handleConfirmVote();
+    }
   };
 
   return (
@@ -198,8 +230,12 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
                 voterName={nextSinglePhoneVoter?.name ?? ''}
                 caseData={caseData}
                 selectedSuspectId={selectedSuspectId}
+                isSubmitting={isSubmittingVote}
+                voteError={voteError}
+                canRetry={Boolean(lastPendingVote)}
                 onSelect={setSelectedSuspectId}
-                onConfirm={handleConfirmVote}
+                onConfirm={() => void handleConfirmVote()}
+                onRetry={() => void handleRetryVote()}
               />
             )
           ) : isLocalBlocked ? (
@@ -217,7 +253,7 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
             <div className="rounded-3xl border border-emerald-500/35 bg-emerald-950/20 p-6 text-center">
               <CheckCircle2 className="mx-auto mb-3 h-10 w-10 text-emerald-400" />
               <h2 className="text-lg font-black text-white">
-                اتهامك اتسجّل ضد: {localExistingVote.suspectName}
+                تم تسجيل صوتك في السيرفر ضد: {localExistingVote.suspectName}
               </h2>
               <p className="mt-1 text-xs text-slate-300">
                 {allEligibleVoted
@@ -230,8 +266,12 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
               voterName={activeVoter?.name ?? ''}
               caseData={caseData}
               selectedSuspectId={selectedSuspectId}
+              isSubmitting={isSubmittingVote}
+              voteError={voteError}
+              canRetry={Boolean(lastPendingVote)}
               onSelect={setSelectedSuspectId}
-              onConfirm={handleConfirmVote}
+              onConfirm={() => void handleConfirmVote()}
+              onRetry={() => void handleRetryVote()}
             />
           )}
         </section>
@@ -334,16 +374,24 @@ interface BallotSuspectGridProps {
   voterName: string;
   caseData: ClientCaseData;
   selectedSuspectId: string;
+  isSubmitting?: boolean;
+  voteError?: string;
+  canRetry?: boolean;
   onSelect: (id: string) => void;
   onConfirm: () => void;
+  onRetry?: () => void;
 }
 
 const BallotSuspectGrid: React.FC<BallotSuspectGridProps> = ({
   voterName,
   caseData,
   selectedSuspectId,
+  isSubmitting = false,
+  voteError = '',
+  canRetry = false,
   onSelect,
   onConfirm,
+  onRetry,
 }) => {
   return (
     <div className="ebi-card space-y-4 rounded-3xl border border-slate-700/80 p-4 sm:p-5">
@@ -393,14 +441,36 @@ const BallotSuspectGrid: React.FC<BallotSuspectGridProps> = ({
         })}
       </div>
 
+      {voteError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-500/45 bg-red-950/55 px-4 py-3 text-xs font-bold text-red-100">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-400" />
+            <span>{voteError}</span>
+          </div>
+          {canRetry && onRetry && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-[11px] font-black text-white hover:bg-red-500 disabled:opacity-55"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isSubmitting ? 'animate-spin' : ''}`} />
+              <span>إعادة المحاولة</span>
+            </button>
+          )}
+        </div>
+      )}
+
       <button
         type="button"
-        disabled={!selectedSuspectId}
+        disabled={!selectedSuspectId || isSubmitting}
         onClick={onConfirm}
         className="ebi-btn-red flex w-full items-center justify-center gap-2 rounded-2xl bg-red-600 py-3.5 text-sm font-black text-white disabled:opacity-45"
       >
         <Gavel className="h-4 w-4" />
-        <span>تثبيت الاتهام النهائي</span>
+        <span>
+          {isSubmitting ? 'جاري تسجيل صوتك في السيرفر...' : 'تثبيت الاتهام النهائي'}
+        </span>
       </button>
     </div>
   );

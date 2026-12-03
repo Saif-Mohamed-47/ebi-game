@@ -348,4 +348,59 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
     );
     expect(parsed).toEqual({ ok: true, n: 42 });
   });
+
+  it('rejects 10-suspect AI payloads with duplicate motives or personalities and explains clearly if falling back offline', async () => {
+    let calls = 0;
+    const duplicateAiCaller: LlmCaller = vi.fn(async () => {
+      calls += 1;
+      return {
+        provider: 'gemini' as const,
+        data: {
+          settingLabel: 'فندق قديم في وسط البلد',
+          title: 'سرقة جوهرة المعرض',
+          incidentSummary: 'اختفت جوهرة من القاعة الرئيسية أثناء انقطاع النور لمدة دقيقتين.',
+          trickName: 'تشتيت انتباه',
+          suspects: Array.from({ length: 10 }, (_, idx) => ({
+            id: `s${idx + 1}`,
+            name: `مشتبه ${idx + 1}`,
+            role: `دور رقم ${idx + 1}`,
+            personality: 'متحفظ وحذر في الكلام.',
+            alibi: `كنت في الموقع ${idx + 1} وقت الواقعة.`,
+            motive: 'خلاف قديم على حسابات ومصالح مؤجلة.',
+            secret: `سر رقم ${idx + 1}`,
+            isCulprit: idx === 0,
+            telltaleFlaw: 'ارتباك بسيط',
+          })),
+          clues: Array.from({ length: 8 }, (_, idx) => ({
+            id: `c${idx + 1}`,
+            round: idx < 3 ? 1 : idx < 6 ? 2 : 3,
+            title: `دليل ${idx + 1}`,
+            description: `تفصيل الدليل رقم ${idx + 1}`,
+            innocentExplanation: 'احتمال صدفة',
+            culpritConnection: 'يرتبط بالواقعة',
+          })),
+          solution: {
+            culpritId: 's1',
+            culpritName: 'مشتبه 1',
+            howItWasDone: 'استغلال انقطاع النور',
+            trickExplanation: 'حيلة زمنية',
+          },
+        } as never,
+      };
+    });
+
+    const res = await generateOrLoadCase({
+      seed: 'EBI-DUP10-TEST',
+      category: 'inspired_by_real',
+      egyptianSetting: 'wust_elbalad',
+      suspectCount: 10,
+      llmCaller: duplicateAiCaller,
+    });
+
+    expect(calls).toBe(2);
+    expect(res.generationMeta.mode).toBe('offline_fallback');
+    expect(res.generationMeta.fallbackReason).toContain('10 مشتبه فيهم');
+    expect(res.suspects).toHaveLength(10);
+    expect(new Set(res.suspects.map((s) => s.motive)).size).toBe(10);
+  });
 });

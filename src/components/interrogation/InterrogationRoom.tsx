@@ -57,6 +57,28 @@ interface InterrogationRoomProps {
   onStartVoting: () => void;
 }
 
+function getReplySourceBadge(mode?: InterrogationReplyMode): {
+  label: string;
+  className: string;
+} {
+  if (mode === 'ai_gemini') {
+    return {
+      label: 'رد ذكي (Gemini)',
+      className: 'border border-emerald-500/35 bg-emerald-950/90 text-emerald-300',
+    };
+  }
+  if (mode === 'ai_groq') {
+    return {
+      label: 'رد ذكي (Groq)',
+      className: 'border border-emerald-500/35 bg-emerald-950/90 text-emerald-300',
+    };
+  }
+  return {
+    label: 'رد احتياطي (الوضع المبسط)',
+    className: 'border border-amber-500/35 bg-amber-950/90 text-amber-300',
+  };
+}
+
 const EXPRESSION_LABELS: Record<
   AvatarExpression,
   { text: string; color: string }
@@ -178,6 +200,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           question: clean,
           historyForSuspect: historyForSelectedSuspect,
           refusingSuspectIds,
+          forceOffline: caseData.generationMeta.mode === 'offline_fallback',
         }),
       });
 
@@ -479,6 +502,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                     const suspectObj = caseData.suspects.find(
                       (s) => s.id === msg.suspectId,
                     );
+                    const badge = getReplySourceBadge(msg.mode);
                     return (
                       <div key={msg.id} className="space-y-2">
                         {/* Detective Question Bubble */}
@@ -513,10 +537,8 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                               <span className="font-black text-amber-200">
                                 {msg.suspectName}
                               </span>
-                              <span className="rounded bg-slate-950 px-1.5 py-0.5 text-slate-400">
-                                {msg.mode === 'offline_scripted'
-                                  ? 'الوضع المبسط'
-                                  : 'رد ذكي'}
+                              <span className={`rounded px-1.5 py-0.5 ${badge.className}`}>
+                                {badge.label}
                               </span>
                             </div>
                             <p className="text-sm leading-relaxed text-slate-100">

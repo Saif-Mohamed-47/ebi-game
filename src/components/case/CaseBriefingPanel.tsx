@@ -156,10 +156,21 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
             </div>
           </div>
 
-          {caseData.generationMeta.fallbackReason && (
-            <div className="mb-4 flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          {(caseData.generationMeta.fallbackReason ||
+            caseData.generationMeta.mode === 'offline_fallback') && (
+            <div className="mb-4 flex items-start gap-2.5 rounded-2xl border-2 border-amber-500/50 bg-amber-950/50 px-4 py-3 text-xs font-bold text-amber-100 shadow-lg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-              <span>{caseData.generationMeta.fallbackReason}</span>
+              <div className="space-y-0.5">
+                <div className="text-amber-300">
+                  {caseData.generationMeta.mode === 'offline_fallback'
+                    ? 'تم التحويل للوضع الاحتياطي (بدون الذكاء الاصطناعي)'
+                    : 'تنبيه حول توليد القضية'}
+                </div>
+                <p className="font-semibold text-amber-100/90">
+                  {caseData.generationMeta.fallbackReason ||
+                    'هذه القضية تعمل حالياً من بنك القضايا الاحتياطية المكتوبة يدوياً.'}
+                </p>
+              </div>
             </div>
           )}
 

@@ -106,11 +106,11 @@ export async function POST(req: NextRequest) {
     const clientExcluded = Array.isArray(body.excludeCaseIds)
       ? body.excludeCaseIds
           .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-          .slice(0, 40)
+          .slice(-60)
       : [];
-    const combinedExcluded = Array.from(
-      new Set([...getRoomUsedCaseTemplates(roomCode), ...clientExcluded]),
-    );
+    const serverUsed = getRoomUsedCaseTemplates(roomCode);
+    const combinedExcluded =
+      clientExcluded.length >= serverUsed.length ? clientExcluded : serverUsed;
 
     const fullCase = await generateOrLoadCase({
       seed,

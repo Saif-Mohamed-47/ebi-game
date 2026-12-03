@@ -284,4 +284,28 @@ describe('Items 3-5 & 7: 12+ offline cases, non-repeat, clues scale, historical 
     expect(getArabicPointsLabelOnly(7)).toBe('نقاط');
     expect(getArabicPointsLabelOnly(2)).toBe('نقطتان');
   });
+
+  it('cycles cleanly through all 12 offline cases without repeats even on a specific setting, then reshuffles for cycle 2', () => {
+    const history: string[] = [];
+    for (let i = 0; i < 24; i += 1) {
+      const built = buildFallbackCase({
+        seed: `CYCLE-${i}`,
+        category: 'fictional',
+        egyptianSetting: 'ahwa',
+        suspectCount: 5,
+        excludeCaseIds: [...history],
+      });
+      const match = built.id.match(/^(FB-[A-Z]+-\d+)/);
+      const tplId = match?.[1] ?? '';
+      expect(tplId).not.toBe('');
+      history.push(tplId);
+    }
+
+    const cycle1 = history.slice(0, 12);
+    const cycle2 = history.slice(12, 24);
+    expect(new Set(cycle1).size).toBe(12);
+    expect(new Set(cycle2).size).toBe(12);
+    expect(cycle1[11]).not.toBe(cycle2[0]);
+    expect(cycle1.join(',')).not.toBe(cycle2.join(','));
+  });
 });

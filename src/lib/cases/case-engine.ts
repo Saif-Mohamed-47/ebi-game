@@ -123,10 +123,10 @@ function normalizeSuspects(
     return {
       id,
       name: cleanName || `مشتبه فيه ${idx + 1}`,
-      role: s.role?.trim() || 'حاضر في المكان',
-      personality: s.personality?.trim() || 'متحفظ وحذر في الكلام.',
-      alibi: s.alibi?.trim() || 'كنت بعيد عن مكان الواقعة وفيه ناس شافتني.',
-      motive: s.motive?.trim() || 'خلاف قديم على حسابات ومصالح مؤجلة.',
+      role: s.role?.trim() || '',
+      personality: s.personality?.trim() || '',
+      alibi: s.alibi?.trim() || '',
+      motive: s.motive?.trim() || '',
       secret: s.secret?.trim() || 'يخفي تفصيلة شخصية محرجة.',
       isCulprit: Boolean(s.isCulprit),
       telltaleFlaw: s.telltaleFlaw?.trim() || 'توتر واضح أثناء الأسئلة.',
@@ -969,6 +969,7 @@ export async function generateOrLoadCase(
         systemPrompt: EBI_CASE_SYSTEM_PROMPT,
         userPrompt,
         temperature: 0.7,
+        maxTokens: suspectCount >= 8 ? 8192 : 6144,
       });
 
       const suspects = normalizeSuspects(data.suspects, cleanSeed);
@@ -1026,7 +1027,7 @@ export async function generateOrLoadCase(
       const structural = validateGeneratedCaseStructure(candidate, suspectCount);
       if (!structural.valid) {
         retryFeedback = `أخطاء هيكلية: ${structural.errors.join(' | ')}`;
-        lastErrorReason = retryFeedback;
+        lastErrorReason = `تعذّر استيفاء التنوع والمنطق المطلوب لـ ${suspectCount} مشتبه فيهم من الذكاء الاصطناعي.`;
         continue;
       }
 
@@ -1034,7 +1035,7 @@ export async function generateOrLoadCase(
       const verification = await verifyCaseWithAi(candidate, llmCaller);
       if (!verification.passed) {
         retryFeedback = `المراجع المنطقي استنتج الجاني (${verification.predictedCulpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). التناقض=${verification.hasContradiction}، تعدد الجناة=${verification.multiplePossibleCulprits}. السبب: ${verification.reasoning}`;
-        lastErrorReason = verification.reasoning;
+        lastErrorReason = `لم تجتز القضية المولّدة (${suspectCount} مشتبه فيهم) اختبار الاتساق المنطقي.`;
         continue;
       }
 
@@ -1055,7 +1056,7 @@ export async function generateOrLoadCase(
     egyptianSetting: params.egyptianSetting,
     suspectCount,
     excludeCaseIds: params.excludeCaseIds,
-    fallbackReason: `تم التحويل للوضع الاحتياطي بعد ${MAX_GENERATION_ATTEMPTS} محاولات: ${lastErrorReason}`,
+    fallbackReason: `تنبيه: فشل التوليد بالذكاء الاصطناعي (${suspectCount} مشتبه فيهم) — ${lastErrorReason} تم التحويل للوضع الاحتياطي (قضية مكتوبة يدوياً).`,
   });
   setCachedCase(cacheKey, fallback);
   return fallback;

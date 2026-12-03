@@ -2550,32 +2550,57 @@ export function buildFallbackCase(params: {
   const difficulty = computeDifficultyProfile(targetSuspectCount);
   const minRequiredClues = Math.max(5, targetSuspectCount - 2);
   const desiredCluesCount = Math.max(minRequiredClues, difficulty.cluesCount);
-  const excludeSet = new Set(params.excludeCaseIds ?? []);
+
+  // Track exact 12-case cycle state so NO case repeats before all 12 finish,
+  // and once a cycle completes, start a new cycle with a fresh shuffled order.
+  const validIds = new Set(OFFLINE_FALLBACK_CASES.map((c) => c.id));
+  const currentCycleUsed = new Set<string>();
+  let cycleNumber = 0;
+  let lastPlayedId: string | null = null;
+
+  for (const rawId of params.excludeCaseIds ?? []) {
+    const cleanId = rawId.trim();
+    if (!validIds.has(cleanId)) continue;
+    currentCycleUsed.add(cleanId);
+    lastPlayedId = cleanId;
+    if (currentCycleUsed.size >= OFFLINE_FALLBACK_CASES.length) {
+      currentCycleUsed.clear();
+      cycleNumber += 1;
+    }
+  }
+
+  let unplayedPool = OFFLINE_FALLBACK_CASES.filter(
+    (c) => !currentCycleUsed.has(c.id),
+  );
+  if (unplayedPool.length === 0) {
+    cycleNumber += 1;
+    unplayedPool = [...OFFLINE_FALLBACK_CASES];
+  }
+  // At start of a fresh cycle, avoid repeating the immediately preceding case back-to-back
+  if (currentCycleUsed.size === 0 && lastPlayedId && unplayedPool.length > 1) {
+    unplayedPool = unplayedPool.filter((c) => c.id !== lastPlayedId);
+  }
+
+  const cycleRng =
+    cycleNumber > 0
+      ? createSeededRng(`${params.seed}:cycle:${cycleNumber}`)
+      : rng;
 
   let template: RawFallbackCase;
   if (params.egyptianSetting !== 'random') {
-    const settingMatches = OFFLINE_FALLBACK_CASES.filter(
+    const settingUnplayed = unplayedPool.filter(
       (c) => c.setting === params.egyptianSetting,
     );
-    const unplayedMatches = settingMatches.filter((c) => !excludeSet.has(c.id));
-    if (unplayedMatches.length > 0) {
-      template = unplayedMatches[0];
-    } else if (settingMatches.length > 0) {
-      const unplayedAnywhere = OFFLINE_FALLBACK_CASES.filter(
-        (c) => !excludeSet.has(c.id),
-      );
-      template =
-        unplayedAnywhere.length > 0
-          ? unplayedAnywhere[Math.floor(rng() * unplayedAnywhere.length)]
-          : settingMatches[Math.floor(rng() * settingMatches.length)];
+    if (settingUnplayed.length > 0) {
+      template = settingUnplayed[0];
     } else {
-      template = OFFLINE_FALLBACK_CASES[0];
+      // Never repeat a played case just to satisfy setting; finish all 12 in shuffled order first
+      const shuffledRest = [...unplayedPool].sort(() => cycleRng() - 0.5);
+      template = shuffledRest[0];
     }
   } else {
-    const unplayed = OFFLINE_FALLBACK_CASES.filter((c) => !excludeSet.has(c.id));
-    const pool = unplayed.length > 0 ? unplayed : OFFLINE_FALLBACK_CASES;
-    const idx = Math.floor(rng() * pool.length);
-    template = pool[idx];
+    const shuffledPool = [...unplayedPool].sort(() => cycleRng() - 0.5);
+    template = shuffledPool[0];
   }
 
   // Prioritize innocent suspects explicitly referenced in clues/prompts so default 5+ suspects keep all named leads

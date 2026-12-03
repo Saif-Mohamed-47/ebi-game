@@ -23,6 +23,7 @@ import { buildInterrogationSystemPrompt } from '@/lib/interrogation/interrogatio
 import { createInitialInvestigationProgress, createInitialRoomState } from '@/lib/room-state';
 import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
 import { resetServerVaultForTests } from '@/lib/security/server-vault';
+import { purgeLegacyEbiStorage } from '@/lib/security/storage-cleanup';
 
 function makeJsonReq(
   url: string,
@@ -645,6 +646,253 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       const serialized = JSON.stringify(sanitized);
       expect(serialized).not.toContain('culprit');
       expect(serialized).not.toContain('isCulprit');
+    }
+  });
+
+  it('persists both host and guest votes in 2-player online voting and rejects close_voting if votes are empty', async () => {
+    const code = 'VOTETW';
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: {
+        id: 'host-v1',
+        name: 'سيف',
+        avatar: DEFAULT_AVATAR_CONFIG,
+      },
+      now: 1000,
+    });
+
+    const createRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'create',
+        code,
+        room: hostRoom,
+      }),
+    );
+    expect(createRes.status).toBe(200);
+    const createJson = (await createRes.json()) as {
+      room: ReturnType<typeof createInitialRoomState>;
+      roomToken: string;
+    };
+    const hostToken = createJson.roomToken;
+
+    const joinRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'join',
+        code,
+        player: {
+          id: 'guest-v2',
+          name: 'كريم',
+          avatar: DEFAULT_AVATAR_CONFIG,
+          isReady: true,
+        },
+      }),
+    );
+    expect(joinRes.status).toBe(200);
+    const guestToken = ((await joinRes.json()) as { roomToken: string }).roomToken;
+
+    const genRes = await generateCaseRoute(
+      makeJsonReq(
+        'http://localhost/api/cases/generate',
+        {
+          roomCode: code,
+          roomToken: hostToken,
+          seed: 'VOTE-TWO-P',
+          category: 'fictional',
+          egyptianSetting: 'ahwa',
+          suspectCount: 5,
+          forceFallback: true,
+        },
+        { 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(genRes.status).toBe(200);
+    const genJson = (await genRes.json()) as {
+      caseData: NonNullable<ReturnType<typeof createInitialRoomState>['activeCase']>;
+      caseSeal: string;
+    };
+
+    const votingRoom = {
+      ...createJson.room,
+      players: [
+        ...createJson.room.players,
+        {
+          id: 'guest-v2',
+          name: 'كريم',
+          avatar: DEFAULT_AVATAR_CONFIG,
+          isHost: false,
+          isReady: true,
+          expression: 'neutral' as const,
+          joinedAt: 1050,
+        },
+      ],
+      phase: 'discussion' as const,
+      activeCase: genJson.caseData,
+      caseSeal: genJson.caseSeal,
+      investigation: createInitialInvestigationProgress(3),
+    };
+
+    const startVotingRes = await roomsRoute(
+      makeJsonReq(
+        'http://localhost/api/rooms',
+        {
+          action: 'start_voting',
+          code,
+          roomToken: hostToken,
+          room: votingRoom,
+        },
+        { 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(startVotingRes.status).toBe(200);
+
+    // Close voting before any vote must still fail 400
+    const earlyCloseRes = await roomsRoute(
+      makeJsonReq(
+        'http://localhost/api/rooms',
+        {
+          action: 'close_voting',
+          code,
+          roomToken: hostToken,
+          caseId: genJson.caseData.id,
+        },
+        { 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(earlyCloseRes.status).toBe(400);
+
+    // Host votes -> 200
+    const hostVoteRes = await roomsRoute(
+      makeJsonReq(
+        'http://localhost/api/rooms',
+        {
+          action: 'cast_vote',
+          code,
+          roomToken: hostToken,
+          playerId: 'host-v1',
+          suspectId: genJson.caseData.suspects[0].id,
+          caseId: genJson.caseData.id,
+          caseSeal: genJson.caseSeal,
+        },
+        { 'x-forwarded-for': '203.0.113.11', 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(hostVoteRes.status).toBe(200);
+    const hostVoteJson = (await hostVoteRes.json()) as {
+      ok: boolean;
+      room: { voting: { votes: Array<{ playerId: string }> } };
+    };
+    expect(hostVoteJson.room.voting.votes).toHaveLength(1);
+
+    // Guest votes -> 200
+    const guestVoteRes = await roomsRoute(
+      makeJsonReq(
+        'http://localhost/api/rooms',
+        {
+          action: 'cast_vote',
+          code,
+          roomToken: guestToken,
+          playerId: 'guest-v2',
+          suspectId: genJson.caseData.suspects[1].id,
+          caseId: genJson.caseData.id,
+          caseSeal: genJson.caseSeal,
+        },
+        { 'x-forwarded-for': '203.0.113.12', 'x-ebi-room-token': guestToken },
+      ),
+    );
+    expect(guestVoteRes.status).toBe(200);
+    const guestVoteJson = (await guestVoteRes.json()) as {
+      ok: boolean;
+      room: { voting: { votes: Array<{ playerId: string }> } };
+    };
+    expect(guestVoteJson.room.voting.votes).toHaveLength(2);
+
+    // GET /api/rooms confirms both votes persisted on server
+    const getRes = await getRoomsRoute(
+      new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+        headers: { 'x-ebi-room-token': hostToken },
+      }),
+    );
+    expect(getRes.status).toBe(200);
+    const getJson = (await getRes.json()) as {
+      room: { voting: { votes: Array<{ playerId: string }> } };
+    };
+    expect(getJson.room.voting.votes).toHaveLength(2);
+
+    // Close voting now succeeds 200 with revealToken & 2 votes
+    const closeOkRes = await roomsRoute(
+      makeJsonReq(
+        'http://localhost/api/rooms',
+        {
+          action: 'close_voting',
+          code,
+          roomToken: hostToken,
+          caseId: genJson.caseData.id,
+        },
+        { 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(closeOkRes.status).toBe(200);
+    const closeOkJson = (await closeOkRes.json()) as {
+      ok: boolean;
+      revealToken?: string;
+      votes?: Array<{ playerId: string }>;
+    };
+    expect(closeOkJson.ok).toBe(true);
+    expect(closeOkJson.revealToken).toBeTruthy();
+    expect(closeOkJson.votes).toHaveLength(2);
+  });
+
+  it('purges legacy ebi_case_v2 / ebi_room_snapshot_v1 and spoiler-tainted storage entries', () => {
+    const createMockStorage = (initial: Record<string, string>): Storage => {
+      const store = new Map(Object.entries(initial));
+      return {
+        get length() {
+          return store.size;
+        },
+        clear: () => store.clear(),
+        getItem: (k: string) => store.get(k) ?? null,
+        key: (idx: number) => Array.from(store.keys())[idx] ?? null,
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      };
+    };
+
+    const mockLocal = createMockStorage({
+      ebi_case_v2_OLD1: '{"solution":{"culpritId":"s1"}}',
+      ebi_case_v3_OLD2: '{"caseData":{"id":"c1"}}',
+      ebi_room_snapshot_v1_OLD3: '{"code":"OLD3"}',
+      ebi_room_snapshot_v2_TAINTED:
+        '{"phase":"lobby","activeCase":{"suspects":[{"isCulprit":true}]}}',
+      ebi_room_snapshot_v2_CLEAN: '{"phase":"lobby","activeCase":null}',
+    });
+    const mockSession = createMockStorage({
+      ebi_room_snapshot_v1_SESS: '{"code":"SESS"}',
+    });
+
+    const origWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window: unknown }).window = {
+      localStorage: mockLocal,
+      sessionStorage: mockSession,
+    };
+
+    try {
+      const removedCount = purgeLegacyEbiStorage();
+      expect(removedCount).toBe(5);
+      expect(mockLocal.getItem('ebi_case_v2_OLD1')).toBeNull();
+      expect(mockLocal.getItem('ebi_case_v3_OLD2')).toBeNull();
+      expect(mockLocal.getItem('ebi_room_snapshot_v1_OLD3')).toBeNull();
+      expect(mockLocal.getItem('ebi_room_snapshot_v2_TAINTED')).toBeNull();
+      expect(mockSession.getItem('ebi_room_snapshot_v1_SESS')).toBeNull();
+      expect(mockLocal.getItem('ebi_room_snapshot_v2_CLEAN')).toBe(
+        '{"phase":"lobby","activeCase":null}',
+      );
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
     }
   });
 });

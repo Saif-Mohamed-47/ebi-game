@@ -17,6 +17,7 @@ import {
 import {
   issueRevealAuthorizationToken,
   issueRoomSessionToken,
+  unsealCaseForServer,
   verifyRevealAuthorizationToken,
   verifyRoomSessionToken,
 } from '@/lib/security/server-vault';
@@ -217,6 +218,9 @@ interface RoomsPostBody {
   suspectName?: string;
   reactionMs?: number;
   caseId?: string;
+  caseSeal?: string | null;
+  voterName?: string;
+  blockedVoterIds?: string[];
   votesCount?: number;
   eligibleVotersCount?: number;
 }
@@ -572,11 +576,35 @@ export async function POST(req: NextRequest) {
           { status: 403 },
         );
       }
-      const nextRoom = startVotingPhase(existing, now);
+      const hydrated =
+        !existing.activeCase && body.room?.activeCase
+          ? {
+              ...existing,
+              activeCase: scrubRoomActiveCaseIfNeeded(body.room, false).activeCase,
+              caseSeal: body.room.caseSeal ?? existing.caseSeal,
+              investigation: body.room.investigation ?? existing.investigation,
+            }
+          : existing;
+      const nextRoom = startVotingPhase(hydrated, now);
       existingEntry!.votingStartedAt = now;
       existingEntry!.votingClosed = false;
       existingEntry!.lastTouched = now;
       existingEntry!.room = nextRoom;
+      return NextResponse.json({
+        ok: true,
+        startedAt: now,
+        room: scrubRoomActiveCaseIfNeeded(nextRoom, false),
+      });
+    }
+    if (body.room && body.room.hostId === verified.playerId) {
+      const scrubbed = scrubRoomActiveCaseIfNeeded(body.room, false);
+      const nextRoom = startVotingPhase(scrubbed, now);
+      roomsStore.set(code, {
+        room: nextRoom,
+        lastTouched: now,
+        votingStartedAt: now,
+        votingClosed: false,
+      });
       return NextResponse.json({
         ok: true,
         startedAt: now,
@@ -589,28 +617,20 @@ export async function POST(req: NextRequest) {
   // 7) CAST VOTE: verifies player token, voting phase, non-blocked voter, valid suspect
   if (body.action === 'cast_vote') {
     const verified = verifyRoomSessionToken(presentedToken, code, now);
-    if (!verified || !existing) {
+    if (!verified) {
       return NextResponse.json(
         { ok: false, error: 'لازم يكون معاك توكن لاعب صالح للتصويت.' },
         { status: 403 },
       );
     }
-    if (existing.phase !== 'voting') {
-      return NextResponse.json(
-        { ok: false, error: 'التصويت مش مفتوح حالياً في الغرفة.' },
-        { status: 400 },
-      );
-    }
 
-    const voterId =
-      existing.settings.mode === 'single_phone' && verified.isHost && body.playerId
-        ? body.playerId.trim()
-        : verified.playerId;
+    const canActForSinglePhone =
+      Boolean(existing && existing.settings.mode === 'single_phone' && verified.isHost);
 
     if (
       body.playerId &&
       body.playerId.trim() !== verified.playerId &&
-      !(existing.settings.mode === 'single_phone' && verified.isHost)
+      !canActForSinglePhone
     ) {
       return NextResponse.json(
         { ok: false, error: 'ممنوع التصويت باسم لاعب تاني.' },
@@ -618,17 +638,86 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const voterPlayer = existing.players.find((p) => p.id === voterId);
-    if (!voterPlayer) {
+    const voterId =
+      canActForSinglePhone && body.playerId
+        ? body.playerId.trim()
+        : verified.playerId;
+
+    if (existing) {
+      if (existing.phase !== 'voting') {
+        return NextResponse.json(
+          { ok: false, error: 'التصويت مش مفتوح حالياً في الغرفة.' },
+          { status: 400 },
+        );
+      }
+
+      const voterPlayer = existing.players.find((p) => p.id === voterId);
+      if (!voterPlayer) {
+        return NextResponse.json(
+          { ok: false, error: 'اللاعب مش موجود في الغرفة.' },
+          { status: 403 },
+        );
+      }
+
+      const suspect = existing.activeCase?.suspects.find(
+        (s) => s.id === body.suspectId,
+      );
+      if (!suspect) {
+        return NextResponse.json(
+          { ok: false, error: 'المشتبه فيه المختار مش موجود في القضية.' },
+          { status: 400 },
+        );
+      }
+
+      const blocked = existing.investigation?.blockedVoterIds ?? [];
+      if (blocked.includes(voterPlayer.id)) {
+        return NextResponse.json(
+          { ok: false, error: 'اللاعب ده محروم من التصويت الجولة دي.' },
+          { status: 403 },
+        );
+      }
+
+      const updated = castPlayerVote(
+        existing,
+        {
+          playerId: voterPlayer.id,
+          playerName: voterPlayer.name,
+          suspectId: suspect.id,
+          suspectName: suspect.name,
+          reactionMs: body.reactionMs,
+        },
+        now,
+      );
+      roomsStore.set(code, {
+        room: updated,
+        lastTouched: now,
+        votingStartedAt: existingEntry?.votingStartedAt ?? now,
+        votingClosed: false,
+      });
+      return NextResponse.json({
+        ok: true,
+        room: scrubRoomActiveCaseIfNeeded(updated, false),
+      });
+    }
+
+    // Re-hydrate safely on cold serverless instance ONLY with an authentic sealed case
+    const unsealedCase =
+      body.caseSeal && body.caseId
+        ? unsealCaseForServer({
+            caseSeal: body.caseSeal,
+            roomCode: code,
+            caseId: body.caseId,
+          })
+        : null;
+
+    if (!unsealedCase) {
       return NextResponse.json(
-        { ok: false, error: 'اللاعب مش موجود في الغرفة.' },
+        { ok: false, error: 'الغرفة غير موجودة أو انتهت الجلسة. جرّب تحديث الصفحة.' },
         { status: 403 },
       );
     }
 
-    const suspect = existing.activeCase?.suspects.find(
-      (s) => s.id === body.suspectId,
-    );
+    const suspect = unsealedCase.suspects.find((s) => s.id === body.suspectId);
     if (!suspect) {
       return NextResponse.json(
         { ok: false, error: 'المشتبه فيه المختار مش موجود في القضية.' },
@@ -636,19 +725,45 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const blocked = existing.investigation?.blockedVoterIds ?? [];
-    if (blocked.includes(voterPlayer.id)) {
+    const blocked = Array.isArray(body.blockedVoterIds) ? body.blockedVoterIds : [];
+    if (blocked.includes(voterId)) {
       return NextResponse.json(
         { ok: false, error: 'اللاعب ده محروم من التصويت الجولة دي.' },
         { status: 403 },
       );
     }
 
+    const cleanName = body.voterName?.trim().slice(0, 24) || 'محقق';
+    const tempBase = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: {
+        id: voterId,
+        name: cleanName,
+        avatar: {
+          faceShape: 'oval',
+          skinTone: '#F1C27D',
+          hairStyle: 'short_fade',
+          hairColor: '#1F1B18',
+          eyeStyle: 'sharp',
+          accessory: 'none',
+          bgColor: '#1E293B',
+        },
+      },
+      now,
+    });
+    const votingBase: RoomState = {
+      ...tempBase,
+      phase: 'voting',
+      activeCase: scrubRoomActiveCaseIfNeeded({ ...tempBase, activeCase: unsealedCase }, false).activeCase,
+      caseSeal: body.caseSeal ?? null,
+      voting: { startedAt: now, votes: [], closedAt: null },
+    };
     const updated = castPlayerVote(
-      existing,
+      votingBase,
       {
-        playerId: voterPlayer.id,
-        playerName: voterPlayer.name,
+        playerId: voterId,
+        playerName: cleanName,
         suspectId: suspect.id,
         suspectName: suspect.name,
         reactionMs: body.reactionMs,
@@ -658,7 +773,7 @@ export async function POST(req: NextRequest) {
     roomsStore.set(code, {
       room: updated,
       lastTouched: now,
-      votingStartedAt: existingEntry?.votingStartedAt ?? now,
+      votingStartedAt: now,
       votingClosed: false,
     });
     return NextResponse.json({
@@ -749,7 +864,11 @@ export async function POST(req: NextRequest) {
       };
     }
 
-    return NextResponse.json({ ok: true, revealToken });
+    return NextResponse.json({
+      ok: true,
+      revealToken,
+      votes: existingEntry?.room.voting?.votes ?? [],
+    });
   }
 
   // 9) LEAVE: verifies self or host token

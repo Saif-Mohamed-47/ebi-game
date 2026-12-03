@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Cairo, IBM_Plex_Mono } from 'next/font/google';
+import { StorageSanitizer } from '@/components/StorageSanitizer';
 import './globals.css';
 
 const cairo = Cairo({
@@ -60,6 +61,7 @@ export default function RootLayout({
         suppressHydrationWarning
         className={`${cairo.variable} ${ibmPlexMono.variable} min-h-screen overflow-x-hidden bg-[#080b12] font-sans text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-100`}
       >
+        <StorageSanitizer />
         <div className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(circle_at_top_right,rgba(217,119,6,0.12),transparent_42%),radial-gradient(circle_at_bottom_left,rgba(153,27,27,0.12),transparent_45%)]" />
         {children}
       </body>

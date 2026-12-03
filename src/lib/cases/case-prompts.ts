@@ -36,6 +36,7 @@ export function buildFictionalCasePrompt(params: {
   return `صمم قضية تحقيق جديدة بالكامل بأجواء مصرية (${settingDesc}) مستخدماً seed: ${params.seed}.
 مستوى التعقيد المطلوب:
 - عدد المشتبه فيهم بالضبط: ${params.difficulty.suspectCount} (واحد بس isCulprit: true).
+- شرط حاسم للتنوع: كل واحد من الـ ${params.difficulty.suspectCount} مشتبه فيهم لازم يكون له دافع مختلف تماماً (motive فريد) وأسلوب كلام وشخصية مختلفة تماماً (personality فريدة) وحجة غياب فريدة ومكان مختلف (alibi فريد). ممنوع تماماً تكرار نفس الدافع أو نفس أسلوب الكلام أو ترك أي حقل ناقص!
 - عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds (1 و 2 و 3)، منهم على الأقل دليلين في round 1، وحوالي ${params.difficulty.redHerringsCount} أدلة مضللة (isRedHerring: true).
 - عدد التناقضات المنطقية: ${params.difficulty.contradictionsCount}.
 - استخدم فكرة الحيلة الجنائية دي أو ما يشبهها: ${params.trick.name} (${params.trick.desc}).
@@ -107,9 +108,10 @@ export function buildInspiredCasePrompt(params: {
 - خد الفكرة التقنية للحيلة بس.
 - ممنوع تماماً تشابه القصة الجديدة مع أي قضية تاريخية مشهورة في الأسماء أو البلد أو الوظائف أو تسلسل الأحداث! اخترع أشخاص وأماكن ووقائع جديدة 100%.
 - عدد المشتبه فيهم بالضبط: ${params.difficulty.suspectCount} (واحد فقط isCulprit: true).
+- شرط إلزامي لتنوع الـ ${params.difficulty.suspectCount} شخصيات: كل مشتبه فيه لازم يكون له دافع ظاهر مختلف تماماً (motive فريد خاص به) وأسلوب كلام وشخصية مميزة مختلفة عن الباقين تماماً (personality فريدة) ومكان وحجة غياب مختلفة (alibi فريد). ممنوع تكرار عبارات عامة مثل "متحفظ وحذر في الكلام" أو "خلاف قديم على حسابات ومصالح مؤجلة" أو ترك أي حقل فاضي — وإلا سيتم رفض القضية وإعادتها!
 - عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds 1 و 2 و 3، مع ${params.difficulty.redHerringsCount} أدلة مضللة و${params.difficulty.contradictionsCount} تناقضات.
 ${params.retryFeedback ? `\nملاحظة المراجع المنطقي لإصلاح النسخة السابقة:\n${params.retryFeedback}\n` : ''}
-أعد نفس بنية JSON المحددة بالضبط (settingLabel, title, incidentSummary, trickName, suspects, clues, contradictions, discussionPrompts, solution).`;
+أعد نفس بنية JSON المحددة بالضبط (settingLabel, title, incidentSummary, trickName, suspects: [{id,name,role,personality,alibi,motive,secret,isCulprit,telltaleFlaw}], clues, contradictions, discussionPrompts, solution).`;
 }
 
 export function buildHistoricalAdaptationPrompt(params: {

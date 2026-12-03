@@ -132,6 +132,8 @@ export function validateGeneratedCaseStructure(
 
   const seenSuspectIds = new Set<string>();
   const seenSuspectNames = new Set<string>();
+  const seenMotives = new Set<string>();
+  const seenPersonalities = new Set<string>();
   for (const s of candidate.suspects) {
     if (!s.id || seenSuspectIds.has(s.id)) {
       errors.push(`Duplicate or missing suspect id: ${s.id}`);
@@ -144,6 +146,32 @@ export function validateGeneratedCaseStructure(
     seenSuspectNames.add(normName);
     if (!s.name.trim() || !s.alibi.trim() || !s.role.trim()) {
       errors.push(`Suspect ${s.id} is missing name, role, or alibi.`);
+    }
+    if (!s.motive || s.motive.trim().length < 3) {
+      errors.push(`Suspect ${s.id} is missing a clear motive.`);
+    } else {
+      const normMotive = s.motive
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, '')
+        .replace(/\s+/g, ' ');
+      if (seenMotives.has(normMotive)) {
+        errors.push(`Duplicate suspect motive for ${s.id} ("${s.motive}") — every suspect must have a unique motive.`);
+      }
+      seenMotives.add(normMotive);
+    }
+    if (!s.personality || s.personality.trim().length < 3) {
+      errors.push(`Suspect ${s.id} is missing a distinct personality.`);
+    } else {
+      const normPersonality = s.personality
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, '')
+        .replace(/\s+/g, ' ');
+      if (seenPersonalities.has(normPersonality)) {
+        errors.push(`Duplicate suspect personality for ${s.id} ("${s.personality}") — every suspect must have a distinct personality style.`);
+      }
+      seenPersonalities.add(normPersonality);
     }
     if (/الشاهد رقم\s*\d+/i.test(s.name)) {
       errors.push(`Suspect ${s.id} uses disallowed generic witness name: ${s.name}`);

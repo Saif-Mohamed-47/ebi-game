@@ -1,7 +1,13 @@
 'use client';
 
 import type { RealtimeChannel } from '@supabase/supabase-js';
+import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
+import {
+  CURRENT_ROOM_SNAPSHOT_PREFIX,
+  purgeLegacyEbiStorage,
+} from '@/lib/security/storage-cleanup';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import type { GeneratedCase } from '@/types/cases';
 import type { ConnectionStatus, Player, RoomState, TransportMode } from '@/types/game';
 
 export type RoomWireMessage =
@@ -27,14 +33,27 @@ export interface RoomTransportHandle {
   disconnect: () => Promise<void>;
 }
 
-const LOCAL_ROOM_STORAGE_PREFIX = 'ebi_room_snapshot_v1_';
+const LOCAL_ROOM_STORAGE_PREFIX = CURRENT_ROOM_SNAPSHOT_PREFIX;
+
+function sanitizeRoomForLocalStorage(room: RoomState): RoomState {
+  if (!room.activeCase) return room;
+  // Never store solution / isCulprit in localStorage pre-reveal; even after reveal, strip raw solution on snapshot
+  const safeCase = sanitizeCaseForClient(room.activeCase as GeneratedCase);
+  return {
+    ...room,
+    activeCase: safeCase,
+    revealToken: room.phase === 'reveal' ? room.revealToken : null,
+  };
+}
 
 export function saveRoomSnapshotLocal(room: RoomState): void {
   if (typeof window === 'undefined') return;
   try {
+    purgeLegacyEbiStorage();
+    const cleanRoom = sanitizeRoomForLocalStorage(room);
     window.localStorage.setItem(
       `${LOCAL_ROOM_STORAGE_PREFIX}${room.code}`,
-      JSON.stringify(room),
+      JSON.stringify(cleanRoom),
     );
   } catch {
     // Ignore storage quota errors
@@ -44,9 +63,11 @@ export function saveRoomSnapshotLocal(room: RoomState): void {
 export function loadRoomSnapshotLocal(code: string): RoomState | null {
   if (typeof window === 'undefined') return null;
   try {
+    purgeLegacyEbiStorage();
     const raw = window.localStorage.getItem(`${LOCAL_ROOM_STORAGE_PREFIX}${code}`);
     if (!raw) return null;
-    return JSON.parse(raw) as RoomState;
+    const parsed = JSON.parse(raw) as RoomState;
+    return parsed?.activeCase ? sanitizeRoomForLocalStorage(parsed) : parsed;
   } catch {
     return null;
   }
@@ -175,7 +196,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
     if (!token) return;
     const serverRoom = await fetchRoomFromLocalServer(code, token);
     if (disposed || !serverRoom) return;
-    const hash = `${serverRoom.updatedAt}:${serverRoom.players.length}:${serverRoom.phase}:${serverRoom.hostId}`;
+    const hash = `${serverRoom.updatedAt}:${serverRoom.players.length}:${serverRoom.phase}:${serverRoom.hostId}:${serverRoom.voting?.votes?.length ?? 0}:${serverRoom.interrogation?.messages?.length ?? 0}`;
     if (hash !== lastSeenHash) {
       lastSeenHash = hash;
       onMessage({
@@ -207,7 +228,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
       try {
         if (msg.type === 'room:state') {
           if (!token) return;
-          lastSeenHash = `${msg.room.updatedAt}:${msg.room.players.length}:${msg.room.phase}:${msg.room.hostId}`;
+          lastSeenHash = `${msg.room.updatedAt}:${msg.room.players.length}:${msg.room.phase}:${msg.room.hostId}:${msg.room.voting?.votes?.length ?? 0}:${msg.room.interrogation?.messages?.length ?? 0}`;
           await fetch('/api/rooms', {
             method: 'POST',
             headers: {

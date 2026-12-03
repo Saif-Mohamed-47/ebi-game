@@ -49,7 +49,10 @@ import {
   CASE_CATEGORY_OPTIONS,
   EGYPTIAN_SETTING_OPTIONS,
 } from '@/lib/game-options';
-import { mergeRevealIntoCase } from '@/lib/cases/case-sanitizer';
+import {
+  mergeRevealIntoCase,
+  sanitizeCaseForClient,
+} from '@/lib/cases/case-sanitizer';
 import {
   connectRoomTransport,
   fetchRoomFromLocalServer,
@@ -59,6 +62,10 @@ import {
   type RoomWireMessage,
 } from '@/lib/realtime/room-transport';
 import { loadRoomTokenLocal, saveRoomTokenLocal } from '@/lib/security/client-session';
+import {
+  CURRENT_CASE_CACHE_PREFIX,
+  purgeLegacyEbiStorage,
+} from '@/lib/security/storage-cleanup';
 import { generateCaseSeed, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   addLocalPassAndPlayPlayer,
@@ -164,9 +171,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     overrideSeed?: string;
   } | null>(null);
 
-  // Room session token & Phase 5 reveal fetch state
+  // Room session token & Phase 5 voting / reveal fetch state
   const [roomToken, setRoomToken] = useState<string | null>(null);
   const [joinError, setJoinError] = useState('');
+  const [isSubmittingVote, setIsSubmittingVote] = useState(false);
+  const [voteError, setVoteError] = useState('');
   const [isClosingVoting, setIsClosingVoting] = useState(false);
   const [revealError, setRevealError] = useState('');
 
@@ -186,8 +195,24 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     }
   }, [room]);
 
-  // Load local player profile
+  // Load local player profile & purge legacy storage snapshots
   useEffect(() => {
+    purgeLegacyEbiStorage();
+    if (typeof window !== 'undefined' && validCode) {
+      try {
+        const rawUsed = window.sessionStorage.getItem(`ebi_used_cases_v1_${code}`);
+        if (rawUsed) {
+          const parsedUsed = JSON.parse(rawUsed);
+          if (Array.isArray(parsedUsed)) {
+            usedCaseTemplateIdsRef.current = parsedUsed.filter(
+              (x): x is string => typeof x === 'string' && x.trim().length > 0,
+            );
+          }
+        }
+      } catch {
+        // Ignore sessionStorage errors
+      }
+    }
     const loaded = loadLocalPlayerProfile();
     setProfile(loaded);
     setOnboardingName(loaded.name);
@@ -195,7 +220,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     if (!loaded.name.trim()) {
       setNeedsOnboarding(true);
     }
-  }, []);
+  }, [code, validCode]);
 
   // Initialize room & transport once profile is ready and onboarded
   useEffect(() => {
@@ -450,20 +475,23 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               avatar: profile.avatar,
               isReady: existingSelf?.isReady ?? msg.room.hostId === profile.id,
             });
-            // Preserve local vote if we already cast one in parallel during online voting
-            const localVote = current.voting?.votes.find(
-              (v) => v.playerId === profile.id,
-            );
+            // Merge union of concurrent votes during active voting so server/broadcast votes aren't overwritten
             if (
-              localVote &&
               withSelf.phase === 'voting' &&
-              !withSelf.voting?.votes.some((v) => v.playerId === profile.id)
+              current.phase === 'voting' &&
+              withSelf.activeCase?.id === current.activeCase?.id
             ) {
+              const mergedVotes = [...(withSelf.voting?.votes ?? [])];
+              for (const cv of current.voting?.votes ?? []) {
+                if (!mergedVotes.some((v) => v.playerId === cv.playerId)) {
+                  mergedVotes.push(cv);
+                }
+              }
               setRoom({
                 ...withSelf,
                 voting: {
-                  startedAt: withSelf.voting?.startedAt ?? Date.now(),
-                  votes: [...(withSelf.voting?.votes ?? []), localVote],
+                  startedAt: withSelf.voting?.startedAt ?? current.voting?.startedAt ?? Date.now(),
+                  votes: mergedVotes,
                   closedAt: withSelf.voting?.closedAt ?? null,
                 },
               });
@@ -579,6 +607,27 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           room: nextRoom,
           senderId: profile.id,
         });
+        // Also keep /api/rooms server state synchronized when Supabase transport is active
+        const token = roomTokenRef.current;
+        if (
+          transportRef.current?.mode === 'supabase' &&
+          nextRoom.hostId === profile.id &&
+          token
+        ) {
+          void fetch('/api/rooms', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-ebi-room-token': token,
+            },
+            body: JSON.stringify({
+              action: 'sync',
+              code: nextRoom.code,
+              room: nextRoom,
+              roomToken: token,
+            }),
+          }).catch(() => {});
+        }
       }
     },
     [profile],
@@ -703,7 +752,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       seed: targetSeed,
     };
 
-    const clientCacheKey = `ebi_case_v3_${room.code}_${targetSeed}_${nextSettings.category}_${nextSettings.egyptianSetting}_${nextSettings.suspectCount}_${selectedHistoricalId || 'auto'}_${effectiveFallback ? 'fb' : 'ai'}`;
+    const clientCacheKey = `${CURRENT_CASE_CACHE_PREFIX}${room.code}_${targetSeed}_${nextSettings.category}_${nextSettings.egyptianSetting}_${nextSettings.suspectCount}_${selectedHistoricalId || 'auto'}_${effectiveFallback ? 'fb' : 'ai'}`;
 
     // Peek local cache before pre-flight readiness check
     let cachedEntry: { caseData: ClientCaseData; caseSeal: string } | null = null;
@@ -842,18 +891,31 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         const tplMatch = caseData.id.match(/^(FB-[A-Z]+-\d+)/);
         const tplId =
           caseData.historicalMeta?.sourceCaseId ?? tplMatch?.[1] ?? null;
-        if (tplId && !usedCaseTemplateIdsRef.current.includes(tplId)) {
+        if (tplId) {
           usedCaseTemplateIdsRef.current = [
             ...usedCaseTemplateIdsRef.current,
             tplId,
-          ];
+          ].slice(-60);
+          if (typeof window !== 'undefined') {
+            try {
+              window.sessionStorage.setItem(
+                `ebi_used_cases_v1_${room.code}`,
+                JSON.stringify(usedCaseTemplateIdsRef.current),
+              );
+            } catch {
+              // Ignore storage limits
+            }
+          }
         }
 
         if (typeof window !== 'undefined') {
           try {
+            const safeCachedCase = sanitizeCaseForClient(
+              caseData as GeneratedCase,
+            );
             window.localStorage.setItem(
               clientCacheKey,
-              JSON.stringify({ caseData, caseSeal }),
+              JSON.stringify({ caseData: safeCachedCase, caseSeal }),
             );
           } catch {
             // Ignore storage limits
@@ -979,14 +1041,15 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     });
   };
 
-  const handleStartVoting = () => {
+  const handleStartVoting = async () => {
     if (!room || !isHost) return;
     setRevealError('');
+    setVoteError('');
     const votingRoom = startVotingPhase(room);
     broadcastRoomUpdate(votingRoom);
     const activeToken = roomTokenRef.current;
     if (activeToken) {
-      void fetch('/api/rooms', {
+      await fetch('/api/rooms', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -996,23 +1059,67 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           action: 'start_voting',
           code: room.code,
           roomToken: activeToken,
+          room: votingRoom,
         }),
       }).catch(() => {});
     }
   };
 
-  const handleCastVote = (payload: {
+  const handleCastVote = async (payload: {
     playerId: string;
     playerName: string;
     suspectId: string;
     suspectName: string;
     reactionMs?: number;
-  }) => {
-    if (!room) return;
-    broadcastRoomUpdate(castPlayerVote(room, payload));
-    const activeToken = roomTokenRef.current;
-    if (activeToken) {
-      void fetch('/api/rooms', {
+  }): Promise<boolean> => {
+    if (!room) return false;
+
+    // Single-phone local pass-and-play without server requirement
+    if (room.settings.mode === 'single_phone') {
+      const next = castPlayerVote(room, payload);
+      broadcastRoomUpdate(next);
+      return true;
+    }
+
+    setIsSubmittingVote(true);
+    setVoteError('');
+
+    try {
+      let activeToken = roomTokenRef.current;
+      if (!activeToken && profile) {
+        const joinRes = await fetch('/api/rooms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'join',
+            code: room.code,
+            player: {
+              id: profile.id,
+              name: profile.name,
+              avatar: profile.avatar,
+              isReady: room.hostId === profile.id,
+            },
+          }),
+        });
+        if (joinRes.ok) {
+          const joinData = (await joinRes.json().catch(() => null)) as {
+            roomToken?: string;
+          } | null;
+          if (joinData?.roomToken) {
+            activeToken = joinData.roomToken;
+            saveRoomTokenLocal(room.code, profile.id, activeToken);
+            setRoomToken(activeToken);
+            roomTokenRef.current = activeToken;
+          }
+        }
+      }
+
+      if (!activeToken) {
+        setVoteError('تعذر التحقق من جلسة اللاعب للتصويت. جرّب إعادة المحاولة أو حدّث الصفحة.');
+        return false;
+      }
+
+      let res = await fetch('/api/rooms', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1023,10 +1130,104 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           code: room.code,
           roomToken: activeToken,
           playerId: payload.playerId,
+          voterName: payload.playerName,
           suspectId: payload.suspectId,
           reactionMs: payload.reactionMs,
+          caseId: room.activeCase?.id,
+          caseSeal: room.caseSeal,
+          blockedVoterIds: room.investigation?.blockedVoterIds ?? [],
         }),
-      }).catch(() => {});
+      });
+
+      if (res.status === 400 && isHost) {
+        const startRes = await fetch('/api/rooms', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-ebi-room-token': activeToken,
+          },
+          body: JSON.stringify({
+            action: 'start_voting',
+            code: room.code,
+            roomToken: activeToken,
+            room: room.phase === 'voting' ? room : startVotingPhase(room),
+          }),
+        });
+        if (startRes.ok) {
+          res = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-ebi-room-token': activeToken,
+            },
+            body: JSON.stringify({
+              action: 'cast_vote',
+              code: room.code,
+              roomToken: activeToken,
+              playerId: payload.playerId,
+              voterName: payload.playerName,
+              suspectId: payload.suspectId,
+              reactionMs: payload.reactionMs,
+              caseId: room.activeCase?.id,
+              caseSeal: room.caseSeal,
+              blockedVoterIds: room.investigation?.blockedVoterIds ?? [],
+            }),
+          });
+        }
+      }
+
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        room?: RoomState | null;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        setVoteError(
+          data?.error || 'تعذر تسجيل صوتك في السيرفر. تأكد من الاتصال وجرب تاني.',
+        );
+        return false;
+      }
+
+      // Only update UI & broadcast AFTER server confirmed 200 OK
+      const latestRoom = roomRef.current ?? room;
+      const localVoted = castPlayerVote(latestRoom, payload);
+      const serverVotes = data.room?.voting?.votes ?? [];
+      const mergedVotes = [...(localVoted.voting?.votes ?? [])];
+      for (const sv of serverVotes) {
+        if (!mergedVotes.some((v) => v.playerId === sv.playerId)) {
+          mergedVotes.push(sv);
+        }
+      }
+
+      const confirmedRoom: RoomState = {
+        ...localVoted,
+        voting: {
+          startedAt:
+            data.room?.voting?.startedAt ??
+            localVoted.voting?.startedAt ??
+            Date.now(),
+          votes: mergedVotes,
+          closedAt: data.room?.voting?.closedAt ?? null,
+        },
+        updatedAt: Date.now(),
+      };
+      setRoom(confirmedRoom);
+      roomRef.current = confirmedRoom;
+      saveRoomSnapshotLocal(confirmedRoom);
+      if (profile && confirmedRoom.settings.mode === 'online') {
+        void transportRef.current?.send({
+          type: 'room:state',
+          room: confirmedRoom,
+          senderId: profile.id,
+        });
+      }
+      return true;
+    } catch {
+      setVoteError('انقطع الاتصال بالسيرفر أثناء التصويت. اضغط إعادة المحاولة.');
+      return false;
+    } finally {
+      setIsSubmittingVote(false);
     }
   };
 
@@ -1061,6 +1262,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       const closePayload = (await closeRes.json()) as {
         ok?: boolean;
         revealToken?: string;
+        votes?: RoomState['voting'] extends infer V
+          ? V extends { votes: infer L }
+            ? L
+            : never
+          : never;
         error?: string;
       };
       if (!closeRes.ok || !closePayload.ok || !closePayload.revealToken) {
@@ -1094,10 +1300,26 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         room.activeCase,
         revealPayload.reveal,
       );
+      const mergedFinalVotes = [...(room.voting?.votes ?? [])];
+      for (const sv of closePayload.votes ?? []) {
+        if (!mergedFinalVotes.some((v) => v.playerId === sv.playerId)) {
+          mergedFinalVotes.push(sv);
+        }
+      }
       const roomWithSolution: RoomState = {
         ...room,
         activeCase: revealedCase,
         revealToken: closePayload.revealToken,
+        voting: room.voting
+          ? {
+              ...room.voting,
+              votes: mergedFinalVotes,
+            }
+          : {
+              startedAt: Date.now(),
+              votes: mergedFinalVotes,
+              closedAt: Date.now(),
+            },
       };
       broadcastRoomUpdate(closeVotingAndStartReveal(roomWithSolution));
     } catch (err) {
@@ -1385,6 +1607,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           caseData={room.activeCase}
           localPlayerId={profile.id}
           isHost={isHost}
+          isSubmittingVote={isSubmittingVote}
+          voteError={voteError}
           isClosingVoting={isClosingVoting}
           revealError={revealError}
           onCastVote={handleCastVote}
