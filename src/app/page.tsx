@@ -93,20 +93,27 @@ export default function HomePage() {
     });
     saveRoomSnapshotLocal(initialRoom);
 
-    try {
-      const res = await fetch('/api/rooms', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'create', code, room: initialRoom }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { roomToken?: string };
-        if (data.roomToken) {
-          saveRoomTokenLocal(code, profile.id, data.roomToken);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const res = await fetch('/api/rooms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'create', code, room: initialRoom }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { roomToken?: string };
+          if (data.roomToken) {
+            saveRoomTokenLocal(code, profile.id, data.roomToken);
+          }
+          break;
         }
+        if (res.status < 500) break;
+      } catch {
+        // Retry briefly on transient cold-start network errors
       }
-    } catch {
-      // Ignore network errors; RoomLobby syncs on mount
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
     }
 
     router.push(`/room/${code}?mode=${mode}`);

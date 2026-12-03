@@ -271,6 +271,8 @@ export async function interrogateSuspect(
             }),
             temperature: 0.6,
             maxTokens: 2048,
+            timeoutMs: 20_000,
+            maxRetries: 1,
           });
 
           let rawAnswer = data.answer?.trim();

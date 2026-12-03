@@ -15,6 +15,11 @@ import {
   getClientIpKey,
 } from '@/lib/security/rate-limit';
 import {
+  deleteStoredRoom,
+  getStoredRoom,
+  setStoredRoom,
+} from '@/lib/security/room-store';
+import {
   issueRevealAuthorizationToken,
   issueRoomSessionToken,
   unsealCaseForServer,
@@ -31,22 +36,6 @@ import type {
 
 export const dynamic = 'force-dynamic';
 
-interface StoredRoomEntry {
-  room: RoomState;
-  lastTouched: number;
-  votingStartedAt: number | null;
-  votingClosed: boolean;
-}
-
-const globalForRooms = globalThis as unknown as {
-  __ebiRoomsStore?: Map<string, StoredRoomEntry>;
-};
-
-const roomsStore =
-  globalForRooms.__ebiRoomsStore ?? new Map<string, StoredRoomEntry>();
-globalForRooms.__ebiRoomsStore = roomsStore;
-
-const ROOM_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
 const BAD_CODE_WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_BAD_CODE_ATTEMPTS_PER_MIN = 10;
 
@@ -57,14 +46,6 @@ const CLIENT_MUTABLE_PHASES = new Set<RoomPhase>([
   'interrogation',
   'discussion',
 ]);
-
-function pruneExpiredRooms(now: number): void {
-  for (const [code, entry] of roomsStore.entries()) {
-    if (now - entry.lastTouched > ROOM_TTL_MS) {
-      roomsStore.delete(code);
-    }
-  }
-}
 
 /**
  * Ensures any non-reveal room snapshot stored/returned by the room registry never contains solutions.
@@ -160,13 +141,16 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  pruneExpiredRooms(now);
-  const entry = roomsStore.get(code);
+  const entry = await getStoredRoom(code, now);
   if (!entry) {
     const throttled = consumeBadCodeAttempt(ip, now);
     if (throttled) return throttled;
     return NextResponse.json(
-      { ok: false, error: 'الغرفة غير موجودة أو انتهت.' },
+      {
+        ok: false,
+        error:
+          'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إنشاء غرفة جديدة.',
+      },
       { status: 404 },
     );
   }
@@ -255,8 +239,7 @@ export async function POST(req: NextRequest) {
   const headerToken = req.headers.get('x-ebi-room-token');
   const presentedToken = body.roomToken ?? headerToken;
 
-  pruneExpiredRooms(now);
-  const existingEntry = roomsStore.get(code);
+  const existingEntry = await getStoredRoom(code, now);
   const existing = existingEntry?.room ?? null;
 
   // 1) CREATE: initializes room cleanly in lobby state & issues host token
@@ -287,12 +270,16 @@ export async function POST(req: NextRequest) {
     });
     const safeRoom = updateRoomSettings(baseRoom, body.room.settings ?? {}, now);
 
-    roomsStore.set(code, {
-      room: safeRoom,
-      lastTouched: now,
-      votingStartedAt: null,
-      votingClosed: false,
-    });
+    await setStoredRoom(
+      code,
+      {
+        room: safeRoom,
+        lastTouched: now,
+        votingStartedAt: null,
+        votingClosed: false,
+      },
+      now,
+    );
     const roomToken = issueRoomSessionToken({
       roomCode: code,
       playerId: safeRoom.hostId,
@@ -308,7 +295,11 @@ export async function POST(req: NextRequest) {
       const throttled = consumeBadCodeAttempt(ip, now);
       if (throttled) return throttled;
       return NextResponse.json(
-        { ok: false, error: 'الغرفة غير موجودة أو الكود غلط.' },
+        {
+          ok: false,
+          error:
+            'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
+        },
         { status: 404 },
       );
     }
@@ -349,12 +340,16 @@ export async function POST(req: NextRequest) {
       existingEntry?.votingClosed ?? false,
     );
 
-    roomsStore.set(code, {
-      room: updated,
-      lastTouched: now,
-      votingStartedAt: existingEntry?.votingStartedAt ?? null,
-      votingClosed: existingEntry?.votingClosed ?? false,
-    });
+    await setStoredRoom(
+      code,
+      {
+        room: updated,
+        lastTouched: now,
+        votingStartedAt: existingEntry?.votingStartedAt ?? null,
+        votingClosed: existingEntry?.votingClosed ?? false,
+      },
+      now,
+    );
 
     const roomToken = issueRoomSessionToken({
       roomCode: code,
@@ -453,31 +448,39 @@ export async function POST(req: NextRequest) {
         updatedAt: Math.max(incoming.updatedAt, existing.updatedAt, now),
       };
 
-      roomsStore.set(code, {
-        room: merged,
-        lastTouched: now,
-        votingStartedAt:
-          incoming.phase === 'lobby'
-            ? null
-            : existingEntry?.votingStartedAt ??
-              (incoming.phase === 'voting' ? now : null),
-        votingClosed:
-          incoming.phase === 'reveal'
-            ? allowRevealSolution
-            : incoming.phase === 'lobby'
-              ? false
-              : existingEntry?.votingClosed ?? false,
-      });
+      await setStoredRoom(
+        code,
+        {
+          room: merged,
+          lastTouched: now,
+          votingStartedAt:
+            incoming.phase === 'lobby'
+              ? null
+              : existingEntry?.votingStartedAt ??
+                (incoming.phase === 'voting' ? now : null),
+          votingClosed:
+            incoming.phase === 'reveal'
+              ? allowRevealSolution
+              : incoming.phase === 'lobby'
+                ? false
+                : existingEntry?.votingClosed ?? false,
+        },
+        now,
+      );
       return NextResponse.json({ ok: true, room: merged });
     }
 
     // Re-hydrate warm store only for verified host token (e.g. across serverless hops)
-    roomsStore.set(code, {
-      room: incoming,
-      lastTouched: now,
-      votingStartedAt: incoming.phase === 'voting' ? now : null,
-      votingClosed: allowRevealSolution && incoming.phase === 'reveal',
-    });
+    await setStoredRoom(
+      code,
+      {
+        room: incoming,
+        lastTouched: now,
+        votingStartedAt: incoming.phase === 'voting' ? now : null,
+        votingClosed: allowRevealSolution && incoming.phase === 'reveal',
+      },
+      now,
+    );
     return NextResponse.json({ ok: true, room: incoming });
   }
 
@@ -498,12 +501,16 @@ export async function POST(req: NextRequest) {
       );
     }
     const updated = removePlayerFromRoom(existing, targetId, now);
-    roomsStore.set(code, {
-      room: updated,
-      lastTouched: now,
-      votingStartedAt: existingEntry?.votingStartedAt ?? null,
-      votingClosed: existingEntry?.votingClosed ?? false,
-    });
+    await setStoredRoom(
+      code,
+      {
+        room: updated,
+        lastTouched: now,
+        votingStartedAt: existingEntry?.votingStartedAt ?? null,
+        votingClosed: existingEntry?.votingClosed ?? false,
+      },
+      now,
+    );
     return NextResponse.json({
       ok: true,
       room: scrubRoomActiveCaseIfNeeded(updated, existingEntry?.votingClosed ?? false),
@@ -520,12 +527,16 @@ export async function POST(req: NextRequest) {
       );
     }
     const updated = updateRoomSettings(existing, body.settings ?? {}, now);
-    roomsStore.set(code, {
-      room: updated,
-      lastTouched: now,
-      votingStartedAt: existingEntry?.votingStartedAt ?? null,
-      votingClosed: existingEntry?.votingClosed ?? false,
-    });
+    await setStoredRoom(
+      code,
+      {
+        room: updated,
+        lastTouched: now,
+        votingStartedAt: existingEntry?.votingStartedAt ?? null,
+        votingClosed: existingEntry?.votingClosed ?? false,
+      },
+      now,
+    );
     return NextResponse.json({ ok: true, room: updated });
   }
 
@@ -548,12 +559,16 @@ export async function POST(req: NextRequest) {
       phase: body.phase,
       updatedAt: now,
     };
-    roomsStore.set(code, {
-      room: updated,
-      lastTouched: now,
-      votingStartedAt: body.phase === 'lobby' ? null : existingEntry?.votingStartedAt ?? null,
-      votingClosed: body.phase === 'lobby' ? false : existingEntry?.votingClosed ?? false,
-    });
+    await setStoredRoom(
+      code,
+      {
+        room: updated,
+        lastTouched: now,
+        votingStartedAt: body.phase === 'lobby' ? null : existingEntry?.votingStartedAt ?? null,
+        votingClosed: body.phase === 'lobby' ? false : existingEntry?.votingClosed ?? false,
+      },
+      now,
+    );
     return NextResponse.json({
       ok: true,
       room: scrubRoomActiveCaseIfNeeded(updated, false),
@@ -586,10 +601,16 @@ export async function POST(req: NextRequest) {
             }
           : existing;
       const nextRoom = startVotingPhase(hydrated, now);
-      existingEntry!.votingStartedAt = now;
-      existingEntry!.votingClosed = false;
-      existingEntry!.lastTouched = now;
-      existingEntry!.room = nextRoom;
+      await setStoredRoom(
+        code,
+        {
+          room: nextRoom,
+          lastTouched: now,
+          votingStartedAt: now,
+          votingClosed: false,
+        },
+        now,
+      );
       return NextResponse.json({
         ok: true,
         startedAt: now,
@@ -599,12 +620,16 @@ export async function POST(req: NextRequest) {
     if (body.room && body.room.hostId === verified.playerId) {
       const scrubbed = scrubRoomActiveCaseIfNeeded(body.room, false);
       const nextRoom = startVotingPhase(scrubbed, now);
-      roomsStore.set(code, {
-        room: nextRoom,
-        lastTouched: now,
-        votingStartedAt: now,
-        votingClosed: false,
-      });
+      await setStoredRoom(
+        code,
+        {
+          room: nextRoom,
+          lastTouched: now,
+          votingStartedAt: now,
+          votingClosed: false,
+        },
+        now,
+      );
       return NextResponse.json({
         ok: true,
         startedAt: now,
@@ -688,12 +713,16 @@ export async function POST(req: NextRequest) {
         },
         now,
       );
-      roomsStore.set(code, {
-        room: updated,
-        lastTouched: now,
-        votingStartedAt: existingEntry?.votingStartedAt ?? now,
-        votingClosed: false,
-      });
+      await setStoredRoom(
+        code,
+        {
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: existingEntry?.votingStartedAt ?? now,
+          votingClosed: false,
+        },
+        now,
+      );
       return NextResponse.json({
         ok: true,
         room: scrubRoomActiveCaseIfNeeded(updated, false),
@@ -770,12 +799,16 @@ export async function POST(req: NextRequest) {
       },
       now,
     );
-    roomsStore.set(code, {
-      room: updated,
-      lastTouched: now,
-      votingStartedAt: now,
-      votingClosed: false,
-    });
+    await setStoredRoom(
+      code,
+      {
+        room: updated,
+        lastTouched: now,
+        votingStartedAt: now,
+        votingClosed: false,
+      },
+      now,
+    );
     return NextResponse.json({
       ok: true,
       room: scrubRoomActiveCaseIfNeeded(updated, false),
@@ -853,21 +886,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let savedClosedVotes = existingEntry?.room.voting?.votes ?? [];
     if (existingEntry) {
-      existingEntry.votingClosed = true;
-      existingEntry.lastTouched = now;
-      existingEntry.room = {
+      const closedRoom: RoomState = {
         ...existingEntry.room,
         phase: 'reveal',
         revealToken,
         updatedAt: now,
       };
+      await setStoredRoom(
+        code,
+        {
+          room: closedRoom,
+          lastTouched: now,
+          votingStartedAt: existingEntry.votingStartedAt,
+          votingClosed: true,
+        },
+        now,
+      );
+      savedClosedVotes = closedRoom.voting?.votes ?? [];
     }
 
     return NextResponse.json({
       ok: true,
       revealToken,
-      votes: existingEntry?.room.voting?.votes ?? [],
+      votes: savedClosedVotes,
     });
   }
 
@@ -888,14 +931,18 @@ export async function POST(req: NextRequest) {
     }
     const updated = removePlayerFromRoom(existing, body.playerId.trim(), now);
     if (updated.players.length === 0) {
-      roomsStore.delete(code);
+      await deleteStoredRoom(code);
     } else {
-      roomsStore.set(code, {
-        room: updated,
-        lastTouched: now,
-        votingStartedAt: existingEntry?.votingStartedAt ?? null,
-        votingClosed: existingEntry?.votingClosed ?? false,
-      });
+      await setStoredRoom(
+        code,
+        {
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: existingEntry?.votingStartedAt ?? null,
+          votingClosed: existingEntry?.votingClosed ?? false,
+        },
+        now,
+      );
     }
     return NextResponse.json({
       ok: true,

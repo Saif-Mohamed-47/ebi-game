@@ -16,7 +16,7 @@ export const EBI_CASE_SYSTEM_PROMPT = `أنت كاتب ومصمم قضايا غ�
 4. يجب أن يكون هناك جاني واحد فقط (isCulprit: true) والباقي أبرياء (isCulprit: false).
 5. الجاني لازم يبان بريء في البداية، وكل دليل ضده لازم يكون له تفسير تاني بريء محتمل (innocentExplanation)، عشان في النهاية الكل يقول "كان قدام عينينا!".
 6. الحل لازم يتوصل له من الأدلة المعروضة فقط — ممنوع اختراع معلومة مخفية وقت الكشف مش موجودة في الأدلة.
-7. أرجع JSON صافي مطابق تماماً للبنية المطلوبة.`;
+7. أرجع JSON صافي مطابق تماماً للبنية المطلوبة، وتجنب وضع علامات التنصيص المزدوجة (") داخل النصوص العربية (استخدم أقواس «» أو علامات مفردة بدلاً منها عشان صيغة الـ JSON تفضل سليمة 100%).`;
 
 function resolveSettingDescription(setting: EgyptianSetting): string {
   const found = EGYPTIAN_SETTING_OPTIONS.find((s) => s.id === setting);
@@ -113,7 +113,48 @@ export function buildInspiredCasePrompt(params: {
 - شرط إلزامي لتنوع الـ ${params.difficulty.suspectCount} شخصيات: كل مشتبه فيه لازم يكون له دافع ظاهر مختلف تماماً (motive فريد خاص به) وأسلوب كلام وشخصية مميزة مختلفة عن الباقين تماماً (personality فريدة) ومكان وحجة غياب مختلفة (alibi فريد). ممنوع تكرار عبارات عامة مثل "متحفظ وحذر في الكلام" أو "خلاف قديم على حسابات ومصالح مؤجلة" أو ترك أي حقل فاضي — وإلا سيتم رفض القضية وإعادتها!
 - عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds 1 و 2 و 3، مع ${params.difficulty.redHerringsCount} أدلة مضللة و${params.difficulty.contradictionsCount} تناقضات.
 ${params.retryFeedback ? `\nملاحظة المراجع المنطقي لإصلاح النسخة السابقة:\n${params.retryFeedback}\n` : ''}
-أعد نفس بنية JSON المحددة بالضبط (settingLabel, title, incidentSummary, trickName, suspects: [{id,name,role,personality,alibi,motive,secret,isCulprit,telltaleFlaw}], clues, contradictions, discussionPrompts, solution).`;
+أعد JSON بهذه البنية الكاملة بالضبط (نفس مفاتيح clues و solution حرفياً):
+{
+  "settingLabel": "اسم المكان بالتحديد",
+  "title": "عنوان مثير للقضية",
+  "incidentSummary": "ملخص الجريمة والضحية بالاسم الكامل والوقت والمكان من غير حرق الحل",
+  "trickName": "اسم الحيلة التقنية بالعربي",
+  "suspects": [
+    {
+      "id": "s1",
+      "name": "اسم مصري خيالي",
+      "role": "دوره وعلاقته بالضحية",
+      "personality": "أسلوب كلامه المميز في التحقيق",
+      "alibi": "حجة الغياب المحددة",
+      "motive": "الدافع الظاهر الفريد",
+      "secret": "سر صغير بيخبيه",
+      "isCulprit": false,
+      "telltaleFlaw": "تفصيلة بتميزه أو غلطة كدب فيها لو هو الجاني"
+    }
+  ],
+  "clues": [
+    {
+      "id": "c1",
+      "round": 1,
+      "title": "عنوان الدليل",
+      "description": "وصف الدليل الملموس بوضوح",
+      "isRedHerring": false,
+      "innocentExplanation": "تفسير منطقي بريء محتمل",
+      "culpritConnection": "إزاي الدليل ده بيربط الجاني أو يوضح التضليل"
+    }
+  ],
+  "contradictions": ["تناقض 1", "تناقض 2"],
+  "discussionPrompts": ["مين كان عنده فرصة؟", "مين كان ليه دافع؟", "إيه اللي ما يتفسرش؟"],
+  "solution": {
+    "culpritId": "s2",
+    "culpritName": "اسم الجاني",
+    "timeline": ["الخطوة 1", "الخطوة 2", "الخطوة 3"],
+    "howItWasDone": "شرح تفصيلي واضح إزاي الجريمة اتنفذت من الأدلة فقط",
+    "keyCluesUsed": ["دليل 1", "دليل 2"],
+    "commonMistakes": "فين ممكن اللاعبين يغلطوا ويتخدعوا",
+    "trickExplanation": "شرح الحيلة التقنية في الجريمة"
+  }
+}`;
 }
 
 export function buildHistoricalAdaptationPrompt(params: {

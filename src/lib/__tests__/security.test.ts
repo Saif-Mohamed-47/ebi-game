@@ -27,6 +27,10 @@ import {
 import { buildInterrogationSystemPrompt } from '@/lib/interrogation/interrogation-prompts';
 import { createInitialInvestigationProgress, createInitialRoomState } from '@/lib/room-state';
 import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
+import {
+  clearMemoryRoomStoreForTests,
+  getRoomStoreDriver,
+} from '@/lib/security/room-store';
 import { resetServerVaultForTests } from '@/lib/security/server-vault';
 import { purgeLegacyEbiStorage } from '@/lib/security/storage-cleanup';
 
@@ -1097,5 +1101,115 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     };
     expect(getJson.room.players).toHaveLength(1);
     expect(getJson.room.players[0].name).toBe('سيف الأصلي');
+  });
+
+  it('persists rooms across cold serverless instances via Supabase DB / Upstash Redis and returns clear Arabic 404 when absent', async () => {
+    const origEnv = { ...process.env };
+    const origFetch = globalThis.fetch;
+    const remoteDb = new Map<string, Record<string, unknown>>();
+
+    try {
+      // Simulate Supabase REST table persistence
+      process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://mock-proj.supabase.co';
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
+      delete process.env.UPSTASH_REDIS_REST_URL;
+      delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      expect(getRoomStoreDriver()).toBe('supabase_db');
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.includes('/rest/v1/ebi_rooms')) {
+          if (method === 'POST') {
+            const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+            remoteDb.set(String(body.code), body);
+            return new Response('', { status: 201 });
+          }
+          if (method === 'GET') {
+            const match = url.match(/code=eq\.([A-Z0-9]+)/);
+            const code = match?.[1] ?? '';
+            const row = remoteDb.get(code);
+            return new Response(JSON.stringify(row ? [row] : []), { status: 200 });
+          }
+          if (method === 'DELETE') {
+            const match = url.match(/code=eq\.([A-Z0-9]+)/);
+            if (match?.[1]) remoteDb.delete(match[1]);
+            return new Response('', { status: 204 });
+          }
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }) as typeof fetch;
+
+      const code = 'PERSDB';
+      const hostId = generatePlayerUuid();
+      const hostRoom = createInitialRoomState({
+        code,
+        mode: 'online',
+        hostPlayer: { id: hostId, name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+        now: 5000,
+      });
+
+      const crRes = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'create',
+          code,
+          room: hostRoom,
+        }),
+      );
+      expect(crRes.status).toBe(200);
+      const { roomToken: hostToken } = (await crRes.json()) as { roomToken: string };
+      expect(remoteDb.has(code)).toBe(true);
+
+      // Wipe in-memory L1 map to simulate a completely fresh cold serverless instance!
+      clearMemoryRoomStoreForTests();
+
+      // Player 2 joining on cold instance B MUST succeed instead of returning 404!
+      const joinRes = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'join',
+          code,
+          player: {
+            id: generatePlayerUuid(),
+            name: 'كريم',
+            avatar: DEFAULT_AVATAR_CONFIG,
+            isReady: false,
+          },
+        }),
+      );
+      expect(joinRes.status).toBe(200);
+      const joinJson = (await joinRes.json()) as { room: { players: Array<{ name: string }> } };
+      expect(joinJson.room.players.map((p) => p.name)).toEqual(['سيف', 'كريم']);
+
+      // Wipe L1 memory again and verify Host GET succeeds from persistent DB
+      clearMemoryRoomStoreForTests();
+      const getRes = await getRoomsRoute(
+        new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+          headers: { 'x-ebi-room-token': hostToken },
+        }),
+      );
+      expect(getRes.status).toBe(200);
+
+      // Unknown room code returns clear Arabic 404 JSON
+      const missingRes = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'join',
+          code: 'ZZZZZZ',
+          player: {
+            id: generatePlayerUuid(),
+            name: 'زائر',
+            avatar: DEFAULT_AVATAR_CONFIG,
+            isReady: false,
+          },
+        }),
+      );
+      expect(missingRes.status).toBe(404);
+      const missingJson = (await missingRes.json()) as { error?: string };
+      expect(missingJson.error).toContain('الغرفة غير موجودة');
+    } finally {
+      clearMemoryRoomStoreForTests();
+      process.env = { ...origEnv };
+      globalThis.fetch = origFetch;
+      vi.restoreAllMocks();
+    }
   });
 });

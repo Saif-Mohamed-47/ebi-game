@@ -2,6 +2,24 @@ import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
 
 export type LlmProviderName = 'gemini' | 'groq';
 
+export type AiFailureKind =
+  | 'ok'
+  | '429_rate_limit'
+  | 'timeout'
+  | 'invalid_json'
+  | 'http_error'
+  | 'network_error';
+
+export interface AiAttemptDiagnostic {
+  provider: LlmProviderName;
+  model: string;
+  attempt: number;
+  statusCode?: number;
+  failureKind: AiFailureKind;
+  durationMs: number;
+  error?: string;
+}
+
 export interface LlmJsonCallOptions {
   systemPrompt: string;
   userPrompt: string;
@@ -11,18 +29,25 @@ export interface LlmJsonCallOptions {
   maxRetries?: number;
   baseBackoffMs?: number;
   sleepFn?: (ms: number) => Promise<void>;
+  /** Internal diagnostic collector populated per attempt */
+  diagnosticsOut?: AiAttemptDiagnostic[];
 }
 
 export interface LlmJsonCallResult<T> {
   data: T;
   provider: LlmProviderName;
+  model?: string;
+  durationMs?: number;
 }
 
 export interface AiReadinessResult {
   ready: boolean;
   status: 'ok' | 'fallback_ready' | 'unavailable';
   activeProvider: LlmProviderName | null;
+  activeModel?: string | null;
   messageAr: string;
+  failureReason?: string;
+  diagnostics?: AiAttemptDiagnostic[];
   checkedAt: number;
 }
 
@@ -30,6 +55,7 @@ export const DEFAULT_ATTEMPT_TIMEOUT_MS = 20_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_BASE_BACKOFF_MS = 700;
 const HEALTH_CACHE_TTL_MS = 25_000;
+const GEMINI_BUDGET_BEFORE_FAILOVER_MS = 24_000;
 
 const globalForHealth = globalThis as unknown as {
   __ebiAiHealthCache?: AiReadinessResult;
@@ -45,16 +71,32 @@ export function extractJsonFromText<T>(rawText: string): T {
   const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
 
-  try {
-    return JSON.parse(candidate) as T;
-  } catch {
-    const start = candidate.indexOf('{');
-    const end = candidate.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      return JSON.parse(candidate.slice(start, end + 1)) as T;
+  const tryParse = (input: string): T | null => {
+    try {
+      return JSON.parse(input) as T;
+    } catch {
+      const sanitized = input
+        .replace(/,\s*([}\]])/g, '$1')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+      try {
+        return JSON.parse(sanitized) as T;
+      } catch {
+        return null;
+      }
     }
-    throw new Error('Model response did not contain valid JSON.');
+  };
+
+  const direct = tryParse(candidate);
+  if (direct !== null) return direct;
+
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    const sliced = tryParse(candidate.slice(start, end + 1));
+    if (sliced !== null) return sliced;
   }
+
+  throw new Error('Model response did not contain valid JSON.');
 }
 
 export function getAvailableProviders(): LlmProviderName[] {
@@ -94,46 +136,130 @@ export function computeBackoffDelayMs(
   return Math.min(6000, exp);
 }
 
+function classifyAndLogAttempt(
+  diag: AiAttemptDiagnostic,
+  diagnosticsOut?: AiAttemptDiagnostic[],
+): void {
+  diagnosticsOut?.push(diag);
+  const summary = `[EBI LLM Attempt] provider=${diag.provider} model=${diag.model} attempt=${diag.attempt} status=${diag.statusCode ?? '-'} kind=${diag.failureKind} durationMs=${diag.durationMs}${diag.error ? ` detail=${diag.error}` : ''}`;
+  if (diag.failureKind === 'ok') {
+    console.info(summary);
+  } else {
+    console.warn(summary);
+  }
+}
+
 async function runWithBackoffRetries<T>(
-  operation: () => Promise<{
+  operation: (attemptIndex: number) => Promise<{
     data?: T;
     retryable?: boolean;
     errorMessage?: string;
+    status?: number;
+    failureKind?: AiFailureKind;
   }>,
   options: {
+    provider: LlmProviderName;
+    model: string;
     maxRetries: number;
     baseBackoffMs: number;
     sleepFn: (ms: number) => Promise<void>;
+    budgetMs?: number;
+    startedAt?: number;
+    diagnosticsOut?: AiAttemptDiagnostic[];
   },
 ): Promise<{ data?: T; errorMessage?: string; hadRetryableFailure?: boolean }> {
   let lastError = 'LLM request failed.';
   let hadRetryableFailure = false;
 
   for (let attempt = 0; attempt <= options.maxRetries; attempt += 1) {
+    if (
+      attempt > 0 &&
+      options.budgetMs !== undefined &&
+      options.startedAt !== undefined &&
+      Date.now() - options.startedAt >= options.budgetMs
+    ) {
+      break;
+    }
+
+    const attemptStart = Date.now();
     try {
-      const outcome = await operation();
+      const outcome = await operation(attempt + 1);
+      const durationMs = Date.now() - attemptStart;
       if (outcome.data !== undefined) {
+        classifyAndLogAttempt(
+          {
+            provider: options.provider,
+            model: options.model,
+            attempt: attempt + 1,
+            statusCode: outcome.status ?? 200,
+            failureKind: 'ok',
+            durationMs,
+          },
+          options.diagnosticsOut,
+        );
         return { data: outcome.data };
       }
       lastError = outcome.errorMessage ?? lastError;
+      classifyAndLogAttempt(
+        {
+          provider: options.provider,
+          model: options.model,
+          attempt: attempt + 1,
+          statusCode: outcome.status,
+          failureKind:
+            outcome.failureKind ??
+            (outcome.status === 429 ? '429_rate_limit' : 'http_error'),
+          durationMs,
+          error: lastError,
+        },
+        options.diagnosticsOut,
+      );
       if (!outcome.retryable || attempt === options.maxRetries) {
         hadRetryableFailure = Boolean(outcome.retryable);
         break;
       }
       hadRetryableFailure = true;
     } catch (err) {
+      const durationMs = Date.now() - attemptStart;
       const msg = err instanceof Error ? err.message : String(err);
-      const isTimeoutOrNetwork =
-        err instanceof Error &&
-        (err.name === 'AbortError' ||
-          msg.toLowerCase().includes('timeout') ||
-          msg.toLowerCase().includes('fetch') ||
-          msg.toLowerCase().includes('network') ||
-          msg.includes('503') ||
-          msg.includes('429'));
-      lastError = msg;
-      if (!isTimeoutOrNetwork || attempt === options.maxRetries) {
-        hadRetryableFailure = isTimeoutOrNetwork;
+      const isTimeout =
+        (err instanceof Error && err.name === 'AbortError') ||
+        msg.toLowerCase().includes('timeout') ||
+        msg.toLowerCase().includes('aborted');
+      const isInvalidJson =
+        err instanceof SyntaxError ||
+        msg.includes('did not contain valid JSON') ||
+        msg.includes('JSON');
+      const failureKind: AiFailureKind = isTimeout
+        ? 'timeout'
+        : isInvalidJson
+          ? 'invalid_json'
+          : 'network_error';
+      const isTransientNetwork =
+        isInvalidJson ||
+        msg.toLowerCase().includes('fetch') ||
+        msg.toLowerCase().includes('network') ||
+        msg.includes('503') ||
+        msg.includes('429');
+      lastError = isTimeout
+        ? `${options.provider} request timed out after ${durationMs}ms (${options.model})`
+        : msg;
+
+      classifyAndLogAttempt(
+        {
+          provider: options.provider,
+          model: options.model,
+          attempt: attempt + 1,
+          failureKind,
+          durationMs,
+          error: lastError,
+        },
+        options.diagnosticsOut,
+      );
+
+      // Avoid burning another 20s retrying a hung/timed-out attempt on the same model
+      if (isTimeout || !isTransientNetwork || attempt === options.maxRetries) {
+        hadRetryableFailure = isTimeout || isTransientNetwork;
         break;
       }
       hadRetryableFailure = true;
@@ -146,11 +272,34 @@ async function runWithBackoffRetries<T>(
   return { errorMessage: lastError, hadRetryableFailure };
 }
 
+function buildGeminiGenerationConfig(
+  model: string,
+  options: LlmJsonCallOptions,
+): Record<string, unknown> {
+  const baseConfig: Record<string, unknown> = {
+    temperature: options.temperature ?? 0.7,
+    maxOutputTokens: Math.max(options.maxTokens ?? 4096, 128),
+    responseMimeType: 'application/json',
+  };
+  // Disable hidden thinking overhead on Gemini 3 Flash thinking models (~2x faster);
+  // never send thinkingConfig to *-lite models which reject it with 400 INVALID_ARGUMENT.
+  if (/gemini-3(?:\.\d+)?-flash(?!-lite)/i.test(model)) {
+    baseConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+  return baseConfig;
+}
+
 async function callGeminiSingleAttempt<T>(
   model: string,
   apiKey: string,
   options: LlmJsonCallOptions,
-): Promise<{ data?: T; retryable?: boolean; errorMessage?: string; status?: number }> {
+): Promise<{
+  data?: T;
+  retryable?: boolean;
+  errorMessage?: string;
+  status?: number;
+  failureKind?: AiFailureKind;
+}> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const controller = new AbortController();
@@ -172,11 +321,7 @@ async function callGeminiSingleAttempt<T>(
             parts: [{ text: options.userPrompt }],
           },
         ],
-        generationConfig: {
-          temperature: options.temperature ?? 0.7,
-          maxOutputTokens: Math.max(options.maxTokens ?? 4096, 128),
-          responseMimeType: 'application/json',
-        },
+        generationConfig: buildGeminiGenerationConfig(model, options),
       }),
     });
 
@@ -187,6 +332,7 @@ async function callGeminiSingleAttempt<T>(
         /(exceeded your current quota|free_tier_requests|limit:\s*0)/i.test(errText);
       return {
         status: res.status,
+        failureKind: res.status === 429 ? '429_rate_limit' : 'http_error',
         retryable: !isHardQuotaExhausted && isRetryableHttpStatus(res.status),
         errorMessage: `Gemini HTTP ${res.status} (${model}): ${errText.slice(0, 220)}`,
       };
@@ -200,9 +346,14 @@ async function callGeminiSingleAttempt<T>(
 
     const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) {
-      return { retryable: true, errorMessage: 'Gemini returned an empty response.' };
+      return {
+        status: 200,
+        failureKind: 'invalid_json',
+        retryable: true,
+        errorMessage: 'Gemini returned an empty response.',
+      };
     }
-    return { data: extractJsonFromText<T>(text) };
+    return { status: 200, data: extractJsonFromText<T>(text) };
   } finally {
     clearTimeout(timer);
   }
@@ -210,7 +361,8 @@ async function callGeminiSingleAttempt<T>(
 
 async function callGeminiJson<T>(
   options: LlmJsonCallOptions,
-): Promise<T> {
+  hasFallbackProvider: boolean = false,
+): Promise<{ data: T; model: string }> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured.');
@@ -222,8 +374,8 @@ async function callGeminiJson<T>(
       [
         configured,
         'gemini-3.5-flash-lite',
-        'gemini-3.1-flash-lite',
         'gemini-3-flash-preview',
+        'gemini-3.1-flash-lite',
       ].filter((m): m is string => Boolean(m)),
     ),
   );
@@ -231,23 +383,37 @@ async function callGeminiJson<T>(
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
   const sleepFn = options.sleepFn ?? defaultSleep;
+  const providerStartedAt = Date.now();
+  const budgetMs = hasFallbackProvider ? GEMINI_BUDGET_BEFORE_FAILOVER_MS : undefined;
 
   let lastErr = 'Gemini request failed.';
   for (let idx = 0; idx < candidateModels.length; idx += 1) {
+    if (
+      idx > 0 &&
+      budgetMs !== undefined &&
+      Date.now() - providerStartedAt >= budgetMs
+    ) {
+      break;
+    }
     const model = candidateModels[idx];
-    // Retry primary model with exponential backoff; secondary Gemini models get a fast fallback try
+    // Retry primary model with exponential backoff; secondary Gemini models get a fast single try
     const modelRetries = idx === 0 ? maxRetries : 0;
     const result = await runWithBackoffRetries<T>(
       () => callGeminiSingleAttempt<T>(model, apiKey, options),
       {
+        provider: 'gemini',
+        model,
         maxRetries: modelRetries,
         baseBackoffMs,
         sleepFn,
+        budgetMs,
+        startedAt: providerStartedAt,
+        diagnosticsOut: options.diagnosticsOut,
       },
     );
 
     if (result.data !== undefined) {
-      return result.data;
+      return { data: result.data, model };
     }
     lastErr = result.errorMessage ?? lastErr;
     console.warn(`[EBI Gemini] model "${model}" failed: ${lastErr}`);
@@ -257,10 +423,16 @@ async function callGeminiJson<T>(
 }
 
 async function callGroqSingleAttempt<T>(
+  model: string,
   apiKey: string,
   options: LlmJsonCallOptions,
-): Promise<{ data?: T; retryable?: boolean; errorMessage?: string }> {
-  const model = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
+): Promise<{
+  data?: T;
+  retryable?: boolean;
+  errorMessage?: string;
+  status?: number;
+  failureKind?: AiFailureKind;
+}> {
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -288,8 +460,10 @@ async function callGroqSingleAttempt<T>(
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       return {
+        status: res.status,
+        failureKind: res.status === 429 ? '429_rate_limit' : 'http_error',
         retryable: isRetryableHttpStatus(res.status),
-        errorMessage: `Groq HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        errorMessage: `Groq HTTP ${res.status} (${model}): ${errText.slice(0, 200)}`,
       };
     }
 
@@ -299,39 +473,50 @@ async function callGroqSingleAttempt<T>(
 
     const text = json.choices?.[0]?.message?.content;
     if (!text) {
-      return { retryable: true, errorMessage: 'Groq returned an empty response.' };
+      return {
+        status: 200,
+        failureKind: 'invalid_json',
+        retryable: true,
+        errorMessage: 'Groq returned an empty response.',
+      };
     }
-    return { data: extractJsonFromText<T>(text) };
+    return { status: 200, data: extractJsonFromText<T>(text) };
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function callGroqJson<T>(options: LlmJsonCallOptions): Promise<T> {
+async function callGroqJson<T>(
+  options: LlmJsonCallOptions,
+): Promise<{ data: T; model: string }> {
   const apiKey = process.env.GROQ_API_KEY?.trim();
   if (!apiKey) {
     throw new Error('GROQ_API_KEY is not configured.');
   }
 
+  const model = process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile';
   const result = await runWithBackoffRetries<T>(
-    () => callGroqSingleAttempt<T>(apiKey, options),
+    () => callGroqSingleAttempt<T>(model, apiKey, options),
     {
+      provider: 'groq',
+      model,
       maxRetries: options.maxRetries ?? DEFAULT_MAX_RETRIES,
       baseBackoffMs: options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS,
       sleepFn: options.sleepFn ?? defaultSleep,
+      diagnosticsOut: options.diagnosticsOut,
     },
   );
 
   if (result.data !== undefined) {
-    return result.data;
+    return { data: result.data, model };
   }
   throw new Error(result.errorMessage ?? 'Groq request failed.');
 }
 
 /**
  * Calls the configured free-tier LLM provider (Gemini or Groq) for JSON output
- * with exponential-backoff retries, 20s per-attempt timeout, and automatic failover
- * to the secondary provider if configured.
+ * with exponential-backoff retries, 20s per-attempt timeout, attempt diagnostics logging,
+ * and automatic failover to the secondary provider if configured.
  */
 export async function callLlmJson<T>(
   options: LlmJsonCallOptions,
@@ -341,14 +526,22 @@ export async function callLlmJson<T>(
     throw new Error('NO_LLM_KEYS');
   }
 
+  const totalStart = Date.now();
   let lastError: unknown = null;
-  for (const provider of providers) {
+  for (let i = 0; i < providers.length; i += 1) {
+    const provider = providers[i];
+    const hasFallbackProvider = i < providers.length - 1;
     try {
-      const data =
+      const out =
         provider === 'gemini'
-          ? await callGeminiJson<T>(options)
+          ? await callGeminiJson<T>(options, hasFallbackProvider)
           : await callGroqJson<T>(options);
-      return { data, provider };
+      return {
+        data: out.data,
+        provider,
+        model: out.model,
+        durationMs: Date.now() - totalStart,
+      };
     } catch (err) {
       console.warn(`[EBI LLM] ${provider} failed after retries:`, err);
       lastError = err;
@@ -361,8 +554,8 @@ export async function callLlmJson<T>(
 }
 
 /**
- * Fast pre-flight AI readiness check before generating a full case so players don't wait
- * up to 60s only to find out Gemini/Groq are temporarily overloaded (503).
+ * Fast pre-flight AI readiness check before generating a full case, returning exact
+ * per-provider failure diagnostics when unavailable so /api/ai/status pinpoints issues.
  */
 export async function checkAiReadiness(options?: {
   forceRefresh?: boolean;
@@ -380,22 +573,27 @@ export async function checkAiReadiness(options?: {
 
   const providers = getAvailableProviders();
   if (providers.length === 0) {
-    console.warn(
-      '[EBI AI Health] Unavailable: Neither GEMINI_API_KEY nor GROQ_API_KEY is configured in environment variables.',
-    );
+    const failureReason =
+      'Neither GEMINI_API_KEY nor GROQ_API_KEY is configured in environment variables.';
+    console.warn(`[EBI AI Health] Unavailable: ${failureReason}`);
     const result: AiReadinessResult = {
       ready: false,
       status: 'unavailable',
       activeProvider: null,
+      activeModel: null,
       messageAr:
         'مفاتيح الذكاء الاصطناعي مش متفعلة حالياً — تقدروا تلعبوا بقضية احتياطية جاهزة فوراً.',
+      failureReason,
+      diagnostics: [],
       checkedAt: now,
     };
     globalForHealth.__ebiAiHealthCache = result;
     return result;
   }
 
-  const pingTimeout = options?.timeoutMs ?? 6000;
+  const pingTimeout = options?.timeoutMs ?? 10_000;
+  const diagnostics: AiAttemptDiagnostic[] = [];
+  const providerErrors: string[] = [];
   let lastErr: unknown = null;
 
   for (let i = 0; i < providers.length; i += 1) {
@@ -408,21 +606,23 @@ export async function checkAiReadiness(options?: {
         maxTokens: 256,
         timeoutMs: pingTimeout,
         maxRetries: 0,
+        diagnosticsOut: diagnostics,
       };
-      if (provider === 'gemini') {
-        await callGeminiJson<{ ok?: boolean }>(pingOpts);
-      } else {
-        await callGroqJson<{ ok?: boolean }>(pingOpts);
-      }
+      const out =
+        provider === 'gemini'
+          ? await callGeminiJson<{ ok?: boolean }>(pingOpts, false)
+          : await callGroqJson<{ ok?: boolean }>(pingOpts);
 
       const result: AiReadinessResult = {
         ready: true,
         status: i === 0 ? 'ok' : 'fallback_ready',
         activeProvider: provider,
+        activeModel: out.model,
         messageAr:
           i === 0
             ? `الذكاء الاصطناعي جاهز (${provider === 'gemini' ? 'Gemini' : 'Groq'}).`
             : `المزوّد الأساسي مشغول حالياً، والبديل (${provider === 'groq' ? 'Groq' : 'Gemini'}) جاهز وهيشتغل تلقائياً!`,
+        diagnostics,
         checkedAt: Date.now(),
       };
       globalForHealth.__ebiAiHealthCache = result;
@@ -430,12 +630,14 @@ export async function checkAiReadiness(options?: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[EBI AI Health] provider="${provider}" failed:`, msg);
+      providerErrors.push(`${provider}: ${msg}`);
       lastErr = err;
     }
   }
 
   const unavailableReason =
-    lastErr instanceof Error ? lastErr.message : String(lastErr ?? 'unknown');
+    providerErrors.join(' | ') ||
+    (lastErr instanceof Error ? lastErr.message : String(lastErr ?? 'unknown'));
   console.warn(
     `[EBI AI Health] Unavailable after checking [${providers.join(', ')}]: ${unavailableReason}`,
   );
@@ -443,7 +645,10 @@ export async function checkAiReadiness(options?: {
     ready: false,
     status: 'unavailable',
     activeProvider: null,
+    activeModel: null,
     messageAr: toFriendlyArabicAiError(lastErr),
+    failureReason: unavailableReason,
+    diagnostics,
     checkedAt: Date.now(),
   };
   globalForHealth.__ebiAiHealthCache = unavailable;

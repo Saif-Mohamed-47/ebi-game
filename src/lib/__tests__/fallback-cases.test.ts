@@ -369,4 +369,47 @@ describe('Items 3-5 & 7 + Expansion: 24+ offline cases, uniform first pick, non-
     expect(cycle1[total - 1]).not.toBe(cycle2[0]);
     expect(cycle1.join(',')).not.toBe(cycle2.join(','));
   });
+
+  it('enforces female gender agreement in offline replies and eliminates typos & unnamed victims across all 24 cases', () => {
+    for (const template of OFFLINE_FALLBACK_CASES) {
+      const serialized = JSON.stringify(template);
+      expect(serialized, `${template.id} typo ككسره`).not.toContain('ككسره');
+      expect(serialized, `${template.id} typo تمويه الريح`).not.toContain('تمويه الريح');
+      expect(serialized, `${template.id} typo أطباع`).not.toContain('أطباع الحلويات');
+      expect(serialized, `${template.id} unnamed victim`).toMatch(/["«][^"»]{2,}["»]/);
+    }
+
+    const fb = buildFallbackCase({
+      seed: 'GENDER-CHECK-13',
+      category: 'fictional',
+      egyptianSetting: 'farah',
+      suspectCount: 8,
+      excludeCaseIds: OFFLINE_FALLBACK_CASES.filter((c) => c.id !== 'FB-FARAH-13').map(
+        (c) => c.id,
+      ),
+    });
+    const femSuspect = fb.suspects.find((s) => s.name.includes('مها'))!;
+    expect(femSuspect).toBeDefined();
+
+    const secretReply = generateOfflineSuspectReply({
+      caseData: fb,
+      suspect: {
+        ...femSuspect,
+        isCulprit: false,
+        personality: 'منظمة وهادئة في كلامها.',
+      },
+      question: 'انتي مخبية حاجة؟',
+      historyForSuspect: [],
+    });
+    expect(secretReply.answer).toContain('ملتزمة');
+    expect(secretReply.answer).not.toContain('أنا ملتزم ');
+
+    const unclearReply = generateOfflineSuspectReply({
+      caseData: fb,
+      suspect: femSuspect,
+      question: '؟؟؟',
+      historyForSuspect: [],
+    });
+    expect(unclearReply.answer).toContain('مش فاهمة');
+  });
 });

@@ -159,4 +159,59 @@ describe('Fix 3 AI Stability: retries, exponential backoff, Groq fallback, readi
     expect(health.activeProvider).toBe('gemini');
     expect(modelsTried.some((u) => u.includes('gemini-3.5-flash-lite'))).toBe(true);
   });
+
+  it('populates exact failureReason and per-attempt diagnostics on /api/ai/status readiness failure and skips repeating timeouts', async () => {
+    const calledUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        const abortErr = new Error('The operation was aborted due to timeout');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (url.includes('api.groq.com')) {
+        return new Response('rate limit exceeded', { status: 429 });
+      }
+      throw new Error(`Unexpected URL ${url}`);
+    }) as typeof fetch;
+
+    const health = await checkAiReadiness({ forceRefresh: true, timeoutMs: 100 });
+    expect(health.ready).toBe(false);
+    expect(health.status).toBe('unavailable');
+    expect(health.failureReason).toContain('gemini:');
+    expect(health.failureReason).toContain('groq:');
+    expect(health.diagnostics?.some((d) => d.failureKind === 'timeout')).toBe(true);
+    expect(health.diagnostics?.some((d) => d.failureKind === '429_rate_limit')).toBe(true);
+
+    // Timeout on callLlmJson fails over cleanly to Groq without retrying stalled model
+    calledUrls.length = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        const abortErr = new Error('timeout');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ rescuedByGroq: true }) } }],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const llmRes = await callLlmJson<{ rescuedByGroq: boolean }>({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      maxRetries: 2,
+      baseBackoffMs: 1,
+      sleepFn: async () => {},
+    });
+    expect(llmRes.provider).toBe('groq');
+    expect(llmRes.data.rescuedByGroq).toBe(true);
+    const primaryCalls = calledUrls.filter((u) => u.includes('gemini-3-flash-preview'));
+    expect(primaryCalls).toHaveLength(1);
+  });
 });

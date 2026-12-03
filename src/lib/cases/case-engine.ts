@@ -152,6 +152,8 @@ export async function verifyCaseWithAi(
     userPrompt: buildVerificationUserPrompt(candidate),
     temperature: 0.1,
     maxTokens: 1024,
+    timeoutMs: 15_000,
+    maxRetries: 1,
   });
 
   const predictedCulpritId = data.culpritId?.trim() || null;
@@ -944,8 +946,16 @@ export async function generateOrLoadCase(
 
   let retryFeedback: string | undefined;
   let lastErrorReason = 'تعذّر التحقق المنطقي من القضية المولّدة.';
+  const generationStartedAt = Date.now();
 
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
+    if (attempt > 1 && Date.now() - generationStartedAt > 42_000) {
+      console.warn(
+        `[EBI CaseGen] Stopping retries before serverless timeout after ${Date.now() - generationStartedAt}ms`,
+      );
+      break;
+    }
+    const attemptStart = Date.now();
     try {
       const userPrompt =
         params.category === 'inspired_by_real'
@@ -973,6 +983,8 @@ export async function generateOrLoadCase(
         userPrompt,
         temperature: 0.7,
         maxTokens: suspectCount >= 8 ? 8192 : 6144,
+        timeoutMs: 20_000,
+        maxRetries: 1,
       });
 
       const suspects = normalizeSuspects(data.suspects, cleanSeed);
@@ -1030,6 +1042,9 @@ export async function generateOrLoadCase(
       const structural = validateGeneratedCaseStructure(candidate, suspectCount);
       if (!structural.valid) {
         retryFeedback = `أخطاء هيكلية: ${structural.errors.join(' | ')}`;
+        console.warn(
+          `[EBI CaseGen] structural rejected category=${params.category} attempt=${attempt}: ${structural.errors.join(' | ')}`,
+        );
         lastErrorReason = `تعذّر استيفاء التنوع والمنطق المطلوب لـ ${suspectCount} مشتبه فيهم من الذكاء الاصطناعي.`;
         continue;
       }
@@ -1038,15 +1053,25 @@ export async function generateOrLoadCase(
       const verification = await verifyCaseWithAi(candidate, llmCaller);
       if (!verification.passed) {
         retryFeedback = `المراجع المنطقي استنتج الجاني (${verification.predictedCulpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). التناقض=${verification.hasContradiction}، تعدد الجناة=${verification.multiplePossibleCulprits}. السبب: ${verification.reasoning}`;
+        console.warn(
+          `[EBI CaseGen] verifier rejected category=${params.category} attempt=${attempt}: predicted=${verification.predictedCulpritId} expected=${candidate.solution.culpritId} reason=${verification.reasoning}`,
+        );
         lastErrorReason = `لم تجتز القضية المولّدة (${suspectCount} مشتبه فيهم) اختبار الاتساق المنطقي.`;
         continue;
       }
 
       candidate.generationMeta.verifiedByAi = true;
       candidate.generationMeta.verifierConclusion = verification.reasoning;
+      console.info(
+        `[EBI CaseGen] success category=${params.category} suspects=${suspectCount} provider=${provider} attempt=${attempt} durationMs=${Date.now() - attemptStart}`,
+      );
       setCachedCase(cacheKey, candidate);
       return candidate;
     } catch (err) {
+      const rawErr = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[EBI CaseGen] attempt=${attempt} failed durationMs=${Date.now() - attemptStart} error=${rawErr}`,
+      );
       lastErrorReason = toFriendlyArabicAiError(err);
       retryFeedback = lastErrorReason;
     }

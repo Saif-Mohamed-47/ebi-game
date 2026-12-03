@@ -27,7 +27,7 @@ type PersonalityStyle =
 
 function isFemaleSuspect(suspect: CaseSuspect): boolean {
   const combined = `${suspect.name} ${suspect.role}`;
-  return /(أميرة|سارة|ندى|رانيا|سمر|إيمان|سعاد|طنط|ليلى|نور|دينا|نجاة|ياسمين|نادين|سلمى|فاطمة|مريم|هبة|منى|منة|آية|هدى|داليا|سلوى|نهى|سهام|منال|شيرين|سنية|نرمين|مها|نجلاء|سماح|عفاف|ماجدة|ثريا|ميرفت|سيدة|امرأة|زوجة|بنت|أخت|شقيقة|خبيرة|مديرة|محامية|تاجرة|طالبة|ناقدة|جارة|وصيفة|مصممة|حارسة|سكرتيرة|ضيفة|عمة|مضيفة|باحثة|كاتبة|منسقة|أمينة)/.test(
+  return /(أميرة|سارة|ندى|رانيا|سمر|إيمان|سعاد|طنط|ليلى|نور|دينا|نجاة|ياسمين|نادين|سلمى|فاطمة|مريم|هبة|منى|منة|آية|هدى|داليا|سلوى|نهى|سهام|منال|شيرين|سنية|نرمين|مها|نجلاء|سماح|عفاف|ماجدة|ثريا|ميرفت|ريهام|نسمة|فريدة|لبنى|راندا|زهيرة|شوقية|أمينة|نادية|دعاء|ميار|نانسي|أسمهان|جيهان|ليان|نيفين|فوزية|كريمة|سيدة|امرأة|زوجة|بنت|أخت|شقيقة|خبيرة|مديرة|محامية|تاجرة|طالبة|ناقدة|جارة|وصيفة|مصممة|حارسة|سكرتيرة|ضيفة|عمة|مضيفة|باحثة|كاتبة|منسقة|أمينة|جليسة|مربية|طبيبة|مستشارة|بائعة)/.test(
     combined,
   );
 }
@@ -76,7 +76,9 @@ function getPersonalityFlavor(
     default:
       return {
         opener: 'خلّينا نرجع للوقائع بهدوء:',
-        defensive: 'أنا ملتزم بالحقائق المثبتة فقط ومفيش حاجة تدينني.',
+        defensive: fem
+          ? 'أنا ملتزمة بالحقائق المثبتة فقط ومفيش حاجة تدينني.'
+          : 'أنا ملتزم بالحقائق المثبتة فقط ومفيش حاجة تدينني.',
       };
   }
 }
@@ -385,7 +387,9 @@ export function generateOfflineSuspectReply(params: {
   if (topic === 'unclear') {
     if (personalityStyle === 'confident_bold') {
       return {
-        answer: `مش فاهم قصدك إيه بالكلام ده يا حضرة المحقق! يا ريت تسأل سؤال واضح ومحدد عن مكاني أو علاقتي بالضحية أو الأدلة بدل الكلام المبهم ده.`,
+        answer: fem
+          ? `مش فاهمة قصدك إيه بالكلام ده يا حضرة المحقق! يا ريت تسأل سؤال واضح ومحدد عن مكاني أو علاقتي بالضحية أو الأدلة بدل الكلام المبهم ده.`
+          : `مش فاهم قصدك إيه بالكلام ده يا حضرة المحقق! يا ريت تسأل سؤال واضح ومحدد عن مكاني أو علاقتي بالضحية أو الأدلة بدل الكلام المبهم ده.`,
         expression: 'neutral',
         topic,
       };
@@ -400,7 +404,9 @@ export function generateOfflineSuspectReply(params: {
       };
     }
     return {
-      answer: `مش فاهم قصدك بالظبط يا حضرة المحقق! لو تقصد تسألني عن مكاني وقت الحادثة أو دافعي أو دليل معين، اسألني مباشرة وأنا أرد عليك.`,
+      answer: fem
+        ? `مش فاهمة قصدك بالظبط يا حضرة المحقق! لو تقصد تسألني عن مكاني وقت الحادثة أو دافعي أو دليل معين، اسألني مباشرة وأنا أرد عليك.`
+        : `مش فاهم قصدك بالظبط يا حضرة المحقق! لو تقصد تسألني عن مكاني وقت الحادثة أو دافعي أو دليل معين، اسألني مباشرة وأنا أرد عليك.`,
       expression: 'neutral',
       topic,
     };
@@ -484,10 +490,13 @@ export function generateOfflineSuspectReply(params: {
           mentioned ??
           caseData.suspects.find((s) => s.id !== suspect.id) ??
           suspect;
+        const targetFem = target.id !== suspect.id && isFemaleSuspect(target);
         return {
           answer:
             target.id !== suspect.id
-              ? `${flavor.opener} لو عايزين الخيط الصح، ركّزوا مع ${target.name} (${target.role}) — واضح إنه متوتر جداً من ساعة ما التحقيق بدأ، وعنده دافع وجيه (${target.motive}).`
+              ? targetFem
+                ? `${flavor.opener} لو عايزين الخيط الصح، ركّزوا مع ${target.name} (${target.role}) — واضح إنها متوترة جداً من ساعة ما التحقيق بدأ، وعندها دافع وجيه (${target.motive}).`
+                : `${flavor.opener} لو عايزين الخيط الصح، ركّزوا مع ${target.name} (${target.role}) — واضح إنه متوتر جداً من ساعة ما التحقيق بدأ، وعنده دافع وجيه (${target.motive}).`
               : `أنا ما أقدرش أجزم بحد، بس راجعوا حسابات اللي كانوا قريبين من المكان أولاً.`,
           expression: 'confident',
           topic,
@@ -589,16 +598,20 @@ export function generateOfflineSuspectReply(params: {
         suspect.id,
       );
       if (mentioned) {
+        const mentionedFem = isFemaleSuspect(mentioned);
         return {
-          answer: `بالنسبة لـ ${mentioned.name} (${mentioned.role}): ما أقدرش أتهم حد جزافاً، بس راقبوا كلامه عن (${mentioned.motive}) وقارنوه بالأدلة.`,
+          answer: mentionedFem
+            ? `بالنسبة لـ ${mentioned.name} (${mentioned.role}): ما أقدرش أتهم حد جزافاً، بس راقبوا كلامها عن (${mentioned.motive}) وقارنوه بالأدلة.`
+            : `بالنسبة لـ ${mentioned.name} (${mentioned.role}): ما أقدرش أتهم حد جزافاً، بس راقبوا كلامه عن (${mentioned.motive}) وقارنوه بالأدلة.`,
           expression: 'neutral',
           topic,
         };
       }
       const other =
         caseData.suspects.find((s) => s.id !== suspect.id) ?? suspect;
+      const otherFem = isFemaleSuspect(other);
       return {
-        answer: `${flavor.opener} أنا مش بتاع اتهامات عشوائية، بس قارنوا مواعيد الكل مع "${caseData.clues[0]?.title ?? 'أدلة الملف'}" وراجعوا ${other.name} كان بيعمل إيه.`,
+        answer: `${flavor.opener} ${fem ? 'أنا مش بتاعة اتهامات عشوائية' : 'أنا مش بتاع اتهامات عشوائية'}، بس قارنوا مواعيد الكل مع "${caseData.clues[0]?.title ?? 'أدلة الملف'}" وراجعوا ${other.name} ${otherFem ? 'كانت بتعمل إيه' : 'كان بيعمل إيه'}.`,
         expression: 'neutral',
         topic,
       };

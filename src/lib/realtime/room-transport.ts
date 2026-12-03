@@ -78,19 +78,30 @@ export async function fetchRoomFromLocalServer(
   roomToken?: string | null,
 ): Promise<RoomState | null> {
   if (!roomToken) return null;
-  try {
-    const res = await fetch(`/api/rooms?code=${encodeURIComponent(code)}`, {
-      cache: 'no-store',
-      headers: {
-        'x-ebi-room-token': roomToken,
-      },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { ok?: boolean; room?: RoomState | null };
-    return data.room ?? null;
-  } catch {
-    return null;
+  const maxAttempts = 3; // Initial attempt + 2 retries for serverless cold-start propagation
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const res = await fetch(`/api/rooms?code=${encodeURIComponent(code)}`, {
+        cache: 'no-store',
+        headers: {
+          'x-ebi-room-token': roomToken,
+        },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ok?: boolean; room?: RoomState | null };
+        return data.room ?? null;
+      }
+      if (res.status !== 404 && res.status < 500) {
+        return null;
+      }
+    } catch {
+      // Transient network error: retry below
+    }
+    if (attempt < maxAttempts - 1) {
+      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+    }
   }
+  return null;
 }
 
 /**

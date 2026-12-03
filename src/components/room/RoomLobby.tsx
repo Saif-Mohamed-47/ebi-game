@@ -297,70 +297,96 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         }
       } else {
         if (isJoinFlow) {
-          // Join existing room via POST /api/rooms { action: 'join' } to receive authoritative state + player token
-          try {
-            const joinRes = await fetch('/api/rooms', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
-              },
-              body: JSON.stringify({
-                action: 'join',
-                code,
-                roomToken: savedToken ?? undefined,
-                player: {
-                  id: profile.id,
-                  name: profile.name,
-                  avatar: profile.avatar,
-                  isReady: false,
-                },
-              }),
-            });
-            const joinPayload = (await joinRes.json().catch(() => null)) as {
-              ok?: boolean;
-              room?: RoomState | null;
-              roomToken?: string;
-              error?: string;
-            } | null;
+          // Join existing room via POST /api/rooms { action: 'join' }, retrying twice on transient 404/5xx
+          let joinRes: Response | null = null;
+          let joinPayload: {
+            ok?: boolean;
+            room?: RoomState | null;
+            roomToken?: string;
+            error?: string;
+          } | null = null;
 
-            if (joinRes.ok && joinPayload?.ok && joinPayload.room) {
-              initialRoom = joinPayload.room;
-              if (joinPayload.roomToken && !cancelled) {
-                saveRoomTokenLocal(code, profile.id, joinPayload.roomToken);
-                setRoomToken(joinPayload.roomToken);
-                roomTokenRef.current = joinPayload.roomToken;
-              }
-            } else {
-              joinRejected = true;
-              if (!cancelled) {
-                setJoinError(joinPayload?.error || 'تعذر الانضمام للغرفة.');
-              }
-              const base = createInitialRoomState({
-                code,
-                mode: 'online',
-                hostPlayer: {
-                  id: profile.id,
-                  name: profile.name,
-                  avatar: profile.avatar,
+          const maxJoinAttempts = 3; // Initial try + 2 retries before showing error
+          for (let attempt = 0; attempt < maxJoinAttempts; attempt += 1) {
+            if (cancelled) return;
+            try {
+              joinRes = await fetch('/api/rooms', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
                 },
+                body: JSON.stringify({
+                  action: 'join',
+                  code,
+                  roomToken: savedToken ?? undefined,
+                  player: {
+                    id: profile.id,
+                    name: profile.name,
+                    avatar: profile.avatar,
+                    isReady: false,
+                  },
+                }),
               });
-              initialRoom = {
-                ...base,
-                hostId: '__waiting_host__',
-                players: base.players.map((p) => ({
-                  ...p,
-                  isHost: false,
-                  isReady: false,
-                })),
-                createdAt: Date.now() + 86_400_000,
-              };
+              joinPayload = (await joinRes.json().catch(() => null)) as {
+                ok?: boolean;
+                room?: RoomState | null;
+                roomToken?: string;
+                error?: string;
+              } | null;
+
+              if (joinRes.ok && joinPayload?.ok && joinPayload.room) {
+                break;
+              }
+              // Only retry on 404/5xx transient cold-start misses (never retry 400/403/429)
+              if (joinRes.status !== 404 && joinRes.status < 500) {
+                break;
+              }
+            } catch {
+              joinRes = null;
+              joinPayload = null;
             }
-          } catch {
+            if (attempt < maxJoinAttempts - 1) {
+              await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+            }
+          }
+
+          if (joinRes?.ok && joinPayload?.ok && joinPayload.room) {
+            initialRoom = joinPayload.room;
+            if (joinPayload.roomToken && !cancelled) {
+              saveRoomTokenLocal(code, profile.id, joinPayload.roomToken);
+              setRoomToken(joinPayload.roomToken);
+              roomTokenRef.current = joinPayload.roomToken;
+            }
+          } else {
             joinRejected = true;
             if (!cancelled) {
-              setJoinError('تعذر الاتصال بالسيرفر للتحقق من الغرفة.');
+              setJoinError(
+                joinPayload?.error ||
+                  (joinRes
+                    ? 'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إنشاء غرفة جديدة.'
+                    : 'تعذر الاتصال بالسيرفر للتحقق من الغرفة. جرّب تاني بعد ثواني.'),
+              );
             }
+            const base = createInitialRoomState({
+              code,
+              mode: 'online',
+              hostPlayer: {
+                id: profile.id,
+                name: profile.name,
+                avatar: profile.avatar,
+              },
+            });
+            initialRoom = {
+              ...base,
+              hostId: '__waiting_host__',
+              players: base.players.map((p) => ({
+                ...p,
+                isHost: false,
+                isReady: false,
+              })),
+              createdAt: Date.now() + 86_400_000,
+            };
           }
         } else {
           // Host opening or refreshing room
