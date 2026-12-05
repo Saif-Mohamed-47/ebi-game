@@ -2,12 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   MAX_ROOM_PLAYERS,
+  alignTurnIndexToPlayer,
   appendPlayerTheory,
   castPlayerVote,
   createInitialRoomState,
   getCurrentTurnPlayer,
+  getRawTurnSlotPlayer,
+  isPlayerAbsent,
   mergeTheoriesById,
   recordInterrogationExchange,
+  recordPlayerPresence,
   removePlayerFromRoom,
   skipInterrogationTurn,
   startVotingPhase,
@@ -208,12 +212,29 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
     );
   }
 
+  const prevSeen = entry.room.presence?.[verified.playerId] ?? 0;
+  const roomWithPresence = recordPlayerPresence(entry.room, verified.playerId, now);
+  if (now - prevSeen >= 5_000) {
+    await setStoredRoom(
+      code,
+      {
+        ...entry,
+        room: roomWithPresence,
+        lastTouched: now,
+      },
+      now,
+    );
+  } else {
+    entry.room = roomWithPresence;
+  }
+
   const allowSolution =
-    entry.votingClosed && entry.room.phase === 'reveal';
+    entry.votingClosed && roomWithPresence.phase === 'reveal';
 
   return NextResponse.json({
     ok: true,
-    room: scrubRoomActiveCaseIfNeeded(entry.room, allowSolution),
+    serverNow: now,
+    room: scrubRoomActiveCaseIfNeeded(roomWithPresence, allowSolution),
   });
 }
 
@@ -232,6 +253,7 @@ interface RoomsPostBody {
   action?:
     | 'create'
     | 'join'
+    | 'heartbeat'
     | 'sync'
     | 'leave'
     | 'kick_player'
@@ -246,6 +268,7 @@ interface RoomsPostBody {
   code?: string;
   room?: RoomState;
   roomToken?: string;
+  expectedTurnIndex?: number;
   player?: {
     id: string;
     name: string;
@@ -302,20 +325,42 @@ export async function POST(req: NextRequest) {
 
 async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
   const ip = getClientIpKey(req);
-  const rl = checkApiRateLimit('rooms_post', ip, {
-    maxRequests: 120,
-    windowMs: 60 * 1000,
-  });
-  if (!rl.allowed) {
-    return createRateLimitErrorResponse(rl.retryAfterSeconds);
-  }
-
   const parsedBody = await parseJsonBodySafe<RoomsPostBody>(req);
   if (!parsedBody.ok) {
+    const rlBad = checkApiRateLimit('rooms_post', ip, {
+      maxRequests: 120,
+      windowMs: 60 * 1000,
+    });
+    if (!rlBad.allowed) {
+      return createRateLimitErrorResponse(rlBad.retryAfterSeconds);
+    }
     return parsedBody.response;
   }
   const body = parsedBody.data;
   const now = Date.now();
+
+  if (body.action === 'heartbeat') {
+    const hbKey = `${ip}:${normalizeRoomCode(body.code ?? '')}`;
+    const hbRl = checkApiRateLimit(
+      'rooms_heartbeat',
+      hbKey,
+      { maxRequests: 180, windowMs: 60 * 1000 },
+      now,
+    );
+    if (!hbRl.allowed) {
+      return createRateLimitErrorResponse(hbRl.retryAfterSeconds);
+    }
+  } else {
+    const rl = checkApiRateLimit(
+      'rooms_post',
+      ip,
+      { maxRequests: 120, windowMs: 60 * 1000 },
+      now,
+    );
+    if (!rl.allowed) {
+      return createRateLimitErrorResponse(rl.retryAfterSeconds);
+    }
+  }
 
   const code = normalizeRoomCode(body.code ?? body.room?.code ?? '');
   if (!isValidRoomCode(code)) {
@@ -359,7 +404,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       },
       now,
     });
-    const safeRoom = updateRoomSettings(baseRoom, body.room.settings ?? {}, now);
+    const safeRoom = recordPlayerPresence(
+      updateRoomSettings(baseRoom, body.room.settings ?? {}, now),
+      baseRoom.hostId,
+      now,
+    );
 
     // Issue token BEFORE persisting so production secret misconfiguration fails closed cleanly
     const roomToken = issueRoomSessionToken({
@@ -378,7 +427,68 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       },
       now,
     );
-    return NextResponse.json({ ok: true, room: safeRoom, roomToken });
+    return NextResponse.json({ ok: true, room: safeRoom, roomToken, serverNow: now });
+  }
+
+  // 1b) HEARTBEAT: lightweight presence ping (10s interval) in separate rate-limit bucket
+  if (body.action === 'heartbeat') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
+          },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const isMember = latestEntry.room.players.some(
+        (p) => p.id === verified.playerId,
+      );
+      if (!isMember) {
+        return NextResponse.json(
+          { ok: false, error: 'ممنوع: اللاعب ده مش مسجل جوه الغرفة.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const updated = recordPlayerPresence(
+        latestEntry.room,
+        verified.playerId,
+        now,
+      );
+      await setStoredRoom(
+        code,
+        {
+          ...latestEntry,
+          room: updated,
+          lastTouched: now,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          presence: updated.presence ?? {},
+          hostId: updated.hostId,
+          turnIndex: updated.interrogation?.turnIndex ?? 0,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
   }
 
   // 2) JOIN: validates room existence (brute-force rate-limited) & prevents host escalation
@@ -422,15 +532,12 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      // Prevent joining under the hostId unless presenting the valid host token
+      // Prevent joining under the hostId unless presenting a valid signed room token for that exact playerId
+      // (Supports legitimate host promotion when old host leaves and new hostId refreshes their guest token to isHost: true)
       const isClaimingHost = cleanPlayerId === latestExisting.hostId;
       if (isClaimingHost) {
         const hostCheck = verifyRoomSessionToken(presentedToken, code, now);
-        if (
-          !hostCheck ||
-          !hostCheck.isHost ||
-          hostCheck.playerId !== latestExisting.hostId
-        ) {
+        if (!hostCheck || hostCheck.playerId !== latestExisting.hostId) {
           return NextResponse.json(
             { ok: false, error: 'غير مسموح بانتحال هوية المضيف.' },
             { status: 403, headers: NO_STORE_HEADERS },
@@ -439,15 +546,19 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       }
 
       const updated = scrubRoomActiveCaseIfNeeded(
-        upsertPlayerInRoom(
-          latestExisting,
-          {
-            id: cleanPlayerId,
-            name: cleanPlayerName,
-            avatar: body.player!.avatar,
-            expression: isClaimingHost ? body.player!.expression : 'neutral',
-            isReady: isClaimingHost ? true : undefined,
-          },
+        recordPlayerPresence(
+          upsertPlayerInRoom(
+            latestExisting,
+            {
+              id: cleanPlayerId,
+              name: cleanPlayerName,
+              avatar: body.player!.avatar,
+              expression: isClaimingHost ? body.player!.expression : 'neutral',
+              isReady: isClaimingHost ? true : undefined,
+            },
+            now,
+          ),
+          cleanPlayerId,
           now,
         ),
         latestEntry?.votingClosed ?? false,
@@ -471,7 +582,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         now,
       });
       return NextResponse.json(
-        { ok: true, room: updated, roomToken },
+        { ok: true, room: updated, roomToken, serverNow: now },
         { headers: NO_STORE_HEADERS },
       );
     });
@@ -528,10 +639,21 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       const freshExisting = freshEntry?.room ?? null;
 
       if (freshExisting) {
+        const mergedFormerJoinedAt: Record<string, number> = {
+          ...(incoming.formerPlayerJoinedAt ?? {}),
+          ...(freshExisting.formerPlayerJoinedAt ?? {}),
+        };
+
         // Merge existing players stably ordered by joinedAt (never blindly pushing missing players to end)
         const playersById = new Map<string, Player>();
         for (const p of incoming.players) {
-          playersById.set(p.id, p);
+          const histJoined = mergedFormerJoinedAt[p.id];
+          playersById.set(
+            p.id,
+            typeof histJoined === 'number' && histJoined < (p.joinedAt ?? now)
+              ? { ...p, joinedAt: histJoined }
+              : p,
+          );
         }
         for (const p of freshExisting.players) {
           const inc = playersById.get(p.id);
@@ -545,6 +667,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           (a, b) =>
             (a.joinedAt ?? 0) - (b.joinedAt ?? 0) || a.id.localeCompare(b.id),
         );
+
+        const mergedPresence: Record<string, number> = {
+          ...(freshExisting.presence ?? {}),
+          [verified.playerId]: now,
+        };
 
         // Preserve authoritative server-side hostId and votes if voting is active
         const serverVotes = freshExisting.voting?.votes ?? [];
@@ -612,6 +739,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           ...incoming,
           hostId: freshExisting.hostId,
           players: mergedPlayers,
+          presence: mergedPresence,
+          formerPlayerJoinedAt:
+            Object.keys(mergedFormerJoinedAt).length > 0
+              ? mergedFormerJoinedAt
+              : undefined,
           interrogation: mergedInterrogation,
           investigation: incoming.investigation
             ? {
@@ -658,21 +790,28 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           },
           now,
         );
-        return NextResponse.json({ ok: true, room: merged }, { headers: NO_STORE_HEADERS });
+        return NextResponse.json(
+          { ok: true, room: merged, serverNow: now },
+          { headers: NO_STORE_HEADERS },
+        );
       }
 
       // Re-hydrate warm store only for verified host token (e.g. across serverless hops)
+      const hydratedIncoming = recordPlayerPresence(incoming, verified.playerId, now);
       await setStoredRoom(
         code,
         {
-          room: incoming,
+          room: hydratedIncoming,
           lastTouched: now,
-          votingStartedAt: incoming.phase === 'voting' ? now : null,
-          votingClosed: allowRevealSolution && incoming.phase === 'reveal',
+          votingStartedAt: hydratedIncoming.phase === 'voting' ? now : null,
+          votingClosed: allowRevealSolution && hydratedIncoming.phase === 'reveal',
         },
         now,
       );
-      return NextResponse.json({ ok: true, room: incoming }, { headers: NO_STORE_HEADERS });
+      return NextResponse.json(
+        { ok: true, room: hydratedIncoming, serverNow: now },
+        { headers: NO_STORE_HEADERS },
+      );
     });
   }
 
@@ -692,7 +831,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         { status: 400 },
       );
     }
-    const updated = removePlayerFromRoom(existing, targetId, now);
+    const updated = recordPlayerPresence(
+      removePlayerFromRoom(existing, targetId, now),
+      verified.playerId,
+      now,
+    );
     await setStoredRoom(
       code,
       {
@@ -705,6 +848,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
     );
     return NextResponse.json({
       ok: true,
+      serverNow: now,
       room: scrubRoomActiveCaseIfNeeded(updated, existingEntry?.votingClosed ?? false),
     });
   }
@@ -718,7 +862,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         { status: 403 },
       );
     }
-    const updated = updateRoomSettings(existing, body.settings ?? {}, now);
+    const updated = recordPlayerPresence(
+      updateRoomSettings(existing, body.settings ?? {}, now),
+      verified.playerId,
+      now,
+    );
     await setStoredRoom(
       code,
       {
@@ -729,7 +877,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       },
       now,
     );
-    return NextResponse.json({ ok: true, room: updated });
+    return NextResponse.json({ ok: true, room: updated, serverNow: now });
   }
 
   if (body.action === 'advance_phase') {
@@ -746,11 +894,15 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         { status: 403 },
       );
     }
-    const updated: RoomState = {
-      ...existing,
-      phase: body.phase,
-      updatedAt: now,
-    };
+    const updated: RoomState = recordPlayerPresence(
+      {
+        ...existing,
+        phase: body.phase,
+        updatedAt: now,
+      },
+      verified.playerId,
+      now,
+    );
     await setStoredRoom(
       code,
       {
@@ -838,7 +990,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
             : now,
       };
 
-      const updated = appendPlayerTheory(latestRoom, theoryPayload, now);
+      const updated = recordPlayerPresence(
+        appendPlayerTheory(latestRoom, theoryPayload, now),
+        verified.playerId,
+        now,
+      );
       await setStoredRoom(
         code,
         {
@@ -853,6 +1009,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json(
         {
           ok: true,
+          serverNow: now,
           theory:
             updated.investigation?.theories.find(
               (t) => t.id === theoryPayload.id,
@@ -864,7 +1021,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
     });
   }
 
-  // 5c) RECORD INTERROGATION EXCHANGE: verifies player token & current turn ownership inside withRoomLock
+  // 5c) RECORD INTERROGATION EXCHANGE: verifies player token, expectedTurnIndex & current turn ownership inside withRoomLock
   if (body.action === 'record_exchange' && body.exchange) {
     const verified = verifyRoomSessionToken(presentedToken, code, now);
     if (!verified) {
@@ -898,10 +1055,14 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      const latestRoom = latestEntry.room;
+      const roomWithPresence = recordPlayerPresence(
+        latestEntry.room,
+        verified.playerId,
+        now,
+      );
       if (
-        latestRoom.phase !== 'interrogation' &&
-        latestRoom.phase !== 'case_briefing'
+        roomWithPresence.phase !== 'interrogation' &&
+        roomWithPresence.phase !== 'case_briefing'
       ) {
         return NextResponse.json(
           { ok: false, error: 'مرحلة الاستجواب غير نشطة حالياً في الغرفة.' },
@@ -909,16 +1070,10 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      const turnPlayer = getCurrentTurnPlayer(latestRoom);
-      if (!turnPlayer) {
-        return NextResponse.json(
-          { ok: false, error: 'لا يوجد محققون في الغرفة.' },
-          { status: 400, headers: NO_STORE_HEADERS },
-        );
-      }
-
+      const serverTurnIndex = roomWithPresence.interrogation?.turnIndex ?? 0;
       const isSinglePhoneHost =
-        latestRoom.settings.mode === 'single_phone' && verified.isHost;
+        roomWithPresence.settings.mode === 'single_phone' && verified.isHost;
+
       if (!isSinglePhoneHost) {
         const requestedPlayerId = body.exchange?.playerId?.trim();
         if (requestedPlayerId && requestedPlayerId !== verified.playerId) {
@@ -927,15 +1082,67 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
             { status: 403, headers: NO_STORE_HEADERS },
           );
         }
-        if (turnPlayer.id !== verified.playerId) {
+
+        if (
+          typeof body.expectedTurnIndex === 'number' &&
+          Number.isFinite(body.expectedTurnIndex) &&
+          body.expectedTurnIndex !== serverTurnIndex
+        ) {
+          await setStoredRoom(
+            code,
+            {
+              ...latestEntry,
+              room: roomWithPresence,
+              lastTouched: now,
+            },
+            now,
+          );
           return NextResponse.json(
             {
               ok: false,
-              error: `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.`,
+              error: 'turn_changed',
+              messageAr: 'الدور اتغير، سؤالك لسه محفوظ.',
+              room: scrubRoomActiveCaseIfNeeded(
+                roomWithPresence,
+                latestEntry.votingClosed,
+              ),
+              serverNow: now,
             },
-            { status: 403, headers: NO_STORE_HEADERS },
+            { status: 409, headers: NO_STORE_HEADERS },
           );
         }
+      }
+
+      const turnPlayer = getCurrentTurnPlayer(roomWithPresence, now);
+      if (!turnPlayer) {
+        return NextResponse.json(
+          { ok: false, error: 'لا يوجد محققون في الغرفة.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      if (!isSinglePhoneHost && turnPlayer.id !== verified.playerId) {
+        await setStoredRoom(
+          code,
+          {
+            ...latestEntry,
+            room: roomWithPresence,
+            lastTouched: now,
+          },
+          now,
+        );
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.`,
+            room: scrubRoomActiveCaseIfNeeded(
+              roomWithPresence,
+              latestEntry.votingClosed,
+            ),
+            serverNow: now,
+          },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
       }
 
       const validExpr = (
@@ -949,13 +1156,24 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         ? (body.exchange?.mode as InterrogationReplyMode)
         : 'offline_scripted';
 
-      const roomWithPhase: RoomState =
-        latestRoom.phase === 'interrogation'
-          ? latestRoom
-          : { ...latestRoom, phase: 'interrogation' };
+      let baseForRecord: RoomState =
+        roomWithPresence.phase === 'interrogation'
+          ? roomWithPresence
+          : { ...roomWithPresence, phase: 'interrogation' };
+
+      if (!isSinglePhoneHost) {
+        const rawSlot = getRawTurnSlotPlayer(baseForRecord);
+        if (rawSlot && rawSlot.id !== turnPlayer.id) {
+          baseForRecord = alignTurnIndexToPlayer(
+            baseForRecord,
+            turnPlayer.id,
+            now,
+          );
+        }
+      }
 
       const updated = recordInterrogationExchange(
-        roomWithPhase,
+        baseForRecord,
         {
           playerId: turnPlayer.id,
           playerName: turnPlayer.name,
@@ -973,6 +1191,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       await setStoredRoom(
         code,
         {
+          ...latestEntry,
           room: updated,
           lastTouched: now,
           votingStartedAt: latestEntry.votingStartedAt,
@@ -984,6 +1203,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json(
         {
           ok: true,
+          serverNow: now,
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
@@ -991,12 +1211,12 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
     });
   }
 
-  // 5d) SKIP TURN: host-only server-locked turn advance inside withRoomLock
+  // 5d) SKIP TURN: host anytime, OR any connected player when current turn holder is absent > PRESENCE_ABSENT_MS
   if (body.action === 'skip_turn') {
     const verified = verifyRoomSessionToken(presentedToken, code, now);
-    if (!verified || !verified.isHost) {
+    if (!verified) {
       return NextResponse.json(
-        { ok: false, error: 'المضيف فقط يقدر يتخطى الدور.' },
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح لتخطي الدور.' },
         { status: 403, headers: NO_STORE_HEADERS },
       );
     }
@@ -1014,17 +1234,52 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      if (verified.playerId !== latestEntry.room.hostId) {
+      const isMember = latestEntry.room.players.some(
+        (p) => p.id === verified.playerId,
+      );
+      if (!isMember) {
         return NextResponse.json(
-          { ok: false, error: 'المضيف فقط يقدر يتخطى الدور.' },
+          { ok: false, error: 'ممنوع: اللاعب ده مش مسجل جوه الغرفة.' },
           { status: 403, headers: NO_STORE_HEADERS },
         );
       }
 
-      const updated = skipInterrogationTurn(latestEntry.room, now);
+      const roomWithPresence = recordPlayerPresence(
+        latestEntry.room,
+        verified.playerId,
+        now,
+      );
+      const isCallerHost = verified.playerId === roomWithPresence.hostId;
+
+      if (!isCallerHost) {
+        const rawHolder =
+          getRawTurnSlotPlayer(roomWithPresence) ??
+          getCurrentTurnPlayer(roomWithPresence, now);
+        if (!rawHolder || !isPlayerAbsent(roomWithPresence, rawHolder.id, now)) {
+          await setStoredRoom(
+            code,
+            {
+              ...latestEntry,
+              room: roomWithPresence,
+              lastTouched: now,
+            },
+            now,
+          );
+          return NextResponse.json(
+            {
+              ok: false,
+              error: 'المضيف فقط يقدر يتخطى الدور طالما صاحب الدور متصل.',
+            },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
+      }
+
+      const updated = skipInterrogationTurn(roomWithPresence, now);
       await setStoredRoom(
         code,
         {
+          ...latestEntry,
           room: updated,
           lastTouched: now,
           votingStartedAt: latestEntry.votingStartedAt,
@@ -1036,6 +1291,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json(
         {
           ok: true,
+          serverNow: now,
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },

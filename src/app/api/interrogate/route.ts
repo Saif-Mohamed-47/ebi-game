@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import { interrogateSuspect } from '@/lib/interrogation/interrogation-engine';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import {
+  alignTurnIndexToPlayer,
+  getCurrentTurnPlayer,
+  getRawTurnSlotPlayer,
+  recordPlayerPresence,
+} from '@/lib/room-state';
 import {
   createMissingSessionSecretResponse,
   parseJsonBodySafe,
@@ -10,15 +17,25 @@ import {
   createRateLimitErrorResponse,
   getClientIpKey,
 } from '@/lib/security/rate-limit';
+import { getStoredRoom, setStoredRoom } from '@/lib/security/room-store';
 import {
   isSessionSecretConfigError,
   unsealCaseForServer,
   verifyRoomSessionToken,
 } from '@/lib/security/server-vault';
-import type { InterrogationMessage } from '@/types/game';
+import type { GeneratedCase } from '@/types/cases';
+import type { InterrogationMessage, RoomState } from '@/types/game';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
+
+function scrubRoomForTurnError(room: RoomState): RoomState {
+  if (!room.activeCase) return room;
+  return {
+    ...room,
+    activeCase: sanitizeCaseForClient(room.activeCase as GeneratedCase),
+  };
+}
 
 export async function POST(req: NextRequest) {
   const clientKey = getClientIpKey(req);
@@ -39,6 +56,7 @@ export async function POST(req: NextRequest) {
       suspectId?: string;
       playerName?: string;
       question?: string;
+      expectedTurnIndex?: number;
       historyForSuspect?: InterrogationMessage[];
       refusingSuspectIds?: string[];
       forceOffline?: boolean;
@@ -47,6 +65,7 @@ export async function POST(req: NextRequest) {
       return parsedBody.response;
     }
     const body = parsedBody.data;
+    const now = Date.now();
 
     const roomCode = normalizeRoomCode(body.roomCode ?? '');
     if (!isValidRoomCode(roomCode)) {
@@ -57,7 +76,7 @@ export async function POST(req: NextRequest) {
     }
 
     const token = req.headers.get('x-ebi-room-token') ?? body.roomToken;
-    const session = verifyRoomSessionToken(token, roomCode);
+    const session = verifyRoomSessionToken(token, roomCode, now);
     if (!session) {
       return NextResponse.json(
         { ok: false, error: 'جلسة الغرفة غير صالحة للاستجواب.' },
@@ -72,10 +91,98 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Verify turn ownership on server BEFORE spending LLM quota (skip in single_phone)
+    let authorizedTurnIndex: number | undefined = body.expectedTurnIndex;
+    const storedEntry = await getStoredRoom(roomCode, now);
+    if (storedEntry && storedEntry.room.settings.mode !== 'single_phone') {
+      const isMember = storedEntry.room.players.some(
+        (p) => p.id === session.playerId,
+      );
+      if (!isMember) {
+        return NextResponse.json(
+          { ok: false, error: 'اللاعب ده مش مسجل جوه الغرفة حالياً.' },
+          { status: 403 },
+        );
+      }
+
+      const roomWithPresence = recordPlayerPresence(
+        storedEntry.room,
+        session.playerId,
+        now,
+      );
+      const serverTurnIndex = roomWithPresence.interrogation?.turnIndex ?? 0;
+
+      if (
+        typeof body.expectedTurnIndex === 'number' &&
+        Number.isFinite(body.expectedTurnIndex) &&
+        body.expectedTurnIndex !== serverTurnIndex
+      ) {
+        await setStoredRoom(
+          roomCode,
+          {
+            ...storedEntry,
+            room: roomWithPresence,
+            lastTouched: now,
+          },
+          now,
+        );
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'turn_changed',
+            messageAr: 'الدور اتغير، سؤالك لسه محفوظ.',
+            room: scrubRoomForTurnError(roomWithPresence),
+            serverNow: now,
+          },
+          { status: 409 },
+        );
+      }
+
+      const turnPlayer = getCurrentTurnPlayer(roomWithPresence, now);
+      if (!turnPlayer || turnPlayer.id !== session.playerId) {
+        await setStoredRoom(
+          roomCode,
+          {
+            ...storedEntry,
+            room: roomWithPresence,
+            lastTouched: now,
+          },
+          now,
+        );
+        return NextResponse.json(
+          {
+            ok: false,
+            error: turnPlayer
+              ? `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.`
+              : 'لا يوجد محققون في الغرفة.',
+          },
+          { status: 403 },
+        );
+      }
+
+      const rawSlot = getRawTurnSlotPlayer(roomWithPresence);
+      const roomToPersist =
+        rawSlot && rawSlot.id !== session.playerId
+          ? alignTurnIndexToPlayer(roomWithPresence, session.playerId, now)
+          : roomWithPresence;
+
+      authorizedTurnIndex = roomToPersist.interrogation?.turnIndex ?? serverTurnIndex;
+      await setStoredRoom(
+        roomCode,
+        {
+          ...storedEntry,
+          room: roomToPersist,
+          lastTouched: now,
+        },
+        now,
+      );
+    }
+
     const fullCase = unsealCaseForServer({
       caseSeal: body.caseSeal,
       roomCode,
       caseId: body.caseId,
+      now,
     });
 
     if (!fullCase) {
@@ -103,6 +210,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       result,
+      authorizedTurnIndex,
+      serverNow: Date.now(),
     });
   } catch (err) {
     if (isSessionSecretConfigError(err)) {

@@ -17,6 +17,73 @@ import type {
 } from '@/types/game';
 
 export const MAX_ROOM_PLAYERS = 12;
+export const PRESENCE_ABSENT_MS = 25_000;
+export const HEARTBEAT_INTERVAL_MS = 10_000;
+
+export function recordPlayerPresence(
+  room: RoomState,
+  playerId: string,
+  now: number = Date.now(),
+): RoomState {
+  const cleanId = playerId.trim();
+  if (!cleanId) return room;
+  return {
+    ...room,
+    presence: {
+      ...(room.presence ?? {}),
+      [cleanId]: now,
+    },
+  };
+}
+
+export function isPlayerAbsent(
+  room: RoomState,
+  playerId: string,
+  now: number = Date.now(),
+): boolean {
+  if (room.settings.mode === 'single_phone') return false;
+  if (!room.presence) return false;
+
+  const lastSeen = room.presence[playerId];
+  if (typeof lastSeen === 'number' && Number.isFinite(lastSeen)) {
+    return now - lastSeen > PRESENCE_ABSENT_MS;
+  }
+
+  const player = room.players.find((p) => p.id === playerId);
+  const baseline = player?.joinedAt ?? room.createdAt;
+  return now - baseline > PRESENCE_ABSENT_MS;
+}
+
+export function getConnectedPlayers(
+  room: RoomState,
+  now: number = Date.now(),
+): Player[] {
+  return room.players.filter((p) => !isPlayerAbsent(room, p.id, now));
+}
+
+export function handlePeerDisconnect(
+  room: RoomState,
+  offlinePlayerIds: string[],
+  playerId: string,
+  reason: 'presence' | 'explicit' = 'presence',
+  now: number = Date.now(),
+): { room: RoomState; offlinePlayerIds: string[] } {
+  if (reason === 'explicit' || room.phase === 'lobby') {
+    return {
+      room: removePlayerFromRoom(room, playerId, now),
+      offlinePlayerIds: offlinePlayerIds.filter((id) => id !== playerId),
+    };
+  }
+
+  const exists = room.players.some((p) => p.id === playerId);
+  if (!exists || offlinePlayerIds.includes(playerId)) {
+    return { room, offlinePlayerIds };
+  }
+  return {
+    room,
+    offlinePlayerIds: [...offlinePlayerIds, playerId],
+  };
+}
 
 export function createInitialRoomState(params: {
   code: string;
@@ -93,6 +160,9 @@ export function upsertPlayerInRoom(
     return room;
   }
 
+  const preservedJoinedAt =
+    room.formerPlayerJoinedAt?.[incoming.id] ?? incoming.joinedAt ?? now;
+
   const newPlayer: Player = {
     id: incoming.id,
     name: cleanName,
@@ -100,7 +170,7 @@ export function upsertPlayerInRoom(
     expression: incoming.expression ?? 'neutral',
     isHost: incoming.id === room.hostId,
     isReady: incoming.isReady ?? false,
-    joinedAt: incoming.joinedAt ?? now,
+    joinedAt: preservedJoinedAt,
   };
 
   const nextPlayers = [...room.players];
@@ -138,8 +208,10 @@ export function removePlayerFromRoom(
   playerId: string,
   now: number = Date.now(),
 ): RoomState {
+  const removedPlayer = room.players.find((p) => p.id === playerId);
+  if (!removedPlayer) return room;
+
   const remaining = room.players.filter((p) => p.id !== playerId);
-  if (remaining.length === room.players.length) return room;
 
   let nextHostId = room.hostId;
   const patched = remaining.map((p, idx) => {
@@ -150,10 +222,22 @@ export function removePlayerFromRoom(
     return p;
   });
 
+  let nextPresence = room.presence;
+  if (nextPresence && Object.prototype.hasOwnProperty.call(nextPresence, playerId)) {
+    nextPresence = { ...nextPresence };
+    delete nextPresence[playerId];
+  }
+
   return {
     ...room,
     hostId: nextHostId,
     players: patched,
+    presence: nextPresence,
+    formerPlayerJoinedAt: {
+      ...(room.formerPlayerJoinedAt ?? {}),
+      [removedPlayer.id]:
+        room.formerPlayerJoinedAt?.[removedPlayer.id] ?? removedPlayer.joinedAt,
+    },
     updatedAt: now,
   };
 }
@@ -257,7 +341,7 @@ export function createInitialInterrogationState(
   };
 }
 
-export function getCurrentTurnPlayer(room: RoomState): Player | null {
+export function getRawTurnSlotPlayer(room: RoomState): Player | null {
   if (room.players.length === 0) return null;
   const order =
     room.interrogation?.turnOrder && room.interrogation.turnOrder.length > 0
@@ -278,6 +362,66 @@ export function getCurrentTurnPlayer(room: RoomState): Player | null {
   }
 
   return room.players[0] ?? null;
+}
+
+export function getCurrentTurnPlayer(
+  room: RoomState,
+  now: number = Date.now(),
+): Player | null {
+  if (room.players.length === 0) return null;
+  if (room.players.length === 1) return room.players[0] ?? null;
+
+  if (room.settings.mode !== 'single_phone' && room.presence) {
+    const connected = getConnectedPlayers(room, now);
+    if (connected.length === 1) {
+      return connected[0] ?? null;
+    }
+  }
+
+  return getRawTurnSlotPlayer(room);
+}
+
+export function alignTurnIndexToPlayer(
+  room: RoomState,
+  targetPlayerId: string,
+  now: number = Date.now(),
+): RoomState {
+  const current =
+    room.interrogation ??
+    createInitialInterrogationState(
+      (room.activeCase?.suspects ?? []).map((s) => s.id),
+      room.players.map((p) => p.id),
+    );
+  const order =
+    current.turnOrder && current.turnOrder.length > 0
+      ? current.turnOrder
+      : room.players.map((p) => p.id);
+  if (order.length <= 1 || !order.includes(targetPlayerId)) {
+    return room;
+  }
+
+  const orderCount = order.length;
+  for (let step = 0; step < orderCount; step += 1) {
+    const candidateIndex = current.turnIndex + step;
+    const candidateId =
+      order[((candidateIndex % orderCount) + orderCount) % orderCount];
+    if (candidateId === targetPlayerId) {
+      if (step === 0) return room;
+      const nextRound = Math.floor(candidateIndex / orderCount) + 1;
+      return {
+        ...room,
+        interrogation: {
+          ...current,
+          turnOrder: current.turnOrder && current.turnOrder.length > 0 ? current.turnOrder : order,
+          turnIndex: candidateIndex,
+          roundNumber: nextRound,
+        },
+        updatedAt: now,
+      };
+    }
+  }
+
+  return room;
 }
 
 export function recordInterrogationExchange(
@@ -353,7 +497,35 @@ export function skipInterrogationTurn(
       ? current.turnOrder
       : (room.players.length > 0 ? room.players.map((p) => p.id) : []);
   const orderCount = Math.max(1, order.length);
-  const nextTurnIndex = current.turnIndex + 1;
+
+  let stepToTake = 1;
+  if (order.length > 1) {
+    let foundConnected = false;
+    for (let step = 1; step <= orderCount; step += 1) {
+      const candidateIndex = current.turnIndex + step;
+      const candidateId =
+        order[((candidateIndex % orderCount) + orderCount) % orderCount];
+      const inRoom = room.players.some((p) => p.id === candidateId);
+      if (inRoom && !isPlayerAbsent(room, candidateId, now)) {
+        stepToTake = step;
+        foundConnected = true;
+        break;
+      }
+    }
+    if (!foundConnected) {
+      for (let step = 1; step <= orderCount; step += 1) {
+        const candidateIndex = current.turnIndex + step;
+        const candidateId =
+          order[((candidateIndex % orderCount) + orderCount) % orderCount];
+        if (room.players.some((p) => p.id === candidateId)) {
+          stepToTake = step;
+          break;
+        }
+      }
+    }
+  }
+
+  const nextTurnIndex = current.turnIndex + stepToTake;
   const nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
 
   return {

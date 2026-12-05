@@ -237,6 +237,8 @@ export interface RoomState {
   hostId: string;
   settings: RoomSettings;
   players: Player[];
+  presence?: Record<string, number>;
+  formerPlayerJoinedAt?: Record<string, number>;
   activeCase?: ClientCaseData | null;
   caseSeal?: string | null;
   revealToken?: string | null;

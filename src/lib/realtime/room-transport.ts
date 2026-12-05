@@ -15,7 +15,12 @@ export type RoomWireMessage =
   | { type: 'room:request_sync'; senderId: string }
   | { type: 'room:refresh_from_server'; senderId: string }
   | { type: 'player:upsert'; player: Omit<Player, 'isHost' | 'joinedAt'>; senderId: string }
-  | { type: 'player:leave'; playerId: string; senderId: string }
+  | {
+      type: 'player:leave';
+      playerId: string;
+      senderId: string;
+      reason?: 'presence' | 'explicit';
+    }
   | { type: 'player:toggle_ready'; playerId: string; senderId: string }
   | { type: 'theory:append'; theory: PlayerTheory; senderId: string };
 

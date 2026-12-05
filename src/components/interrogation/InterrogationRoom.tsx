@@ -22,6 +22,8 @@ import { QUICK_INTERROGATION_QUESTIONS } from '@/lib/interrogation/interrogation
 import {
   createInitialInvestigationProgress,
   getCurrentTurnPlayer,
+  getRawTurnSlotPlayer,
+  isPlayerAbsent,
 } from '@/lib/room-state';
 import type { ClientCaseData } from '@/types/cases';
 import type {
@@ -32,12 +34,17 @@ import type {
   RoomState,
 } from '@/types/game';
 
+const INTERROGATION_FETCH_TIMEOUT_MS = 25_000;
+
 interface InterrogationRoomProps {
   room: RoomState;
   caseData: ClientCaseData;
   roomToken?: string | null;
   localPlayerId: string;
   isHost: boolean;
+  offlinePlayerIds?: string[];
+  estimatedServerNow?: number;
+  onSyncServerRoom?: (serverRoom: RoomState) => void;
   onRecordExchange: (exchange: {
     playerId: string;
     playerName: string;
@@ -48,6 +55,7 @@ interface InterrogationRoomProps {
     answer: string;
     suspectExpression: AvatarExpression;
     mode: InterrogationReplyMode;
+    expectedTurnIndex?: number;
   }) => void | Promise<void>;
   onSkipTurn: () => void | Promise<void>;
   onViewBriefing: () => void;
@@ -107,6 +115,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   roomToken,
   localPlayerId,
   isHost,
+  offlinePlayerIds = [],
+  estimatedServerNow,
+  onSyncServerRoom,
   onRecordExchange,
   onSkipTurn,
   onViewBriefing,
@@ -138,11 +149,24 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
 
-  const currentTurnPlayer = getCurrentTurnPlayer(room);
+  const nowForTurns = estimatedServerNow ?? Date.now();
+  const currentTurnPlayer = getCurrentTurnPlayer(room, nowForTurns);
+  const rawTurnSlotPlayer = getRawTurnSlotPlayer(room);
   const isSinglePhone = room.settings.mode === 'single_phone';
   const isMyTurn =
     isSinglePhone ||
     (Boolean(currentTurnPlayer) && currentTurnPlayer?.id === localPlayerId);
+  const isTurnHolderAbsent = Boolean(
+    !isSinglePhone &&
+      rawTurnSlotPlayer &&
+      isPlayerAbsent(room, rawTurnSlotPlayer.id, nowForTurns),
+  );
+  const isCurrentTurnPlayerOfflineUi = Boolean(
+    !isSinglePhone &&
+      currentTurnPlayer &&
+      (offlinePlayerIds.includes(currentTurnPlayer.id) ||
+        isPlayerAbsent(room, currentTurnPlayer.id, nowForTurns)),
+  );
 
   const selectedSuspect = useMemo(
     () =>
@@ -179,34 +203,51 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
       return;
     }
 
+    const expectedTurnIndex = interrogation?.turnIndex ?? 0;
     submittingRef.current = true;
     setIsAsking(true);
     setAskError('');
 
+    const ac = new AbortController();
+    const timeoutId = setTimeout(
+      () => ac.abort(),
+      INTERROGATION_FETCH_TIMEOUT_MS,
+    );
+
     try {
-      const res = await fetch('/api/interrogate', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(roomToken ? { 'x-ebi-room-token': roomToken } : {}),
-        },
-        body: JSON.stringify({
-          roomCode: room.code,
-          roomToken,
-          caseId: caseData.id,
-          caseSeal: room.caseSeal,
-          suspectId: selectedSuspect.id,
-          playerName: currentTurnPlayer.name,
-          question: clean,
-          historyForSuspect: historyForSelectedSuspect,
-          refusingSuspectIds,
-          forceOffline: caseData.generationMeta.mode === 'offline_fallback',
-        }),
-      });
+      let res: Response;
+      try {
+        res = await fetch('/api/interrogate', {
+          method: 'POST',
+          signal: ac.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(roomToken ? { 'x-ebi-room-token': roomToken } : {}),
+          },
+          body: JSON.stringify({
+            roomCode: room.code,
+            roomToken,
+            caseId: caseData.id,
+            caseSeal: room.caseSeal,
+            suspectId: selectedSuspect.id,
+            playerName: currentTurnPlayer.name,
+            question: clean,
+            expectedTurnIndex,
+            historyForSuspect: historyForSelectedSuspect,
+            refusingSuspectIds,
+            forceOffline: caseData.generationMeta.mode === 'offline_fallback',
+          }),
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       const payload = (await res.json().catch(() => null)) as {
         ok?: boolean;
         error?: string;
+        messageAr?: string;
+        room?: RoomState;
+        authorizedTurnIndex?: number;
         result?: {
           answer: string;
           expression: AvatarExpression;
@@ -215,8 +256,37 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         };
       } | null;
 
+      if (res.status === 409 || payload?.error === 'turn_changed') {
+        if (payload?.room) {
+          onSyncServerRoom?.(payload.room);
+        }
+        setAskError('الدور اتغير، سؤالك لسه محفوظ');
+        return;
+      }
+
       if (!res.ok || !payload?.ok || !payload.result) {
-        throw new Error(payload?.error || 'تعذر الحصول على رد المشتبه فيه.');
+        if (res.status === 403) {
+          throw new Error(
+            payload?.error ||
+              'مش دورك تبعت السؤال دلوقتي — سؤالك لسه محفوظ لحد ما دورك ييجي.',
+          );
+        }
+        if (res.status === 404) {
+          throw new Error(
+            payload?.error ||
+              'الغرفة مش موجودة أو انتهت صلاحيتها — حدّث الصفحة وجرّب تاني.',
+          );
+        }
+        if (res.status === 429) {
+          throw new Error(
+            payload?.error ||
+              'بعتّوا أسئلة كتير بسرعة — استنّى ثواني وسؤالك لسه محفوظ.',
+          );
+        }
+        throw new Error(
+          payload?.error ||
+            'تعذر وصول رد المشتبه فيه دلوقتي — سؤالك لسه محفوظ، جرّب تاني.',
+        );
       }
 
       await onRecordExchange({
@@ -229,6 +299,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         answer: payload.result.answer,
         suspectExpression: payload.result.expression,
         mode: payload.result.mode,
+        expectedTurnIndex: payload.authorizedTurnIndex ?? expectedTurnIndex,
       });
 
       setQuestionText('');
@@ -236,14 +307,31 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         logBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
       }, 80);
     } catch (err) {
-      setAskError(
-        err instanceof Error ? err.message : 'حصل خطأ أثناء إرسال السؤال.',
-      );
+      if (err instanceof Error && err.name === 'AbortError') {
+        setAskError(
+          'السيرفر اتأخر أكتر من 25 ثانية — سؤالك لسه محفوظ، جرّب تبعته تاني.',
+        );
+      } else {
+        setAskError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'الاتصال بالسيرفر اتقطع لحظة — سؤالك لسه محفوظ، جرّب تاني.',
+        );
+      }
     } finally {
+      clearTimeout(timeoutId);
       submittingRef.current = false;
       setIsAsking(false);
     }
   };
+
+  const disabledReasonAr = !selectedSuspect
+    ? 'اختار مشتبه فيه من القائمة عشان تسأله.'
+    : !currentTurnPlayer
+      ? 'مفيش محقق متاح في الغرفة حالياً.'
+      : !isMyTurn
+        ? `الدور دلوقتي على ${currentTurnPlayer.name} — استنّى دورك.`
+        : '';
 
   const activeExpression: AvatarExpression =
     (selectedSuspect && suspectExpressions[selectedSuspect.id]) || 'neutral';
@@ -280,26 +368,35 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="text-sm font-black text-white sm:text-base">
-                  {isSinglePhone
-                    ? `دور ${currentTurnPlayer.name} — اسأل سؤال واحد`
-                    : isMyTurn
-                      ? `دورك تسأل دلوقتي يا ${currentTurnPlayer.name}!`
-                      : `في انتظار سؤال المحقق: ${currentTurnPlayer.name}`}
+                <div className="flex flex-wrap items-center gap-2 text-sm font-black text-white sm:text-base">
+                  <span>
+                    {isSinglePhone
+                      ? `دور ${currentTurnPlayer.name} — اسأل سؤال واحد`
+                      : isMyTurn
+                        ? `دورك تسأل دلوقتي يا ${currentTurnPlayer.name}!`
+                        : `في انتظار سؤال المحقق: ${currentTurnPlayer.name}`}
+                  </span>
+                  {isCurrentTurnPlayerOfflineUi && (
+                    <span className="rounded-full border border-red-500/40 bg-red-950/70 px-2 py-0.5 text-[10px] font-bold text-red-300">
+                      مفصول
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-2">
-            {isHost && room.players.length > 1 && (
+            {room.players.length > 1 && (isHost || isTurnHolderAbsent) && (
               <button
                 type="button"
-                onClick={onSkipTurn}
+                onClick={() => void onSkipTurn()}
                 className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-slate-300 hover:border-amber-400/40"
               >
                 <SkipForward className="h-3.5 w-3.5" />
-                <span>تخطي الدور</span>
+                <span>
+                  {isTurnHolderAbsent ? 'تخطي الدور (غايب)' : 'تخطي الدور'}
+                </span>
               </button>
             )}
 
@@ -606,10 +703,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                     type="submit"
                     data-testid="submit-question-btn"
                     aria-busy={isAsking}
-                    disabled={!isMyTurn || isAsking}
+                    disabled={Boolean(disabledReasonAr) || isAsking}
                     onMouseDown={(e) => {
                       // Prevent input blur / virtual keyboard collapse from swallowing the very first click
-                      if (!isAsking && isMyTurn) {
+                      if (!isAsking && !disabledReasonAr) {
                         e.preventDefault();
                       }
                     }}
@@ -628,6 +725,11 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                     )}
                   </button>
                 </form>
+                {!isAsking && disabledReasonAr && (
+                  <p className="mt-2 text-[11px] font-bold text-slate-400">
+                    {disabledReasonAr}
+                  </p>
+                )}
               </div>
             </>
           )}
