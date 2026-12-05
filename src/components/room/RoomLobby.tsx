@@ -186,6 +186,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const roomRef = useRef<RoomState | null>(null);
   const roomTokenRef = useRef<string | null>(null);
   const usedCaseTemplateIdsRef = useRef<string[]>([]);
+  const profileRef = useRef<LocalPlayerProfile | null>(null);
+  const initialModeRef = useRef<RoomMode>(initialMode);
+  const isJoinFlowRef = useRef<boolean>(isJoinFlow);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  useEffect(() => {
+    initialModeRef.current = initialMode;
+  }, [initialMode]);
+
+  useEffect(() => {
+    isJoinFlowRef.current = isJoinFlow;
+  }, [isJoinFlow]);
 
   useEffect(() => {
     roomTokenRef.current = roomToken;
@@ -225,23 +240,29 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     }
   }, [code, validCode]);
 
-  // Initialize room & transport once profile is ready and onboarded
+  // Initialize room & transport once profile id is ready and onboarded
+  const activeProfileId = profile?.id ?? '';
   useEffect(() => {
-    if (!validCode || !profile || needsOnboarding) return;
+    const activeProfile = profileRef.current;
+    if (!validCode || !activeProfile || !activeProfileId || needsOnboarding) return;
+
+    const currentProfile = activeProfile;
+    const currentInitialMode = initialModeRef.current;
+    const currentIsJoinFlow = isJoinFlowRef.current;
 
     let cancelled = false;
     let activeHandle: RoomTransportHandle | null = null;
 
     const bootstrap = async () => {
       const localSnapshot = loadRoomSnapshotLocal(code);
-      const savedToken = loadRoomTokenLocal(code, profile.id);
+      const savedToken = loadRoomTokenLocal(code, currentProfile.id);
       if (savedToken && !cancelled) {
         setRoomToken(savedToken);
         roomTokenRef.current = savedToken;
       }
 
       const isSinglePhoneMode =
-        initialMode === 'single_phone' ||
+        currentInitialMode === 'single_phone' ||
         localSnapshot?.settings.mode === 'single_phone';
 
       let initialRoom: RoomState | null = null;
@@ -255,9 +276,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 code,
                 mode: 'single_phone',
                 hostPlayer: {
-                  id: profile.id,
-                  name: profile.name,
-                  avatar: profile.avatar,
+                  id: currentProfile.id,
+                  name: currentProfile.name,
+                  avatar: currentProfile.avatar,
                 },
               });
 
@@ -290,7 +311,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           if (syncRes.ok) {
             const syncPayload = (await syncRes.json()) as { roomToken?: string };
             if (syncPayload.roomToken && !cancelled) {
-              saveRoomTokenLocal(code, profile.id, syncPayload.roomToken);
+              saveRoomTokenLocal(code, currentProfile.id, syncPayload.roomToken);
               setRoomToken(syncPayload.roomToken);
               roomTokenRef.current = syncPayload.roomToken;
             }
@@ -299,7 +320,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           // Ignore transient bootstrap error
         }
       } else {
-        if (isJoinFlow) {
+        if (currentIsJoinFlow) {
           // Join existing room via POST /api/rooms { action: 'join' }, retrying twice on transient 404/5xx
           let joinRes: Response | null = null;
           let joinPayload: {
@@ -324,9 +345,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   code,
                   roomToken: savedToken ?? undefined,
                   player: {
-                    id: profile.id,
-                    name: profile.name,
-                    avatar: profile.avatar,
+                    id: currentProfile.id,
+                    name: currentProfile.name,
+                    avatar: currentProfile.avatar,
                     isReady: false,
                   },
                 }),
@@ -357,7 +378,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           if (joinRes?.ok && joinPayload?.ok && joinPayload.room) {
             initialRoom = joinPayload.room;
             if (joinPayload.roomToken && !cancelled) {
-              saveRoomTokenLocal(code, profile.id, joinPayload.roomToken);
+              saveRoomTokenLocal(code, currentProfile.id, joinPayload.roomToken);
               setRoomToken(joinPayload.roomToken);
               roomTokenRef.current = joinPayload.roomToken;
             }
@@ -375,9 +396,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               code,
               mode: 'online',
               hostPlayer: {
-                id: profile.id,
-                name: profile.name,
-                avatar: profile.avatar,
+                id: currentProfile.id,
+                name: currentProfile.name,
+                avatar: currentProfile.avatar,
               },
             });
             initialRoom = {
@@ -398,31 +419,31 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
           if (serverRoom && serverRoom.code === code) {
             initialRoom = upsertPlayerInRoom(serverRoom, {
-              id: profile.id,
-              name: profile.name,
-              avatar: profile.avatar,
-              isReady: serverRoom.hostId === profile.id,
+              id: currentProfile.id,
+              name: currentProfile.name,
+              avatar: currentProfile.avatar,
+              isReady: serverRoom.hostId === currentProfile.id,
             });
           } else if (localSnapshot && localSnapshot.code === code) {
             initialRoom = upsertPlayerInRoom(localSnapshot, {
-              id: profile.id,
-              name: profile.name,
-              avatar: profile.avatar,
-              isReady: localSnapshot.hostId === profile.id,
+              id: currentProfile.id,
+              name: currentProfile.name,
+              avatar: currentProfile.avatar,
+              isReady: localSnapshot.hostId === currentProfile.id,
             });
           } else {
             initialRoom = createInitialRoomState({
               code,
               mode: 'online',
               hostPlayer: {
-                id: profile.id,
-                name: profile.name,
-                avatar: profile.avatar,
+                id: currentProfile.id,
+                name: currentProfile.name,
+                avatar: currentProfile.avatar,
               },
             });
           }
 
-          if (initialRoom.hostId === profile.id) {
+          if (initialRoom.hostId === currentProfile.id) {
             try {
               let authRes = await fetch('/api/rooms', {
                 method: 'POST',
@@ -451,7 +472,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               if (authRes.ok) {
                 const authPayload = (await authRes.json()) as { roomToken?: string };
                 if (authPayload.roomToken && !cancelled) {
-                  saveRoomTokenLocal(code, profile.id, authPayload.roomToken);
+                  saveRoomTokenLocal(code, currentProfile.id, authPayload.roomToken);
                   setRoomToken(authPayload.roomToken);
                   roomTokenRef.current = authPayload.roomToken;
                 }
@@ -467,9 +488,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             code,
             mode: 'online',
             hostPlayer: {
-              id: profile.id,
-              name: profile.name,
-              avatar: profile.avatar,
+              id: currentProfile.id,
+              name: currentProfile.name,
+              avatar: currentProfile.avatar,
             },
           });
         }
@@ -491,6 +512,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       saveRoomSnapshotLocal(initialRoom);
 
       const handleMessage = (msg: RoomWireMessage) => {
+        const activeProf = profileRef.current ?? currentProfile;
         const current = roomRef.current;
         if (!current) return;
 
@@ -506,46 +528,84 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           return;
         }
 
+        if (msg.type === 'room:refresh_from_server') {
+          const tok = roomTokenRef.current;
+          if (tok) {
+            void fetchRoomFromLocalServer(code, tok).then((sr) => {
+              if (sr && !cancelled) {
+                handleMessage({
+                  type: 'room:state',
+                  room: sr,
+                  senderId: '__local_server__',
+                });
+              }
+            });
+          }
+          return;
+        }
+
         if (msg.type === 'room:state') {
           const isDifferentHost = msg.room.hostId !== current.hostId;
           const shouldAdoptHost =
             isDifferentHost &&
             (current.hostId === '__waiting_host__' ||
-              isJoinFlow ||
+              isJoinFlowRef.current ||
               msg.room.createdAt <= current.createdAt);
+
+          const sameActiveCase = Boolean(
+            current.activeCase?.id &&
+              msg.room.activeCase?.id &&
+              current.activeCase.id === msg.room.activeCase.id,
+          );
+          const incomingTurnIndex = msg.room.interrogation?.turnIndex ?? 0;
+          const currentTurnIndex = current.interrogation?.turnIndex ?? 0;
+          const incomingMessagesLen =
+            msg.room.interrogation?.messages?.length ?? 0;
+          const currentMessagesLen = current.interrogation?.messages?.length ?? 0;
+
+          // Ignore any stale snapshot carrying a lower turnIndex or fewer messages for the same case
+          if (
+            !isDifferentHost &&
+            sameActiveCase &&
+            (incomingTurnIndex < currentTurnIndex ||
+              incomingMessagesLen < currentMessagesLen)
+          ) {
+            return;
+          }
 
           const currentTheories = current.investigation?.theories ?? [];
           const incomingTheories = msg.room.investigation?.theories ?? [];
-          const sameActiveCase =
-            current.activeCase?.id &&
-            msg.room.activeCase?.id &&
-            current.activeCase.id === msg.room.activeCase.id;
           const mergedTheories =
             sameActiveCase && msg.room.phase !== 'lobby'
               ? mergeTheoriesById(currentTheories, incomingTheories)
               : incomingTheories;
           const hasTheoryDelta = mergedTheories.length !== currentTheories.length;
 
+          const hasInterrogationProgress =
+            sameActiveCase &&
+            Boolean(msg.room.interrogation || current.interrogation) &&
+            (incomingTurnIndex >= currentTurnIndex ||
+              incomingMessagesLen >= currentMessagesLen);
+
           const shouldUpdateSameHost =
             !isDifferentHost &&
-            (msg.room.updatedAt >= current.updatedAt ||
-              msg.room.players.length !== current.players.length ||
-              msg.room.phase !== current.phase ||
+            (msg.room.updatedAt > current.updatedAt ||
+              hasInterrogationProgress ||
               hasTheoryDelta);
 
           if (shouldAdoptHost || shouldUpdateSameHost) {
-            if (isJoinFlow && msg.room.hostId === profile.id) {
+            if (isJoinFlowRef.current && msg.room.hostId === activeProf.id) {
               setRoom(msg.room);
               return;
             }
             const existingSelf = msg.room.players.find(
-              (p) => p.id === profile.id,
+              (p) => p.id === activeProf.id,
             );
             const withSelfBase = upsertPlayerInRoom(msg.room, {
-              id: profile.id,
-              name: profile.name,
-              avatar: profile.avatar,
-              isReady: existingSelf?.isReady ?? msg.room.hostId === profile.id,
+              id: activeProf.id,
+              name: activeProf.name,
+              avatar: activeProf.avatar,
+              isReady: existingSelf?.isReady ?? msg.room.hostId === activeProf.id,
             });
             const withSelf: RoomState =
               withSelfBase.investigation || current.investigation
@@ -589,11 +649,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         }
 
         if (msg.type === 'room:request_sync') {
-          if (current.hostId === profile.id) {
+          if (current.hostId === activeProf.id) {
             void transportRef.current?.send({
               type: 'room:state',
               room: current,
-              senderId: profile.id,
+              senderId: activeProf.id,
             });
           }
           return;
@@ -606,11 +666,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           }
           const next = upsertPlayerInRoom(current, msg.player);
           setRoom(next);
-          if (current.hostId === profile.id) {
+          if (current.hostId === activeProf.id) {
             void transportRef.current?.send({
               type: 'room:state',
               room: next,
-              senderId: profile.id,
+              senderId: activeProf.id,
             });
           }
           return;
@@ -619,11 +679,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         if (msg.type === 'player:toggle_ready') {
           const next = togglePlayerReady(current, msg.playerId);
           setRoom(next);
-          if (current.hostId === profile.id) {
+          if (current.hostId === activeProf.id) {
             void transportRef.current?.send({
               type: 'room:state',
               room: next,
-              senderId: profile.id,
+              senderId: activeProf.id,
             });
           }
           return;
@@ -637,12 +697,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
       activeHandle = connectRoomTransport({
         code,
-        localPlayerId: profile.id,
+        localPlayerId: currentProfile.id,
         isSinglePhone: isSinglePhoneMode,
         getRoomToken: () => roomTokenRef.current,
         onTokenReceived: (token) => {
           if (!cancelled) {
-            saveRoomTokenLocal(code, profile.id, token);
+            saveRoomTokenLocal(code, currentProfile.id, token);
             setRoomToken(token);
             roomTokenRef.current = token;
           }
@@ -652,16 +712,17 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           setConnectionStatus(status);
           setTransportMode(mode);
           if (status === 'connected' && !isSinglePhoneMode) {
+            const pNow = profileRef.current ?? currentProfile;
             queueMicrotask(() => {
               void transportRef.current?.send({
                 type: 'player:upsert',
-                senderId: profile.id,
+                senderId: pNow.id,
                 player: {
-                  id: profile.id,
-                  name: profile.name,
-                  avatar: profile.avatar,
+                  id: pNow.id,
+                  name: pNow.name,
+                  avatar: pNow.avatar,
                   expression: 'neutral',
-                  isReady: initialRoom?.hostId === profile.id,
+                  isReady: initialRoom?.hostId === pNow.id,
                 },
               });
             });
@@ -677,21 +738,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     return () => {
       cancelled = true;
       if (activeHandle) {
-        void activeHandle.send({
-          type: 'player:leave',
-          playerId: profile.id,
-          senderId: profile.id,
-        });
         void activeHandle.disconnect();
       }
       transportRef.current = null;
     };
-  }, [code, initialMode, isJoinFlow, needsOnboarding, profile, validCode]);
+  }, [activeProfileId, code, needsOnboarding, validCode]);
 
   const broadcastRoomUpdate = useCallback(
     (nextRoom: RoomState) => {
       setRoom(nextRoom);
-      if (profile && nextRoom.settings.mode === 'online') {
+      // Only the host broadcasts room:state or performs host syncs
+      if (
+        profile &&
+        nextRoom.settings.mode === 'online' &&
+        nextRoom.hostId === profile.id
+      ) {
         void transportRef.current?.send({
           type: 'room:state',
           room: nextRoom,
@@ -699,11 +760,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         });
         // Also keep /api/rooms server state synchronized when Supabase transport is active
         const token = roomTokenRef.current;
-        if (
-          transportRef.current?.mode === 'supabase' &&
-          nextRoom.hostId === profile.id &&
-          token
-        ) {
+        if (transportRef.current?.mode === 'supabase' && token) {
           void fetch('/api/rooms', {
             method: 'POST',
             headers: {
@@ -1049,21 +1106,29 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   };
 
   const handleStartInterrogation = () => {
-    if (!room || !room.activeCase || !isHost) return;
+    const current = roomRef.current;
+    if (!current || !current.activeCase || !isHost) return;
+    const playerIds = current.players.map((p) => p.id);
+    const existingInt = current.interrogation;
+    const lockedInt =
+      existingInt && existingInt.turnOrder && existingInt.turnOrder.length > 0
+        ? existingInt
+        : existingInt
+          ? { ...existingInt, turnOrder: playerIds }
+          : createInitialInterrogationState(
+              current.activeCase.suspects.map((s) => s.id),
+              playerIds,
+            );
     const next: RoomState = {
-      ...room,
+      ...current,
       phase: 'interrogation',
-      interrogation:
-        room.interrogation ??
-        createInitialInterrogationState(
-          room.activeCase.suspects.map((s) => s.id),
-        ),
+      interrogation: lockedInt,
       updatedAt: Date.now(),
     };
     broadcastRoomUpdate(next);
   };
 
-  const handleRecordExchange = (exchange: {
+  const handleRecordExchange = async (exchange: {
     playerId: string;
     playerName: string;
     playerAvatar: AvatarConfig;
@@ -1074,15 +1139,110 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     suspectExpression: AvatarExpression;
     mode: InterrogationReplyMode;
   }) => {
-    if (!room) return;
-    const next = recordInterrogationExchange(room, exchange);
-    broadcastRoomUpdate(next);
+    const current = roomRef.current;
+    if (!current) return;
+
+    if (current.settings.mode === 'single_phone') {
+      setRoom((prev) =>
+        prev ? recordInterrogationExchange(prev, exchange) : prev,
+      );
+      return;
+    }
+
+    const activeToken = roomTokenRef.current;
+    const res = await fetch('/api/rooms', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+      },
+      body: JSON.stringify({
+        action: 'record_exchange',
+        code: current.code,
+        roomToken: activeToken,
+        exchange,
+      }),
+    });
+
+    const payload = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      error?: string;
+      room?: RoomState;
+    } | null;
+
+    if (!res.ok || !payload?.ok || !payload.room) {
+      throw new Error(payload?.error || 'تعذر تسجيل السؤال على السيرفر.');
+    }
+
+    const serverRoom = payload.room;
+    setRoom((prev) => {
+      if (!prev) return serverRoom;
+      const prevTurn = prev.interrogation?.turnIndex ?? 0;
+      const srvTurn = serverRoom.interrogation?.turnIndex ?? 0;
+      if (
+        prev.activeCase?.id === serverRoom.activeCase?.id &&
+        srvTurn < prevTurn
+      ) {
+        return prev;
+      }
+      return serverRoom;
+    });
+
+    const activeProf = profileRef.current;
+    if (activeProf) {
+      if (serverRoom.hostId === activeProf.id) {
+        void transportRef.current?.send({
+          type: 'room:state',
+          room: serverRoom,
+          senderId: activeProf.id,
+        });
+      } else {
+        void transportRef.current?.send({
+          type: 'room:refresh_from_server',
+          senderId: activeProf.id,
+        });
+      }
+    }
   };
 
-  const handleSkipTurn = () => {
-    if (!room || !isHost) return;
-    const next = skipInterrogationTurn(room);
-    broadcastRoomUpdate(next);
+  const handleSkipTurn = async () => {
+    const current = roomRef.current;
+    if (!current || !isHost) return;
+
+    if (current.settings.mode === 'single_phone') {
+      setRoom((prev) => (prev ? skipInterrogationTurn(prev) : prev));
+      return;
+    }
+
+    const activeToken = roomTokenRef.current;
+    const res = await fetch('/api/rooms', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+      },
+      body: JSON.stringify({
+        action: 'skip_turn',
+        code: current.code,
+        roomToken: activeToken,
+      }),
+    });
+    const payload = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      room?: RoomState;
+    } | null;
+    if (res.ok && payload?.ok && payload.room) {
+      const serverRoom = payload.room;
+      setRoom(serverRoom);
+      const activeProf = profileRef.current;
+      if (activeProf && serverRoom.hostId === activeProf.id) {
+        void transportRef.current?.send({
+          type: 'room:state',
+          room: serverRoom,
+          senderId: activeProf.id,
+        });
+      }
+    }
   };
 
   const handleViewBriefingFromInterrogation = () => {
@@ -1714,7 +1874,22 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
           <button
             type="button"
-            onClick={() => router.push('/')}
+            onClick={() => {
+              const activeProf = profileRef.current;
+              const activeRoom = roomRef.current;
+              if (
+                activeProf &&
+                activeRoom?.settings.mode === 'online' &&
+                transportRef.current
+              ) {
+                void transportRef.current.send({
+                  type: 'player:leave',
+                  playerId: activeProf.id,
+                  senderId: activeProf.id,
+                });
+              }
+              router.push('/');
+            }}
             className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-xs text-slate-400 transition hover:border-red-500/40 hover:text-red-300"
           >
             <LogOut className="h-3.5 w-3.5" />

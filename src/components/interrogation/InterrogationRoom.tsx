@@ -48,8 +48,8 @@ interface InterrogationRoomProps {
     answer: string;
     suspectExpression: AvatarExpression;
     mode: InterrogationReplyMode;
-  }) => void;
-  onSkipTurn: () => void;
+  }) => void | Promise<void>;
+  onSkipTurn: () => void | Promise<void>;
   onViewBriefing: () => void;
   onUnlockNextClueRound: () => void;
   onHintConfirmed: (hint: HintRecord) => void;
@@ -219,7 +219,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         throw new Error(payload?.error || 'تعذر الحصول على رد المشتبه فيه.');
       }
 
-      onRecordExchange({
+      await onRecordExchange({
         playerId: currentTurnPlayer.id,
         playerName: currentTurnPlayer.name,
         playerAvatar: currentTurnPlayer.avatar,

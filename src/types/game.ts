@@ -225,6 +225,7 @@ export interface InterrogationMessage {
 export interface InterrogationState {
   turnIndex: number;
   roundNumber: number;
+  turnOrder: string[];
   messages: InterrogationMessage[];
   suspectExpressions: Record<string, AvatarExpression>;
   refusingSuspectIds: string[];

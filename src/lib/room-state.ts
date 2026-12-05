@@ -63,6 +63,7 @@ export function upsertPlayerInRoom(
     avatar: AvatarConfig;
     expression?: AvatarExpression;
     isReady?: boolean;
+    joinedAt?: number;
   },
   now: number = Date.now(),
 ): RoomState {
@@ -99,12 +100,35 @@ export function upsertPlayerInRoom(
     expression: incoming.expression ?? 'neutral',
     isHost: incoming.id === room.hostId,
     isReady: incoming.isReady ?? false,
-    joinedAt: now,
+    joinedAt: incoming.joinedAt ?? now,
   };
+
+  const nextPlayers = [...room.players];
+  const turnOrder = room.interrogation?.turnOrder;
+
+  if (turnOrder && turnOrder.includes(incoming.id)) {
+    const targetIdx = turnOrder.indexOf(incoming.id);
+    const insertBeforeIdx = nextPlayers.findIndex((p) => {
+      const pIdx = turnOrder.indexOf(p.id);
+      return pIdx !== -1 && pIdx > targetIdx;
+    });
+    if (insertBeforeIdx >= 0) {
+      nextPlayers.splice(insertBeforeIdx, 0, newPlayer);
+    } else {
+      nextPlayers.push(newPlayer);
+    }
+  } else {
+    const insertBeforeIdx = nextPlayers.findIndex((p) => p.joinedAt > newPlayer.joinedAt);
+    if (insertBeforeIdx >= 0) {
+      nextPlayers.splice(insertBeforeIdx, 0, newPlayer);
+    } else {
+      nextPlayers.push(newPlayer);
+    }
+  }
 
   return {
     ...room,
-    players: [...room.players, newPlayer],
+    players: nextPlayers,
     updatedAt: now,
   };
 }
@@ -217,6 +241,7 @@ export function addLocalPassAndPlayPlayer(
 
 export function createInitialInterrogationState(
   suspectIds: string[],
+  playerIds: string[] = [],
 ): InterrogationState {
   const suspectExpressions: Record<string, AvatarExpression> = {};
   for (const id of suspectIds) {
@@ -225,6 +250,7 @@ export function createInitialInterrogationState(
   return {
     turnIndex: 0,
     roundNumber: 1,
+    turnOrder: [...playerIds],
     messages: [],
     suspectExpressions,
     refusingSuspectIds: [],
@@ -233,8 +259,25 @@ export function createInitialInterrogationState(
 
 export function getCurrentTurnPlayer(room: RoomState): Player | null {
   if (room.players.length === 0) return null;
-  const idx = (room.interrogation?.turnIndex ?? 0) % room.players.length;
-  return room.players[idx] ?? room.players[0];
+  const order =
+    room.interrogation?.turnOrder && room.interrogation.turnOrder.length > 0
+      ? room.interrogation.turnOrder
+      : room.players.map((p) => p.id);
+
+  if (order.length === 0) return room.players[0] ?? null;
+
+  const turnIndex = room.interrogation?.turnIndex ?? 0;
+  const startOffset = ((turnIndex % order.length) + order.length) % order.length;
+
+  for (let i = 0; i < order.length; i++) {
+    const candidateId = order[(startOffset + i) % order.length];
+    const player = room.players.find((p) => p.id === candidateId);
+    if (player) {
+      return player;
+    }
+  }
+
+  return room.players[0] ?? null;
 }
 
 export function recordInterrogationExchange(
@@ -246,10 +289,15 @@ export function recordInterrogationExchange(
     room.interrogation ??
     createInitialInterrogationState(
       (room.activeCase?.suspects ?? []).map((s) => s.id),
+      room.players.map((p) => p.id),
     );
-  const playerCount = Math.max(1, room.players.length);
+  const order =
+    current.turnOrder && current.turnOrder.length > 0
+      ? current.turnOrder
+      : (room.players.length > 0 ? room.players.map((p) => p.id) : [exchange.playerId]);
+  const orderCount = Math.max(1, order.length);
   const nextTurnIndex = current.turnIndex + 1;
-  const nextRound = Math.floor(nextTurnIndex / playerCount) + 1;
+  const nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
 
   const entry: InterrogationMessage = {
     ...exchange,
@@ -271,6 +319,7 @@ export function recordInterrogationExchange(
     ...room,
     interrogation: {
       ...current,
+      turnOrder: current.turnOrder && current.turnOrder.length > 0 ? current.turnOrder : order,
       turnIndex: nextTurnIndex,
       roundNumber: nextRound,
       messages: [...current.messages, entry],
@@ -297,15 +346,21 @@ export function skipInterrogationTurn(
     room.interrogation ??
     createInitialInterrogationState(
       (room.activeCase?.suspects ?? []).map((s) => s.id),
+      room.players.map((p) => p.id),
     );
-  const playerCount = Math.max(1, room.players.length);
+  const order =
+    current.turnOrder && current.turnOrder.length > 0
+      ? current.turnOrder
+      : (room.players.length > 0 ? room.players.map((p) => p.id) : []);
+  const orderCount = Math.max(1, order.length);
   const nextTurnIndex = current.turnIndex + 1;
-  const nextRound = Math.floor(nextTurnIndex / playerCount) + 1;
+  const nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
 
   return {
     ...room,
     interrogation: {
       ...current,
+      turnOrder: current.turnOrder && current.turnOrder.length > 0 ? current.turnOrder : order,
       turnIndex: nextTurnIndex,
       roundNumber: nextRound,
       refusingSuspectIds: [],

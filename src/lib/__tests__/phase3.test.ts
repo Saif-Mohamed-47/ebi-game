@@ -15,6 +15,7 @@ import {
   createInitialRoomState,
   getCurrentTurnPlayer,
   recordInterrogationExchange,
+  removePlayerFromRoom,
   skipInterrogationTurn,
   upsertPlayerInRoom,
 } from '@/lib/room-state';
@@ -76,6 +77,65 @@ describe('Phase 3 interrogation turn rotation', () => {
     room = skipInterrogationTurn(room, 1300);
     expect(getCurrentTurnPlayer(room)?.id).toBe('p1');
     expect(room.interrogation?.roundNumber).toBe(2);
+  });
+
+  it('keeps turnOrder frozen on player leave/rejoin, skips absent players without changing turnIndex, and restores rejoin slot', () => {
+    let room = createInitialRoomState({
+      code: 'ORDERT',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 1000,
+    });
+    room = upsertPlayerInRoom(room, { id: 'p2', name: 'كريم', avatar: DEFAULT_AVATAR_CONFIG }, 1100);
+    room = upsertPlayerInRoom(room, { id: 'p3', name: 'منة', avatar: DEFAULT_AVATAR_CONFIG }, 1200);
+
+    const caseData = buildFallbackCase({
+      seed: 'TURN-LOCK',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+    });
+    room = {
+      ...room,
+      phase: 'interrogation',
+      activeCase: caseData,
+      interrogation: createInitialInterrogationState(
+        caseData.suspects.map((s) => s.id),
+        room.players.map((p) => p.id),
+      ),
+    };
+
+    expect(room.interrogation?.turnOrder).toEqual(['p1', 'p2', 'p3']);
+    // Turn 0 = p1 -> exchange advances to turnIndex 1 (p2)
+    room = recordInterrogationExchange(
+      room,
+      {
+        playerId: 'p1',
+        playerName: 'سيف',
+        playerAvatar: DEFAULT_AVATAR_CONFIG,
+        suspectId: caseData.suspects[0].id,
+        suspectName: caseData.suspects[0].name,
+        question: 'كنت فين؟',
+        answer: 'في البيت.',
+        suspectExpression: 'neutral',
+        mode: 'offline_scripted',
+      },
+      1300,
+    );
+    expect(room.interrogation?.turnIndex).toBe(1);
+    expect(getCurrentTurnPlayer(room)?.id).toBe('p2');
+
+    // p2 temporarily drops -> turnOrder remains frozen ['p1','p2','p3'] and turnIndex remains 1; active player skips to p3!
+    room = removePlayerFromRoom(room, 'p2', 1400);
+    expect(room.interrogation?.turnOrder).toEqual(['p1', 'p2', 'p3']);
+    expect(room.interrogation?.turnIndex).toBe(1);
+    expect(getCurrentTurnPlayer(room)?.id).toBe('p3');
+
+    // p2 rejoins with same id BEFORE next exchange -> re-inserted in original position between p1 and p3, NOT at end!
+    room = upsertPlayerInRoom(room, { id: 'p2', name: 'كريم', avatar: DEFAULT_AVATAR_CONFIG }, 1500);
+    expect(room.players.map((p) => p.id)).toEqual(['p1', 'p2', 'p3']);
+    expect(room.interrogation?.turnOrder).toEqual(['p1', 'p2', 'p3']);
+    expect(getCurrentTurnPlayer(room)?.id).toBe('p2');
   });
 });
 

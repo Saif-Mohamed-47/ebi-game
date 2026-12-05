@@ -25,7 +25,11 @@ import {
   type InterrogationLlmCaller,
 } from '@/lib/interrogation/interrogation-engine';
 import { buildInterrogationSystemPrompt } from '@/lib/interrogation/interrogation-prompts';
-import { createInitialInvestigationProgress, createInitialRoomState } from '@/lib/room-state';
+import {
+  createInitialInterrogationState,
+  createInitialInvestigationProgress,
+  createInitialRoomState,
+} from '@/lib/room-state';
 import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
 import {
   clearMemoryRoomStoreForTests,
@@ -1463,5 +1467,164 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       resetServerVaultForTests();
       warnSpy.mockRestore();
     }
+  });
+
+  it('enforces server-locked record_exchange & skip_turn turn ownership, stable joinedAt sync ordering, and non-Date.now updatedAt', async () => {
+    const code = 'TURNEX';
+    const hostId = generatePlayerUuid();
+    const guestId = generatePlayerUuid();
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: { id: hostId, name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 10_000,
+    });
+
+    const caseData = buildFallbackCase({
+      seed: 'EBI-TURN-API',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+    });
+    let hostToken = '';
+    let guestToken = '';
+    const baseNow = Date.now();
+    const dateSpy = vi.spyOn(Date, 'now');
+    try {
+      dateSpy.mockReturnValue(baseNow + 1_000);
+      const crRes = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', { action: 'create', code, room: hostRoom }),
+      );
+      expect(crRes.status).toBe(200);
+      ({ roomToken: hostToken } = (await crRes.json()) as { roomToken: string });
+
+      dateSpy.mockReturnValue(baseNow + 2_000);
+      const jRes = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'join',
+          code,
+          player: { id: guestId, name: 'كريم', avatar: DEFAULT_AVATAR_CONFIG },
+        }),
+      );
+      expect(jRes.status).toBe(200);
+      ({ roomToken: guestToken } = (await jRes.json()) as {
+        roomToken: string;
+        room: ReturnType<typeof createInitialRoomState>;
+      });
+
+      dateSpy.mockReturnValue(baseNow + 3_000);
+      const thirdId = generatePlayerUuid();
+      const j3Res = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'join',
+          code,
+          player: { id: thirdId, name: 'منة', avatar: DEFAULT_AVATAR_CONFIG },
+        }),
+      );
+      expect(j3Res.status).toBe(200);
+      const { room: afterThirdRoom } = (await j3Res.json()) as {
+        room: ReturnType<typeof createInitialRoomState>;
+      };
+
+      // Omit middle player (guestId) from incoming sync payload -> must stay in original joinedAt slot, NOT move to end
+      const syncedRoom = {
+        ...afterThirdRoom,
+        players: afterThirdRoom.players.filter((p) => p.id !== guestId),
+        phase: 'interrogation' as const,
+        activeCase: sanitizeCaseForClient(caseData),
+        interrogation: createInitialInterrogationState(
+          caseData.suspects.map((s) => s.id),
+          [hostId, guestId],
+        ),
+        updatedAt: baseNow + 5_000,
+      };
+
+      // Pretend server clock jumped forward by 60s during sync: updatedAt must come from syncedRoom/existing, NOT Date.now()
+      dateSpy.mockReturnValue(baseNow + 60_000);
+      const syncRes = await roomsRoute(
+        makeJsonReq('http://localhost/api/rooms', {
+          action: 'sync',
+          code,
+          roomToken: hostToken,
+          room: syncedRoom,
+        }),
+      );
+      expect(syncRes.status).toBe(200);
+      const syncJson = (await syncRes.json()) as {
+        room: { players: Array<{ id: string; joinedAt: number }>; updatedAt: number };
+      };
+      expect(syncJson.room.players.map((p) => p.id)).toEqual([hostId, guestId, thirdId]);
+      const timestamps = syncJson.room.players.map((p) => p.joinedAt);
+      expect(timestamps).toEqual([...timestamps].sort((a, b) => a - b));
+      expect(syncJson.room.updatedAt).toBe(baseNow + 5_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+
+    // Out-of-turn guest tries record_exchange when turnIndex === 0 (host's turn) -> 403!
+    const wrongTurnRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'record_exchange',
+        code,
+        roomToken: guestToken,
+        exchange: {
+          playerId: guestId,
+          suspectId: caseData.suspects[0].id,
+          suspectName: caseData.suspects[0].name,
+          question: 'سؤال قبل دوري؟',
+          answer: 'رد',
+          suspectExpression: 'neutral',
+          mode: 'offline_scripted',
+        },
+      }),
+    );
+    expect(wrongTurnRes.status).toBe(403);
+
+    // Host (current turn player at index 0) records exchange -> 200, turnIndex becomes 1
+    const hostAskRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'record_exchange',
+        code,
+        roomToken: hostToken,
+        exchange: {
+          playerId: hostId,
+          suspectId: caseData.suspects[0].id,
+          suspectName: caseData.suspects[0].name,
+          question: 'كنت فين الساعة 9؟',
+          answer: 'كنت على القهوة.',
+          suspectExpression: 'confident',
+          mode: 'offline_scripted',
+        },
+      }),
+    );
+    expect(hostAskRes.status).toBe(200);
+    const afterHost = (await hostAskRes.json()) as {
+      room: { interrogation?: { turnIndex: number; messages: unknown[] } };
+    };
+    expect(afterHost.room.interrogation?.turnIndex).toBe(1);
+    expect(afterHost.room.interrogation?.messages).toHaveLength(1);
+
+    // Non-host cannot skip turn (403); Host skip_turn advances turnIndex to 2 (200)
+    const guestSkipRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'skip_turn',
+        code,
+        roomToken: guestToken,
+      }),
+    );
+    expect(guestSkipRes.status).toBe(403);
+
+    const hostSkipRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'skip_turn',
+        code,
+        roomToken: hostToken,
+      }),
+    );
+    expect(hostSkipRes.status).toBe(200);
+    const afterSkip = (await hostSkipRes.json()) as {
+      room: { interrogation?: { turnIndex: number } };
+    };
+    expect(afterSkip.room.interrogation?.turnIndex).toBe(2);
   });
 });

@@ -5,8 +5,11 @@ import {
   appendPlayerTheory,
   castPlayerVote,
   createInitialRoomState,
+  getCurrentTurnPlayer,
   mergeTheoriesById,
+  recordInterrogationExchange,
   removePlayerFromRoom,
+  skipInterrogationTurn,
   startVotingPhase,
   updateRoomSettings,
   upsertPlayerInRoom,
@@ -36,6 +39,10 @@ import {
 import type {
   AvatarConfig,
   AvatarExpression,
+  InterrogationMessage,
+  InterrogationReplyMode,
+  InterrogationState,
+  Player,
   PlayerTheory,
   RoomPhase,
   RoomSettings,
@@ -231,6 +238,8 @@ interface RoomsPostBody {
     | 'update_settings'
     | 'advance_phase'
     | 'append_theory'
+    | 'record_exchange'
+    | 'skip_turn'
     | 'start_voting'
     | 'cast_vote'
     | 'close_voting';
@@ -266,6 +275,17 @@ interface RoomsPostBody {
     suspectedName?: string;
     theoryText?: string;
     timestamp?: number;
+  };
+  exchange?: {
+    playerId?: string;
+    playerName?: string;
+    playerAvatar?: AvatarConfig;
+    suspectId?: string;
+    suspectName?: string;
+    question?: string;
+    answer?: string;
+    suspectExpression?: AvatarExpression;
+    mode?: InterrogationReplyMode;
   };
 }
 
@@ -363,85 +383,98 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
 
   // 2) JOIN: validates room existence (brute-force rate-limited) & prevents host escalation
   if (body.action === 'join' && body.player) {
-    if (!existing) {
-      const throttled = consumeBadCodeAttempt(ip, now);
-      if (throttled) return throttled;
-      return NextResponse.json(
-        {
-          ok: false,
-          error:
-            'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
-        },
-        { status: 404 },
-      );
-    }
-
-    const cleanPlayerId = body.player.id?.trim();
-    const cleanPlayerName = body.player.name?.trim();
-    if (!cleanPlayerId || !cleanPlayerName || cleanPlayerName.length < 2) {
-      return NextResponse.json(
-        { ok: false, error: 'اسم اللاعب ومعرّفه مطلوبين للدخول.' },
-        { status: 400 },
-      );
-    }
-
-    // Enforce maximum 12 players per room
-    const alreadyInRoom = existing.players.some((p) => p.id === cleanPlayerId);
-    if (!alreadyInRoom && existing.players.length >= MAX_ROOM_PLAYERS) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `الغرفة مكتملة (الحد الأقصى ${MAX_ROOM_PLAYERS} لاعباً).`,
-        },
-        { status: 409, headers: NO_STORE_HEADERS },
-      );
-    }
-
-    // Prevent joining under the hostId unless presenting the valid host token
-    const isClaimingHost = cleanPlayerId === existing.hostId;
-    if (isClaimingHost) {
-      const hostCheck = verifyRoomSessionToken(presentedToken, code, now);
-      if (!hostCheck || !hostCheck.isHost || hostCheck.playerId !== existing.hostId) {
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      const latestExisting = latestEntry?.room ?? null;
+      if (!latestExisting) {
+        const throttled = consumeBadCodeAttempt(ip, now);
+        if (throttled) return throttled;
         return NextResponse.json(
-          { ok: false, error: 'غير مسموح بانتحال هوية المضيف.' },
-          { status: 403 },
+          {
+            ok: false,
+            error:
+              'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
+          },
+          { status: 404, headers: NO_STORE_HEADERS },
         );
       }
-    }
 
-    const updated = scrubRoomActiveCaseIfNeeded(
-      upsertPlayerInRoom(
-        existing,
+      const cleanPlayerId = body.player?.id?.trim() ?? '';
+      const cleanPlayerName = body.player?.name?.trim() ?? '';
+      if (!cleanPlayerId || !cleanPlayerName || cleanPlayerName.length < 2) {
+        return NextResponse.json(
+          { ok: false, error: 'اسم اللاعب ومعرّفه مطلوبين للدخول.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      // Enforce maximum 12 players per room
+      const alreadyInRoom = latestExisting.players.some(
+        (p) => p.id === cleanPlayerId,
+      );
+      if (!alreadyInRoom && latestExisting.players.length >= MAX_ROOM_PLAYERS) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `الغرفة مكتملة (الحد الأقصى ${MAX_ROOM_PLAYERS} لاعباً).`,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      // Prevent joining under the hostId unless presenting the valid host token
+      const isClaimingHost = cleanPlayerId === latestExisting.hostId;
+      if (isClaimingHost) {
+        const hostCheck = verifyRoomSessionToken(presentedToken, code, now);
+        if (
+          !hostCheck ||
+          !hostCheck.isHost ||
+          hostCheck.playerId !== latestExisting.hostId
+        ) {
+          return NextResponse.json(
+            { ok: false, error: 'غير مسموح بانتحال هوية المضيف.' },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
+      }
+
+      const updated = scrubRoomActiveCaseIfNeeded(
+        upsertPlayerInRoom(
+          latestExisting,
+          {
+            id: cleanPlayerId,
+            name: cleanPlayerName,
+            avatar: body.player!.avatar,
+            expression: isClaimingHost ? body.player!.expression : 'neutral',
+            isReady: isClaimingHost ? true : undefined,
+          },
+          now,
+        ),
+        latestEntry?.votingClosed ?? false,
+      );
+
+      await setStoredRoom(
+        code,
         {
-          id: cleanPlayerId,
-          name: cleanPlayerName,
-          avatar: body.player.avatar,
-          expression: isClaimingHost ? body.player.expression : 'neutral',
-          isReady: isClaimingHost ? true : false,
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: latestEntry?.votingStartedAt ?? null,
+          votingClosed: latestEntry?.votingClosed ?? false,
         },
         now,
-      ),
-      existingEntry?.votingClosed ?? false,
-    );
+      );
 
-    await setStoredRoom(
-      code,
-      {
-        room: updated,
-        lastTouched: now,
-        votingStartedAt: existingEntry?.votingStartedAt ?? null,
-        votingClosed: existingEntry?.votingClosed ?? false,
-      },
-      now,
-    );
-
-    const roomToken = issueRoomSessionToken({
-      roomCode: code,
-      playerId: cleanPlayerId,
-      isHost: isClaimingHost,
-      now,
+      const roomToken = issueRoomSessionToken({
+        roomCode: code,
+        playerId: cleanPlayerId,
+        isHost: isClaimingHost,
+        now,
+      });
+      return NextResponse.json(
+        { ok: true, room: updated, roomToken },
+        { headers: NO_STORE_HEADERS },
+      );
     });
-    return NextResponse.json({ ok: true, room: updated, roomToken });
   }
 
   // 3) SYNC: ALWAYS requires verified host roomToken (403 otherwise!) & enforces server invariants
@@ -490,100 +523,157 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
 
     const incoming = scrubRoomActiveCaseIfNeeded(body.room, allowRevealSolution);
 
-    if (existing) {
-      const mergedPlayers = [...incoming.players];
-      for (const p of existing.players) {
-        if (!mergedPlayers.some((mp) => mp.id === p.id)) {
-          mergedPlayers.push(p);
+    return withRoomLock(code, async () => {
+      const freshEntry = await getStoredRoom(code, now);
+      const freshExisting = freshEntry?.room ?? null;
+
+      if (freshExisting) {
+        // Merge existing players stably ordered by joinedAt (never blindly pushing missing players to end)
+        const playersById = new Map<string, Player>();
+        for (const p of incoming.players) {
+          playersById.set(p.id, p);
         }
-      }
+        for (const p of freshExisting.players) {
+          const inc = playersById.get(p.id);
+          if (!inc) {
+            playersById.set(p.id, p);
+          } else if ((p.joinedAt ?? 0) < (inc.joinedAt ?? 0)) {
+            playersById.set(p.id, { ...inc, joinedAt: p.joinedAt });
+          }
+        }
+        const mergedPlayers = Array.from(playersById.values()).sort(
+          (a, b) =>
+            (a.joinedAt ?? 0) - (b.joinedAt ?? 0) || a.id.localeCompare(b.id),
+        );
 
-      // Preserve authoritative server-side hostId and votes if voting is active
-      const serverVotes = existing.voting?.votes ?? [];
-      const incomingVotes = incoming.voting?.votes ?? [];
-      const mergedVotes = [...serverVotes];
-      for (const v of incomingVotes) {
-        const idx = mergedVotes.findIndex((sv) => sv.playerId === v.playerId);
-        if (idx === -1) mergedVotes.push(v);
-      }
+        // Preserve authoritative server-side hostId and votes if voting is active
+        const serverVotes = freshExisting.voting?.votes ?? [];
+        const incomingVotes = incoming.voting?.votes ?? [];
+        const mergedVotes = [...serverVotes];
+        for (const v of incomingVotes) {
+          const idx = mergedVotes.findIndex((sv) => sv.playerId === v.playerId);
+          if (idx === -1) mergedVotes.push(v);
+        }
 
-      const sameCase =
-        existing.activeCase?.id &&
-        incoming.activeCase?.id &&
-        existing.activeCase.id === incoming.activeCase.id;
-      const mergedTheories =
-        sameCase && incoming.phase !== 'lobby'
-          ? mergeTheoriesById(
-              existing.investigation?.theories ?? [],
-              incoming.investigation?.theories ?? [],
-            )
-          : incoming.investigation?.theories ?? [];
+        const sameCase =
+          freshExisting.activeCase?.id &&
+          incoming.activeCase?.id &&
+          freshExisting.activeCase.id === incoming.activeCase.id;
+        const mergedTheories =
+          sameCase && incoming.phase !== 'lobby'
+            ? mergeTheoriesById(
+                freshExisting.investigation?.theories ?? [],
+                incoming.investigation?.theories ?? [],
+              )
+            : incoming.investigation?.theories ?? [];
 
-      const merged: RoomState = {
-        ...incoming,
-        hostId: existing.hostId,
-        players: mergedPlayers,
-        investigation: incoming.investigation
-          ? {
-              ...incoming.investigation,
-              theories: mergedTheories,
-            }
-          : existing.investigation ?? null,
-        voting:
-          incoming.voting || existing.voting
+        let mergedInterrogation: InterrogationState | null | undefined =
+          incoming.interrogation ?? freshExisting.interrogation;
+        if (
+          sameCase &&
+          incoming.phase !== 'lobby' &&
+          freshExisting.interrogation &&
+          incoming.interrogation
+        ) {
+          const serverInt = freshExisting.interrogation;
+          const incInt = incoming.interrogation;
+          const lockedOrder =
+            serverInt.turnOrder && serverInt.turnOrder.length > 0
+              ? serverInt.turnOrder
+              : incInt.turnOrder ?? [];
+          const msgMap = new Map<string, InterrogationMessage>();
+          for (const m of [...serverInt.messages, ...incInt.messages]) {
+            if (m?.id) msgMap.set(m.id, m);
+          }
+          const mergedMessages = Array.from(msgMap.values()).sort(
+            (a, b) => a.turnNumber - b.turnNumber || a.createdAt - b.createdAt,
+          );
+          const serverAhead =
+            (serverInt.turnIndex ?? 0) >= (incInt.turnIndex ?? 0);
+          mergedInterrogation = {
+            ...(serverAhead ? serverInt : incInt),
+            turnOrder: lockedOrder,
+            turnIndex: Math.max(serverInt.turnIndex ?? 0, incInt.turnIndex ?? 0),
+            roundNumber: Math.max(
+              serverInt.roundNumber ?? 1,
+              incInt.roundNumber ?? 1,
+            ),
+            messages: mergedMessages,
+          };
+        }
+
+        const incomingUpdatedAt =
+          typeof incoming.updatedAt === 'number' &&
+          Number.isFinite(incoming.updatedAt)
+            ? incoming.updatedAt
+            : freshExisting.updatedAt;
+
+        const merged: RoomState = {
+          ...incoming,
+          hostId: freshExisting.hostId,
+          players: mergedPlayers,
+          interrogation: mergedInterrogation,
+          investigation: incoming.investigation
             ? {
-                startedAt:
-                  existingEntry?.votingStartedAt ??
-                  incoming.voting?.startedAt ??
-                  existing.voting?.startedAt ??
-                  now,
-                votes:
-                  incoming.phase === 'lobby'
-                    ? []
-                    : mergedVotes,
-                closedAt:
-                  incoming.phase === 'reveal'
-                    ? incoming.voting?.closedAt ?? existing.voting?.closedAt ?? now
-                    : incoming.voting?.closedAt ?? null,
+                ...incoming.investigation,
+                theories: mergedTheories,
               }
-            : null,
-        updatedAt: Math.max(incoming.updatedAt, existing.updatedAt, now),
-      };
+            : freshExisting.investigation ?? null,
+          voting:
+            incoming.voting || freshExisting.voting
+              ? {
+                  startedAt:
+                    freshEntry?.votingStartedAt ??
+                    incoming.voting?.startedAt ??
+                    freshExisting.voting?.startedAt ??
+                    now,
+                  votes: incoming.phase === 'lobby' ? [] : mergedVotes,
+                  closedAt:
+                    incoming.phase === 'reveal'
+                      ? incoming.voting?.closedAt ??
+                        freshExisting.voting?.closedAt ??
+                        now
+                      : incoming.voting?.closedAt ?? null,
+                }
+              : null,
+          updatedAt: Math.max(incomingUpdatedAt, freshExisting.updatedAt),
+        };
 
+        await setStoredRoom(
+          code,
+          {
+            room: merged,
+            lastTouched: now,
+            votingStartedAt:
+              incoming.phase === 'lobby'
+                ? null
+                : freshEntry?.votingStartedAt ??
+                  (incoming.phase === 'voting' ? now : null),
+            votingClosed:
+              incoming.phase === 'reveal'
+                ? allowRevealSolution
+                : incoming.phase === 'lobby'
+                  ? false
+                  : freshEntry?.votingClosed ?? false,
+          },
+          now,
+        );
+        return NextResponse.json({ ok: true, room: merged }, { headers: NO_STORE_HEADERS });
+      }
+
+      // Re-hydrate warm store only for verified host token (e.g. across serverless hops)
       await setStoredRoom(
         code,
         {
-          room: merged,
+          room: incoming,
           lastTouched: now,
-          votingStartedAt:
-            incoming.phase === 'lobby'
-              ? null
-              : existingEntry?.votingStartedAt ??
-                (incoming.phase === 'voting' ? now : null),
-          votingClosed:
-            incoming.phase === 'reveal'
-              ? allowRevealSolution
-              : incoming.phase === 'lobby'
-                ? false
-                : existingEntry?.votingClosed ?? false,
+          votingStartedAt: incoming.phase === 'voting' ? now : null,
+          votingClosed: allowRevealSolution && incoming.phase === 'reveal',
         },
         now,
       );
-      return NextResponse.json({ ok: true, room: merged });
-    }
-
-    // Re-hydrate warm store only for verified host token (e.g. across serverless hops)
-    await setStoredRoom(
-      code,
-      {
-        room: incoming,
-        lastTouched: now,
-        votingStartedAt: incoming.phase === 'voting' ? now : null,
-        votingClosed: allowRevealSolution && incoming.phase === 'reveal',
-      },
-      now,
-    );
-    return NextResponse.json({ ok: true, room: incoming });
+      return NextResponse.json({ ok: true, room: incoming }, { headers: NO_STORE_HEADERS });
+    });
   }
 
   // 4) KICK PLAYER: host-only action validated by host token
@@ -767,6 +857,185 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
             updated.investigation?.theories.find(
               (t) => t.id === theoryPayload.id,
             ) ?? null,
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 5c) RECORD INTERROGATION EXCHANGE: verifies player token & current turn ownership inside withRoomLock
+  if (body.action === 'record_exchange' && body.exchange) {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح لتسجيل السؤال.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const cleanQuestion = body.exchange.question?.trim();
+    const cleanAnswer = body.exchange.answer?.trim();
+    const suspectId = body.exchange.suspectId?.trim();
+    const suspectName = body.exchange.suspectName?.trim() || 'مشتبه فيه';
+    if (!cleanQuestion || !cleanAnswer || !suspectId) {
+      return NextResponse.json(
+        { ok: false, error: 'بيانات السؤال أو الرد ناقصة.' },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
+          },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const latestRoom = latestEntry.room;
+      if (
+        latestRoom.phase !== 'interrogation' &&
+        latestRoom.phase !== 'case_briefing'
+      ) {
+        return NextResponse.json(
+          { ok: false, error: 'مرحلة الاستجواب غير نشطة حالياً في الغرفة.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const turnPlayer = getCurrentTurnPlayer(latestRoom);
+      if (!turnPlayer) {
+        return NextResponse.json(
+          { ok: false, error: 'لا يوجد محققون في الغرفة.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const isSinglePhoneHost =
+        latestRoom.settings.mode === 'single_phone' && verified.isHost;
+      if (!isSinglePhoneHost) {
+        const requestedPlayerId = body.exchange?.playerId?.trim();
+        if (requestedPlayerId && requestedPlayerId !== verified.playerId) {
+          return NextResponse.json(
+            { ok: false, error: 'ممنوع تسجيل سؤال باسم لاعب تاني.' },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
+        if (turnPlayer.id !== verified.playerId) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.`,
+            },
+            { status: 403, headers: NO_STORE_HEADERS },
+          );
+        }
+      }
+
+      const validExpr = (
+        ['neutral', 'nervous', 'confident', 'shocked'] as const
+      ).includes(body.exchange?.suspectExpression as AvatarExpression)
+        ? (body.exchange?.suspectExpression as AvatarExpression)
+        : 'neutral';
+      const validMode = (
+        ['ai_gemini', 'ai_groq', 'offline_scripted'] as const
+      ).includes(body.exchange?.mode as InterrogationReplyMode)
+        ? (body.exchange?.mode as InterrogationReplyMode)
+        : 'offline_scripted';
+
+      const roomWithPhase: RoomState =
+        latestRoom.phase === 'interrogation'
+          ? latestRoom
+          : { ...latestRoom, phase: 'interrogation' };
+
+      const updated = recordInterrogationExchange(
+        roomWithPhase,
+        {
+          playerId: turnPlayer.id,
+          playerName: turnPlayer.name,
+          playerAvatar: turnPlayer.avatar,
+          suspectId,
+          suspectName,
+          question: cleanQuestion,
+          answer: cleanAnswer,
+          suspectExpression: validExpr,
+          mode: validMode,
+        },
+        now,
+      );
+
+      await setStoredRoom(
+        code,
+        {
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: latestEntry.votingStartedAt,
+          votingClosed: latestEntry.votingClosed,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 5d) SKIP TURN: host-only server-locked turn advance inside withRoomLock
+  if (body.action === 'skip_turn') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified || !verified.isHost) {
+      return NextResponse.json(
+        { ok: false, error: 'المضيف فقط يقدر يتخطى الدور.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
+          },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      if (verified.playerId !== latestEntry.room.hostId) {
+        return NextResponse.json(
+          { ok: false, error: 'المضيف فقط يقدر يتخطى الدور.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const updated = skipInterrogationTurn(latestEntry.room, now);
+      await setStoredRoom(
+        code,
+        {
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: latestEntry.votingStartedAt,
+          votingClosed: latestEntry.votingClosed,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
@@ -1011,103 +1280,6 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({
       ok: true,
       room: scrubRoomActiveCaseIfNeeded(updated, false),
-    });
-  }
-
-  // 5b) APPEND THEORY: concurrent-safe append-only discussion theory record with unique id + timestamp
-  if (body.action === 'append_theory' && body.theory) {
-    const verified = verifyRoomSessionToken(presentedToken, code, now);
-    if (!verified) {
-      return NextResponse.json(
-        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح لإضافة نظرية.' },
-        { status: 403, headers: NO_STORE_HEADERS },
-      );
-    }
-
-    const cleanTheoryText = body.theory.theoryText?.trim().slice(0, 400);
-    if (!cleanTheoryText || cleanTheoryText.length < 5) {
-      return NextResponse.json(
-        { ok: false, error: 'اكتب النظرية (5 حروف على الأقل).' },
-        { status: 400, headers: NO_STORE_HEADERS },
-      );
-    }
-
-    return withRoomLock(code, async () => {
-      const latestEntry = await getStoredRoom(code, now);
-      if (!latestEntry) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إعادة فتح الغرفة.',
-          },
-          { status: 404, headers: NO_STORE_HEADERS },
-        );
-      }
-
-      const latestRoom = latestEntry.room;
-      const canActForSinglePhone =
-        latestRoom.settings.mode === 'single_phone' && verified.isHost;
-      const requestedAuthorId = body.theory?.playerId?.trim() || verified.playerId;
-
-      if (requestedAuthorId !== verified.playerId && !canActForSinglePhone) {
-        return NextResponse.json(
-          { ok: false, error: 'ممنوع إرسال نظرية باسم لاعب تاني.' },
-          { status: 403, headers: NO_STORE_HEADERS },
-        );
-      }
-
-      const authorPlayer = latestRoom.players.find(
-        (p) => p.id === requestedAuthorId,
-      );
-      if (!authorPlayer) {
-        return NextResponse.json(
-          { ok: false, error: 'اللاعب مش موجود في الغرفة.' },
-          { status: 403, headers: NO_STORE_HEADERS },
-        );
-      }
-
-      const theoryPayload: Omit<PlayerTheory, 'id' | 'timestamp' | 'updatedAt'> & {
-        id?: string;
-        timestamp?: number;
-      } = {
-        id: body.theory?.id?.trim() || crypto.randomUUID(),
-        playerId: authorPlayer.id,
-        playerName: authorPlayer.name,
-        playerAvatar: authorPlayer.avatar,
-        suspectedId: body.theory?.suspectedId,
-        suspectedName: body.theory?.suspectedName,
-        theoryText: cleanTheoryText,
-        timestamp:
-          typeof body.theory?.timestamp === 'number' &&
-          Number.isFinite(body.theory.timestamp)
-            ? body.theory.timestamp
-            : now,
-      };
-
-      const updated = appendPlayerTheory(latestRoom, theoryPayload, now);
-      await setStoredRoom(
-        code,
-        {
-          room: updated,
-          lastTouched: now,
-          votingStartedAt: latestEntry.votingStartedAt,
-          votingClosed: latestEntry.votingClosed,
-        },
-        now,
-      );
-
-      return NextResponse.json(
-        {
-          ok: true,
-          theory:
-            updated.investigation?.theories.find(
-              (t) => t.id === theoryPayload.id,
-            ) ?? null,
-          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
-        },
-        { headers: NO_STORE_HEADERS },
-      );
     });
   }
 

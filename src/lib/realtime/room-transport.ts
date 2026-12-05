@@ -13,6 +13,7 @@ import type { ConnectionStatus, Player, PlayerTheory, RoomState, TransportMode }
 export type RoomWireMessage =
   | { type: 'room:state'; room: RoomState; senderId: string }
   | { type: 'room:request_sync'; senderId: string }
+  | { type: 'room:refresh_from_server'; senderId: string }
   | { type: 'player:upsert'; player: Omit<Player, 'isHost' | 'joinedAt'>; senderId: string }
   | { type: 'player:leave'; playerId: string; senderId: string }
   | { type: 'player:toggle_ready'; playerId: string; senderId: string }
@@ -35,6 +36,7 @@ export interface RoomTransportHandle {
 }
 
 const LOCAL_ROOM_STORAGE_PREFIX = CURRENT_ROOM_SNAPSHOT_PREFIX;
+const PRESENCE_LEAVE_DEBOUNCE_MS = 9_000;
 
 function sanitizeRoomForLocalStorage(room: RoomState): RoomState {
   if (!room.activeCase) return room;
@@ -142,16 +144,52 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
       },
     });
 
+    let disposed = false;
+    const pendingLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+    const cancelPendingLeave = (playerId: string) => {
+      const existingTimer = pendingLeaveTimers.get(playerId);
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer);
+        pendingLeaveTimers.delete(playerId);
+      }
+    };
+
     channel
       .on('broadcast', { event: 'ebi_msg' }, ({ payload }) => {
         if (payload && typeof payload === 'object') {
           onMessage(payload as RoomWireMessage);
         }
       })
-      .on('presence', { event: 'leave' }, ({ key }) => {
-        if (key && key !== localPlayerId) {
-          onMessage({ type: 'player:leave', playerId: key, senderId: key });
+      .on('presence', { event: 'join' }, ({ key }) => {
+        if (key) {
+          cancelPendingLeave(key);
         }
+      })
+      .on('presence', { event: 'leave' }, ({ key, currentPresences }) => {
+        if (!key || key === localPlayerId || disposed) return;
+        // Never remove player if another browser tab with the same playerId is still present
+        if (Array.isArray(currentPresences) && currentPresences.length > 0) {
+          cancelPendingLeave(key);
+          return;
+        }
+        const presentState = channel.presenceState()?.[key];
+        if (Array.isArray(presentState) && presentState.length > 0) {
+          cancelPendingLeave(key);
+          return;
+        }
+
+        cancelPendingLeave(key);
+        const timer = setTimeout(() => {
+          pendingLeaveTimers.delete(key);
+          if (disposed) return;
+          const stillPresent = channel.presenceState()?.[key];
+          if (Array.isArray(stillPresent) && stillPresent.length > 0) {
+            return;
+          }
+          onMessage({ type: 'player:leave', playerId: key, senderId: key });
+        }, PRESENCE_LEAVE_DEBOUNCE_MS);
+        pendingLeaveTimers.set(key, timer);
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
@@ -177,6 +215,11 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
         });
       },
       disconnect: async () => {
+        disposed = true;
+        for (const timer of pendingLeaveTimers.values()) {
+          clearTimeout(timer);
+        }
+        pendingLeaveTimers.clear();
         await supabase.removeChannel(channel);
       },
     };
@@ -205,7 +248,7 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
   const computeRoomStateHash = (r: RoomState): string => {
     const theories = r.investigation?.theories ?? [];
     const lastTheoryId = theories[theories.length - 1]?.id ?? '';
-    return `${r.updatedAt}:${r.players.length}:${r.phase}:${r.hostId}:${r.voting?.votes?.length ?? 0}:${r.interrogation?.messages?.length ?? 0}:${theories.length}:${lastTheoryId}`;
+    return `${r.updatedAt}:${r.players.length}:${r.phase}:${r.hostId}:${r.voting?.votes?.length ?? 0}:${r.interrogation?.turnIndex ?? 0}:${r.interrogation?.messages?.length ?? 0}:${theories.length}:${lastTheoryId}`;
   };
 
   const pollServerRoom = async () => {
