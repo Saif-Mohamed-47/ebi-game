@@ -41,7 +41,7 @@ export interface LocalPlayerProfile {
   avatar: AvatarConfig;
 }
 
-export type RoomMode = 'online' | 'single_phone';
+export type RoomMode = 'online' | 'single_phone' | 'duel';
 
 export type CaseCategory = 'fictional' | 'real_old' | 'inspired_by_real';
 
@@ -87,6 +87,7 @@ export type RoomPhase =
   | 'briefing_preview'
   | 'case_briefing'
   | 'interrogation'
+  | 'duel'
   | 'discussion'
   | 'voting'
   | 'reveal';
@@ -245,6 +246,36 @@ export interface InterrogationState {
   refusingSuspectIds: string[];
 }
 
+export type DuelFinishReason =
+  | 'correct_first'
+  | 'both_failed'
+  | 'timeout'
+  | 'forfeit';
+
+export interface DuelPlayerOutcome {
+  playerId: string;
+  playerName: string;
+  solvedAtMs: number | null;
+  wrongAccusations: number;
+  questionsUsed: number;
+  eliminated: boolean;
+}
+
+export interface DuelResult {
+  winnerId: string | null;
+  reason: DuelFinishReason;
+  finishedAt: number;
+  outcomes: DuelPlayerOutcome[];
+}
+
+export interface DuelPublicState {
+  status: 'waiting' | 'countdown' | 'running' | 'finished';
+  playerIds: [string, string];
+  startsAt: number;
+  endsAt: number;
+  result?: DuelResult;
+}
+
 export interface RoomState {
   code: string;
   phase: RoomPhase;
@@ -253,6 +284,7 @@ export interface RoomState {
   players: Player[];
   presence?: Record<string, number>;
   formerPlayerJoinedAt?: Record<string, number>;
+  duel?: DuelPublicState | null;
   activeCase?: ClientCaseData | null;
   caseSeal?: string | null;
   revealToken?: string | null;

@@ -23,9 +23,22 @@ import {
   upsertPlayerInRoom,
 } from '@/lib/room-state';
 import {
+  DUEL_FORFEIT_ABSENT_MS,
+  DUEL_MAX_WRONG,
+  DUEL_QUESTION_BUDGET,
+  DUEL_WRONG_COOLDOWN_MS,
+  computeDuelUnlockedClueRound,
+  createInitialDuelState,
+  evaluateDuelTimeoutLazily,
+  finalizeDuel,
+  resolveDuelStatus,
+  toPublicDuel,
+} from '@/lib/duel/duel-engine';
+import {
   createMissingSessionSecretResponse,
   parseJsonBodySafe,
 } from '@/lib/security/http';
+import { withRoomLock } from '@/lib/security/room-lock';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
@@ -60,26 +73,6 @@ import type {
 export const dynamic = 'force-dynamic';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
-const roomMutationLocks = new Map<string, Promise<unknown>>();
-
-async function withRoomLock<T>(code: string, task: () => Promise<T>): Promise<T> {
-  const prev = roomMutationLocks.get(code) ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const chained = prev.then(() => gate);
-  roomMutationLocks.set(code, chained);
-  await prev;
-  try {
-    return await task();
-  } finally {
-    release();
-    if (roomMutationLocks.get(code) === chained) {
-      roomMutationLocks.delete(code);
-    }
-  }
-}
 
 const BAD_CODE_WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_BAD_CODE_ATTEMPTS_PER_MIN = 10;
@@ -128,7 +121,11 @@ function scrubRoomActiveCaseIfNeeded(
         motive: s.motive,
         avatar: s.avatar,
       })),
-      clues: ac.clues.map((c) => ({
+      clues: (
+        room.settings.mode === 'duel'
+          ? ac.clues.filter((c) => c.round === 1)
+          : ac.clues
+      ).map((c) => ({
         id: c.id,
         round: c.round,
         title: c.title,
@@ -268,6 +265,10 @@ interface RoomsPostBody {
     | 'skip_turn'
     | 'extend_interrogation'
     | 'forensic_request'
+    | 'duel_start'
+    | 'duel_view'
+    | 'duel_accuse'
+    | 'duel_forfeit'
     | 'start_voting'
     | 'cast_vote'
     | 'close_voting';
@@ -404,7 +405,12 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
 
     const baseRoom = createInitialRoomState({
       code,
-      mode: body.room.settings?.mode === 'single_phone' ? 'single_phone' : 'online',
+      mode:
+        body.room.settings?.mode === 'single_phone'
+          ? 'single_phone'
+          : body.room.settings?.mode === 'duel'
+            ? 'duel'
+            : 'online',
       hostPlayer: {
         id: hostPlayer.id.trim(),
         name: hostPlayer.name.trim().slice(0, 24),
@@ -526,10 +532,23 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      // Enforce maximum 12 players per room
+      // Enforce maximum 2 players in duel, 12 players in standard rooms
       const alreadyInRoom = latestExisting.players.some(
         (p) => p.id === cleanPlayerId,
       );
+      if (
+        !alreadyInRoom &&
+        latestExisting.settings.mode === 'duel' &&
+        latestExisting.players.length >= 2
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'تحدي 1vs1 بيتسع للاعبين اتنين فقط.',
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
       if (!alreadyInRoom && latestExisting.players.length >= MAX_ROOM_PLAYERS) {
         return NextResponse.json(
           {
@@ -747,11 +766,15 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           ...incoming,
           hostId: freshExisting.hostId,
           players: mergedPlayers,
+          activeCase: incoming.activeCase ?? freshExisting.activeCase,
+          caseSeal: incoming.caseSeal ?? freshExisting.caseSeal,
           presence: mergedPresence,
           formerPlayerJoinedAt:
             Object.keys(mergedFormerJoinedAt).length > 0
               ? mergedFormerJoinedAt
               : undefined,
+          // Server is the sole source of truth for duel state; ignore any client-supplied duel
+          duel: freshExisting.duel ?? null,
           interrogation: mergedInterrogation,
           investigation: incoming.investigation
             ? {
@@ -782,6 +805,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         await setStoredRoom(
           code,
           {
+            ...freshEntry,
             room: merged,
             lastTouched: now,
             votingStartedAt:
@@ -1550,6 +1574,388 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           ok: true,
           serverNow: now,
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 5g) DUEL ACTIONS: duel_start, duel_view, duel_accuse, duel_forfeit
+  if (String(body.action) === 'duel_start') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified || !verified.isHost) {
+      return NextResponse.json(
+        { ok: false, error: 'المضيف فقط يقدر يبدأ تحدي 1vs1.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          { ok: false, error: 'الغرفة غير موجودة أو انتهت صلاحيتها.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (latestEntry.room.players.length < 2) {
+        return NextResponse.json(
+          { ok: false, error: 'لازم يكون فيه لاعبين اتنين في الغرفة لبدء التحدي.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (!latestEntry.room.activeCase || !latestEntry.room.caseSeal) {
+        return NextResponse.json(
+          { ok: false, error: 'لازم تجهز القضية الأول قبل بدء التحدي.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const playerIds: [string, string] = [
+        latestEntry.room.players[0].id,
+        latestEntry.room.players[1].id,
+      ];
+      const { duel, duelPrivate } = createInitialDuelState(playerIds, now);
+      const updatedRoom = scrubRoomActiveCaseIfNeeded(
+        recordPlayerPresence(
+          {
+            ...latestEntry.room,
+            phase: 'duel',
+            duel,
+            updatedAt: now,
+          },
+          verified.playerId,
+          now,
+        ),
+        false,
+      );
+
+      await setStoredRoom(
+        code,
+        {
+          ...latestEntry,
+          room: updatedRoom,
+          duelPrivate,
+          lastTouched: now,
+          votingClosed: false,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          room: updatedRoom,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  if (String(body.action) === 'duel_view') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const rawEntry = await getStoredRoom(code, now);
+      if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+        return NextResponse.json(
+          { ok: false, error: 'تحدي 1vs1 غير نشط في الغرفة.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const evaluated = evaluateDuelTimeoutLazily(rawEntry, now);
+      const priv = evaluated.duelPrivate?.players[verified.playerId];
+      if (!priv) {
+        return NextResponse.json(
+          { ok: false, error: 'اللاعب ده مش مشارك في التحدي.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      priv.lastSeenAt = now;
+      const publicDuel = toPublicDuel(evaluated.room.duel!, now);
+      evaluated.room = {
+        ...evaluated.room,
+        duel: publicDuel,
+      };
+
+      const fullCase = unsealCaseForServer({
+        caseSeal: evaluated.room.caseSeal,
+        roomCode: code,
+        caseId: evaluated.room.activeCase?.id,
+        now,
+      });
+
+      const unlockedRound =
+        publicDuel.status === 'finished'
+          ? 3
+          : computeDuelUnlockedClueRound(publicDuel.startsAt, now);
+
+      const unlockedClues = (fullCase?.clues ?? evaluated.room.activeCase?.clues ?? [])
+        .filter((c) => c.round <= unlockedRound)
+        .map((c) => ({
+          id: c.id,
+          round: c.round,
+          title: c.title,
+          description: c.description,
+        }));
+
+      let revealToken = evaluated.room.revealToken ?? null;
+      if (publicDuel.status === 'finished' && !revealToken && evaluated.room.activeCase?.id) {
+        revealToken = issueRevealAuthorizationToken({
+          roomCode: code,
+          caseId: evaluated.room.activeCase.id,
+          votesCount: 1,
+          eligibleVotersCount: 2,
+          now,
+        });
+        evaluated.room.revealToken = revealToken;
+        evaluated.votingClosed = true;
+      }
+
+      await setStoredRoom(code, evaluated, now);
+
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          duel: publicDuel,
+          unlockedClueRound: unlockedRound,
+          unlockedClues,
+          transcript: priv.transcript,
+          questionsRemaining: Math.max(0, DUEL_QUESTION_BUDGET - priv.questionsUsed),
+          questionsUsed: priv.questionsUsed,
+          questionBudget: DUEL_QUESTION_BUDGET,
+          wrongAccusations: priv.wrongAccusations,
+          maxWrongAccusations: DUEL_MAX_WRONG,
+          accusationCooldownUntil: priv.accusationCooldownUntil,
+          eliminated: priv.eliminated,
+          forensicRequests: priv.forensicRequests,
+          revealToken,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  if (String(body.action) === 'duel_accuse') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const suspectId = body.suspectId?.trim();
+    if (!suspectId) {
+      return NextResponse.json(
+        { ok: false, error: 'اختار مشتبه فيه للاتهام.' },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const rawEntry = await getStoredRoom(code, now);
+      if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+        return NextResponse.json(
+          { ok: false, error: 'تحدي 1vs1 غير نشط.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const evaluated = evaluateDuelTimeoutLazily(rawEntry, now);
+      if (evaluated.room.duel!.status === 'finished') {
+        await setStoredRoom(code, evaluated, now);
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'الخصم سبقك أو الوقت خلص.',
+            duel: toPublicDuel(evaluated.room.duel!, now),
+            serverNow: now,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      if (resolveDuelStatus(evaluated.room.duel!, now) !== 'running') {
+        return NextResponse.json(
+          { ok: false, error: 'التحدي لسه في العدّ التنازلي.' },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const priv = evaluated.duelPrivate!.players[verified.playerId];
+      if (!priv) {
+        return NextResponse.json(
+          { ok: false, error: 'اللاعب مش مشارك في التحدي.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (priv.eliminated) {
+        return NextResponse.json(
+          { ok: false, error: 'استنفدت محاولات الاتهام المتاحة ليك.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (now < priv.accusationCooldownUntil) {
+        const waitSec = Math.ceil((priv.accusationCooldownUntil - now) / 1000);
+        return NextResponse.json(
+          { ok: false, error: `استنّى ${waitSec} ثانية قبل الاتهام التاني.` },
+          { status: 429, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const fullCase = unsealCaseForServer({
+        caseSeal: evaluated.room.caseSeal,
+        roomCode: code,
+        caseId: evaluated.room.activeCase?.id,
+        now,
+      });
+      if (!fullCase) {
+        return NextResponse.json(
+          { ok: false, error: 'ملف القضية غير متاح.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      priv.lastSeenAt = now;
+      const isCorrect = fullCase.solution.culpritId === suspectId;
+
+      if (isCorrect) {
+        priv.solvedAtMs = Math.max(0, now - evaluated.room.duel!.startsAt);
+        const { entry: finalized } = finalizeDuel(
+          evaluated,
+          'correct_first',
+          verified.playerId,
+          now,
+        );
+        if (finalized.room.activeCase?.id) {
+          finalized.room.revealToken = issueRevealAuthorizationToken({
+            roomCode: code,
+            caseId: finalized.room.activeCase.id,
+            votesCount: 1,
+            eligibleVotersCount: 2,
+            now,
+          });
+          finalized.votingClosed = true;
+        }
+        await setStoredRoom(code, finalized, now);
+        return NextResponse.json(
+          {
+            ok: true,
+            correct: true,
+            serverNow: now,
+            duel: finalized.room.duel,
+            revealToken: finalized.room.revealToken,
+          },
+          { headers: NO_STORE_HEADERS },
+        );
+      }
+
+      priv.wrongAccusations += 1;
+      if (priv.wrongAccusations >= DUEL_MAX_WRONG) {
+        priv.eliminated = true;
+      } else {
+        priv.accusationCooldownUntil = now + DUEL_WRONG_COOLDOWN_MS;
+      }
+
+      const allEliminated = evaluated.room.duel!.playerIds.every(
+        (pid) => evaluated.duelPrivate!.players[pid]?.eliminated,
+      );
+      let finalEntry = evaluated;
+      if (allEliminated) {
+        finalEntry = finalizeDuel(evaluated, 'both_failed', null, now).entry;
+        if (finalEntry.room.activeCase?.id) {
+          finalEntry.room.revealToken = issueRevealAuthorizationToken({
+            roomCode: code,
+            caseId: finalEntry.room.activeCase.id,
+            votesCount: 1,
+            eligibleVotersCount: 2,
+            now,
+          });
+          finalEntry.votingClosed = true;
+        }
+      }
+
+      await setStoredRoom(code, finalEntry, now);
+      return NextResponse.json(
+        {
+          ok: true,
+          correct: false,
+          serverNow: now,
+          wrongAccusations: priv.wrongAccusations,
+          maxWrongAccusations: DUEL_MAX_WRONG,
+          accusationCooldownUntil: priv.accusationCooldownUntil,
+          eliminated: priv.eliminated,
+          duel: toPublicDuel(finalEntry.room.duel!, now),
+          revealToken: finalEntry.room.revealToken ?? null,
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  if (String(body.action) === 'duel_forfeit') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const rawEntry = await getStoredRoom(code, now);
+      if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+        return NextResponse.json(
+          { ok: false, error: 'تحدي 1vs1 غير نشط.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const duel = rawEntry.room.duel;
+      const otherId = duel.playerIds.find((id) => id !== verified.playerId);
+      if (!otherId) {
+        return NextResponse.json(
+          { ok: false, error: 'الخصم غير موجود.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      // Either the caller is forfeiting themselves, or claiming win because opponent is absent > 120s
+      const opponentPriv = rawEntry.duelPrivate.players[otherId];
+      const opponentAbsent =
+        opponentPriv && now - opponentPriv.lastSeenAt > DUEL_FORFEIT_ABSENT_MS;
+      const isSelfForfeit = !opponentAbsent;
+      const winnerId = isSelfForfeit ? otherId : verified.playerId;
+
+      const { entry: finalized } = finalizeDuel(rawEntry, 'forfeit', winnerId, now);
+      if (finalized.room.activeCase?.id) {
+        finalized.room.revealToken = issueRevealAuthorizationToken({
+          roomCode: code,
+          caseId: finalized.room.activeCase.id,
+          votesCount: 1,
+          eligibleVotersCount: 2,
+          now,
+        });
+        finalized.votingClosed = true;
+      }
+      await setStoredRoom(code, finalized, now);
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          duel: finalized.room.duel,
+          revealToken: finalized.room.revealToken ?? null,
         },
         { headers: NO_STORE_HEADERS },
       );

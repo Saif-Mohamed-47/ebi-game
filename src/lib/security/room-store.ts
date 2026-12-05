@@ -1,10 +1,29 @@
-import type { RoomState } from '@/types/game';
+import type { ForensicRequestRecord, InterrogationMessage, RoomState } from '@/types/game';
+
+export interface DuelPlayerPrivateState {
+  transcript: InterrogationMessage[];
+  questionsUsed: number;
+  wrongAccusations: number;
+  accusationCooldownUntil: number;
+  eliminated: boolean;
+  forensicRequests: ForensicRequestRecord[];
+  foundContradictionIds: string[];
+  lastSeenAt: number;
+  solvedAtMs: number | null;
+  seq: number;
+}
+
+export interface DuelPrivateState {
+  players: Record<string, DuelPlayerPrivateState>;
+  nextSeq: number;
+}
 
 export interface StoredRoomEntry {
   room: RoomState;
   lastTouched: number;
   votingStartedAt: number | null;
   votingClosed: boolean;
+  duelPrivate?: DuelPrivateState;
 }
 
 export type RoomStoreDriver = 'upstash_redis' | 'supabase_db' | 'memory';

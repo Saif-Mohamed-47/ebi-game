@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import { interrogateSuspect } from '@/lib/interrogation/interrogation-engine';
-import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import {
+  DUEL_QUESTION_BUDGET,
+  computeDuelUnlockedClueRound,
+  evaluateDuelTimeoutLazily,
+  resolveDuelStatus,
+} from '@/lib/duel/duel-engine';
+import { generateId, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   alignTurnIndexToPlayer,
   getCurrentTurnPlayer,
@@ -17,6 +23,7 @@ import {
   createRateLimitErrorResponse,
   getClientIpKey,
 } from '@/lib/security/rate-limit';
+import { withRoomLock } from '@/lib/security/room-lock';
 import { getStoredRoom, setStoredRoom } from '@/lib/security/room-store';
 import {
   isSessionSecretConfigError,
@@ -99,9 +106,136 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Duel mode: isolated per-player private transcript & budget under room lock
+    const initialEntry = await getStoredRoom(roomCode, now);
+    if (initialEntry && initialEntry.room.phase === 'duel') {
+      return withRoomLock(roomCode, async () => {
+        const rawEntry = await getStoredRoom(roomCode, now);
+        if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+          return NextResponse.json(
+            { ok: false, error: 'تحدي 1vs1 غير نشط.' },
+            { status: 404 },
+          );
+        }
+
+        const evaluated = evaluateDuelTimeoutLazily(rawEntry, now);
+        if (evaluated.room.duel!.status === 'finished') {
+          await setStoredRoom(roomCode, evaluated, now);
+          return NextResponse.json(
+            { ok: false, error: 'انتهى وقت التحدي أو حُسمت النتيجة بالفعل.' },
+            { status: 409 },
+          );
+        }
+        if (resolveDuelStatus(evaluated.room.duel!, now) !== 'running') {
+          return NextResponse.json(
+            { ok: false, error: 'التحدي لسه في العدّ التنازلي.' },
+            { status: 409 },
+          );
+        }
+
+        const priv = evaluated.duelPrivate!.players[session.playerId];
+        if (!priv) {
+          return NextResponse.json(
+            { ok: false, error: 'اللاعب مش مشارك في التحدي.' },
+            { status: 403 },
+          );
+        }
+        if (priv.questionsUsed >= DUEL_QUESTION_BUDGET) {
+          return NextResponse.json(
+            { ok: false, error: 'استنفدت رصيد أسئلتك في التحدي (12 سؤال).' },
+            { status: 409 },
+          );
+        }
+
+        const duelCase = unsealCaseForServer({
+          caseSeal: evaluated.room.caseSeal ?? body.caseSeal,
+          roomCode,
+          caseId: evaluated.room.activeCase?.id ?? body.caseId,
+          now,
+        });
+        if (!duelCase) {
+          return NextResponse.json(
+            { ok: false, error: 'ملف القضية غير صالح أو انتهت الجلسة.' },
+            { status: 403 },
+          );
+        }
+
+        const unlockedRound = computeDuelUnlockedClueRound(
+          evaluated.room.duel!.startsAt,
+          now,
+        );
+        const suspect = duelCase.suspects.find((s) => s.id === body.suspectId);
+        if (!suspect) {
+          return NextResponse.json(
+            { ok: false, error: 'المشتبه فيه غير موجود.' },
+            { status: 400 },
+          );
+        }
+
+        const playerObj = evaluated.room.players.find(
+          (p) => p.id === session.playerId,
+        );
+        const result = await interrogateSuspect({
+          caseData: duelCase,
+          suspectId: suspect.id,
+          playerName: playerObj?.name ?? body.playerName?.trim() ?? 'محقق',
+          question: body.question!,
+          unlockedClueRound: unlockedRound,
+          statementLedger: priv.transcript.slice(-40).map((m) => ({
+            suspectId: m.suspectId,
+            turnNumber: m.turnNumber,
+            question: m.question,
+            answer: m.answer,
+          })),
+          foundContradictionIds: priv.foundContradictionIds,
+          historyForSuspect: priv.transcript.filter((m) => m.suspectId === suspect.id),
+          forceOffline: Boolean(body.forceOffline),
+          clientKey,
+        });
+
+        priv.questionsUsed += 1;
+        priv.lastSeenAt = now;
+        if (
+          result.contradictionId &&
+          !priv.foundContradictionIds.includes(result.contradictionId)
+        ) {
+          priv.foundContradictionIds.push(result.contradictionId);
+        }
+        if (playerObj) {
+          priv.transcript.push({
+            id: generateId('dq'),
+            turnNumber: priv.questionsUsed,
+            round: unlockedRound,
+            playerId: session.playerId,
+            playerName: playerObj.name,
+            playerAvatar: playerObj.avatar,
+            suspectId: suspect.id,
+            suspectName: suspect.name,
+            question: body.question!.trim().slice(0, 280),
+            answer: result.answer,
+            suspectExpression: result.expression,
+            mode: result.mode,
+            ...(result.contradictionId
+              ? { contradictionId: result.contradictionId }
+              : {}),
+            createdAt: now,
+          });
+        }
+
+        await setStoredRoom(roomCode, evaluated, now);
+
+        return NextResponse.json({
+          ok: true,
+          result,
+          questionsRemaining: Math.max(0, DUEL_QUESTION_BUDGET - priv.questionsUsed),
+          serverNow: Date.now(),
+        });
+      });
+    }
+
     // Verify turn ownership on server BEFORE spending LLM quota (skip in single_phone)
     let authorizedTurnIndex: number | undefined = body.expectedTurnIndex;
-    const storedEntry = await getStoredRoom(roomCode, now);
+    const storedEntry = initialEntry;
     if (storedEntry && storedEntry.room.settings.mode !== 'single_phone') {
       const isMember = storedEntry.room.players.some(
         (p) => p.id === session.playerId,

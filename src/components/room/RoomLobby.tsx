@@ -29,6 +29,7 @@ import { GameStageStepper } from '@/components/GameStageStepper';
 import { AvatarBuilder } from '@/components/avatar/AvatarBuilder';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { CaseBriefingPanel } from '@/components/case/CaseBriefingPanel';
+import { DuelRoom } from '@/components/duel/DuelRoom';
 import { InterrogationRoom } from '@/components/interrogation/InterrogationRoom';
 import { DiscussionRoom } from '@/components/investigation/DiscussionRoom';
 import { StagedRevealPanel } from '@/components/results/StagedRevealPanel';
@@ -841,7 +842,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       // Only the host broadcasts room:state or performs host syncs
       if (
         profile &&
-        nextRoom.settings.mode === 'online' &&
+        nextRoom.settings.mode !== 'single_phone' &&
         nextRoom.hostId === profile.id
       ) {
         void transportRef.current?.send({
@@ -1358,9 +1359,33 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     void requestAndStartCase({ overrideSeed: freshSeed });
   };
 
-  const handleStartInterrogation = () => {
+  const handleStartInterrogation = async () => {
     const current = roomRef.current;
     if (!current || !current.activeCase || !isHost) return;
+    if (current.settings.mode === 'duel') {
+      const tok = roomTokenRef.current;
+      if (!tok) return;
+      const res = await fetch('/api/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-ebi-room-token': tok,
+        },
+        body: JSON.stringify({
+          action: 'duel_start',
+          code: current.code,
+          roomToken: tok,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        room?: RoomState;
+      } | null;
+      if (res.ok && data?.ok && data.room) {
+        broadcastRoomUpdate(data.room);
+      }
+      return;
+    }
     const playerIds = current.players.map((p) => p.id);
     const existingInt = current.interrogation;
     const lockedInt =
@@ -2400,6 +2425,18 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onAdjustTime={handleAdjustDiscussionTime}
           onBackToInterrogation={handleReturnToInterrogation}
           onStartVoting={handleStartVoting}
+        />
+      ) : room.phase === 'duel' && room.activeCase ? (
+        <DuelRoom
+          room={room}
+          caseData={room.activeCase}
+          roomToken={roomToken}
+          localPlayerId={profile.id}
+          onDuelFinished={(rtok) => {
+            if (rtok) {
+              setRoom((prev) => (prev ? { ...prev, revealToken: rtok } : prev));
+            }
+          }}
         />
       ) : room.phase === 'interrogation' && room.activeCase ? (
         <InterrogationRoom

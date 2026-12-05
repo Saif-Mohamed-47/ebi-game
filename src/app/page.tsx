@@ -11,6 +11,7 @@ import {
   Search,
   Smartphone,
   Sparkles,
+  Swords,
   Users,
   Wifi,
   X,
@@ -77,7 +78,7 @@ export default function HomePage() {
     return clean;
   };
 
-  const handleCreateRoom = async (mode: 'online' | 'single_phone') => {
+  const handleCreateRoom = async (mode: 'online' | 'single_phone' | 'duel') => {
     const cleanName = ensureValidPlayerName();
     if (!cleanName) return;
 
@@ -307,6 +308,27 @@ export default function HomePage() {
                   </div>
                   <p className="mt-1 text-xs text-slate-400">
                     مرّروا نفس الموبايل بينكم في القعدة
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCreateRoom('duel')}
+                className="ebi-btn-dark group flex flex-col justify-between rounded-2xl border-2 border-red-500/40 bg-slate-900/95 p-4 text-right text-white hover:border-red-400"
+              >
+                <div className="mb-3 flex items-center justify-between">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-500/15 text-red-300">
+                    <Swords className="h-5 w-5" />
+                  </div>
+                  <ArrowLeft className="h-5 w-5 text-slate-400 transition group-hover:-translate-x-1 group-hover:text-red-300" />
+                </div>
+                <div>
+                  <div className="text-base font-black text-red-300">
+                    تحدي 1vs1
+                  </div>
+                  <p className="mt-1 text-xs text-slate-400">
+                    نفس القضية للاعبين — اللي يحلها أسرع يكسب!
                   </p>
                 </div>
               </button>
