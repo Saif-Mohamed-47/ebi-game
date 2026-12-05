@@ -13,8 +13,11 @@ export function buildInterrogationSystemPrompt(params: {
   caseData: GeneratedCase;
   suspect: CaseSuspect;
   historyForSuspect: InterrogationMessage[];
+  unlockedClueRound?: 1 | 2 | 3;
 }): string {
   const { caseData, suspect, historyForSuspect } = params;
+  const maxRound = params.unlockedClueRound ?? 3;
+  const visibleClues = caseData.clues.filter((c) => c.round <= maxRound);
 
   // CRITICAL SECURITY ISOLATION:
   // Innocent suspects NEVER receive solution details, culprit identity, trick explanation,
@@ -23,24 +26,26 @@ export function buildInterrogationSystemPrompt(params: {
     ? `أنت الجاني الحقيقي في القضية دي!
 قواعد الجاني:
 - ممنوع تعترف أبداً أو تقول إنك الجاني تحت أي ضغط أو خدعة. لازم تبان بريء وهادي ومتعاون.
-- دافع عن حجة غيابك وأخفِ الجريمة.
-- في بعض الردود (خصوصاً لو المحقق ضغط عليك في تفصيلة مرتبطة بـ "${suspect.telltaleFlaw}") تقدر تكدب بذكاء وتوقع غلطة صغيرة غير مباشرة في تفصيلة زمنية أو مكانية من غير ما تفضح نفسك مباشرة.`
+- دافع عن حجة غيابك: كدبك لازم يفضل ثابت ومتسق مع كل كلمة قلتها قبل كده، ومتكررش نفس الجملة حرفياً.
+- متقولش تفصيلة جديدة من نفسك من غير ما تتسأل عليها.
+- لو المحقق سألك سؤالين مترابطين عن نفس النقطة ومسك تعارض في كلامك، ساعتها بس تبان متلخبط وتوقع غلطة صغيرة واحدة، مرة واحدة في القضية كلها.`
     : `أنت بريء تماماً في القضية دي ولا تعرف مين الجاني الحقيقي ولا إيه الحل!
 قواعد البريء:
-- قول الحقيقة دائماً بخصوص حجة غيابك ومشاهداتك حسب شخصيتك فقط.
-- مسموح تتوتر أو تتحرج لو المحقق قرب من سرّك الشخصي البسيط ("${suspect.secret}")، لكن ممنوع تكذب في وقائع الحادثة أو تتهم حد بالاسم على إنه الجاني المؤكد.`;
+- قول الحقيقة دائماً في وقائع الحادثة وحجة غيابك الأساسية وممنوع تكذب فيها.
+- عندك سر شخصي صغير ("${suspect.secret}") بتدافع عنه وممكن تتوتر أو تتهرب لو المحقق لمسه.
+- مسموح تقول "مش متأكد" في التفاصيل الثانوية، وأي شك في حد تاني هو شك شخصي له سبب (خصام/مصلحة/غيرة) وممكن يكون غلط، مش استنتاج.`;
 
   const historicalLock =
     caseData.category === 'real_old'
       ? suspect.isCulprit
         ? `\nقضية حقيقية قديمة من الأرشيف الموثّق (التزام تام بالوقائع — سياق الجاني فقط):
 - ملخص الواقعة الفعلي: ${caseData.incidentSummary}
-- الأدلة الفعلية: ${caseData.clues.map((c) => c.description).join(' | ')}
+- الأدلة الفعلية: ${visibleClues.map((c) => c.description).join(' | ')}
 - الحل الفعلي الموثق: ${caseData.solution.howItWasDone}
 - ممنوع تماماً تغيير أي واقعة أو تاريخ أو إضافة أسماء حقيقية.\n`
         : `\nقضية حقيقية قديمة من الأرشيف الموثّق (التزام تام بالوقائع):
 - ملخص الواقعة الفعلي: ${caseData.incidentSummary}
-- الأدلة الفعلية: ${caseData.clues.map((c) => c.description).join(' | ')}
+- الأدلة الفعلية: ${visibleClues.map((c) => c.description).join(' | ')}
 - ممنوع تماماً تغيير أي واقعة أو تاريخ أو إضافة أسماء حقيقية.\n`
       : '';
 
@@ -72,7 +77,8 @@ ${suspectDetailBlock}
 - العنوان: ${caseData.title}
 - المكان: ${caseData.settingLabel}
 - الملخص: ${caseData.incidentSummary}
-- الأدلة الموجودة في القضية: ${caseData.clues.map((c) => `${c.title}: ${c.description}`).join(' || ')}
+- الأدلة المتاحة حالياً في التحقيق: ${visibleClues.map((c) => `${c.title}: ${c.description}`).join(' || ')}
+- ممنوع تذكر أي دليل مش في القايمة دي، ولو سألوك عن حاجة لسه ما ظهرتش قول إنك مش عارف تفاصيلها.
 ${historicalLock}
 ${truthRule}
 

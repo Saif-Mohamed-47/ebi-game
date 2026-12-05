@@ -42,6 +42,7 @@ export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
     incidentSummary: fullCase.incidentSummary,
     suspectCount: fullCase.suspectCount,
     difficulty: fullCase.difficulty,
+    ...(fullCase.difficultyTag ? { difficultyTag: fullCase.difficultyTag } : {}),
     suspects,
     clues,
     discussionPrompts: fullCase.discussionPrompts,
@@ -83,6 +84,7 @@ export function buildRevealPayload(fullCase: GeneratedCase): CaseRevealPayload {
     trickId: fullCase.trickId,
     trickName: fullCase.trickName,
     contradictions: fullCase.contradictions,
+    keyClueId: fullCase.keyClueId,
     historicalMeta: fullCase.historicalMeta,
     verifierConclusion: fullCase.generationMeta.verifierConclusion,
     suspectsReveal,
@@ -133,6 +135,7 @@ export function mergeRevealIntoCase(
       };
     }),
     contradictions: reveal.contradictions,
+    keyClueId: reveal.keyClueId,
     discussionPrompts: publicCase.discussionPrompts,
     solution: reveal.solution,
     historicalMeta: reveal.historicalMeta,

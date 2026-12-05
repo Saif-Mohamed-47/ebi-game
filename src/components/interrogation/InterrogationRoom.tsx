@@ -22,6 +22,7 @@ import { QUICK_INTERROGATION_QUESTIONS } from '@/lib/interrogation/interrogation
 import {
   createInitialInvestigationProgress,
   getCurrentTurnPlayer,
+  getInterrogationBudgetStatus,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
 } from '@/lib/room-state';
@@ -56,8 +57,10 @@ interface InterrogationRoomProps {
     suspectExpression: AvatarExpression;
     mode: InterrogationReplyMode;
     expectedTurnIndex?: number;
+    contradictionId?: string;
   }) => void | Promise<void>;
   onSkipTurn: () => void | Promise<void>;
+  onExtendInterrogation?: () => void | Promise<void>;
   onViewBriefing: () => void;
   onUnlockNextClueRound: () => void;
   onHintConfirmed: (hint: HintRecord) => void;
@@ -120,6 +123,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   onSyncServerRoom,
   onRecordExchange,
   onSkipTurn,
+  onExtendInterrogation,
   onViewBriefing,
   onUnlockNextClueRound,
   onHintConfirmed,
@@ -152,6 +156,11 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const nowForTurns = estimatedServerNow ?? Date.now();
   const currentTurnPlayer = getCurrentTurnPlayer(room, nowForTurns);
   const rawTurnSlotPlayer = getRawTurnSlotPlayer(room);
+  const budgetStatus = getInterrogationBudgetStatus(room);
+  const foundContradictionMessages = useMemo(
+    () => messages.filter((m) => Boolean(m.contradictionId)),
+    [messages],
+  );
   const isSinglePhone = room.settings.mode === 'single_phone';
   const isMyTurn =
     isSinglePhone ||
@@ -233,6 +242,19 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             playerName: currentTurnPlayer.name,
             question: clean,
             expectedTurnIndex,
+            unlockedClueRound: investigation.unlockedClueRound,
+            ...(isSinglePhone
+              ? {
+                  statementLedger: messages.slice(-12).map((m) => ({
+                    suspectId: m.suspectId,
+                    turnNumber: m.turnNumber,
+                    question: m.question,
+                    answer: m.answer,
+                  })),
+                  foundContradictionIds:
+                    interrogation?.foundContradictionIds ?? [],
+                }
+              : {}),
             historyForSuspect: historyForSelectedSuspect,
             refusingSuspectIds,
             forceOffline: caseData.generationMeta.mode === 'offline_fallback',
@@ -253,6 +275,8 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           expression: AvatarExpression;
           mode: InterrogationReplyMode;
           refused: boolean;
+          slipped?: boolean;
+          contradictionId?: string;
         };
       } | null;
 
@@ -300,6 +324,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         suspectExpression: payload.result.expression,
         mode: payload.result.mode,
         expectedTurnIndex: payload.authorizedTurnIndex ?? expectedTurnIndex,
+        ...(payload.result.contradictionId
+          ? { contradictionId: payload.result.contradictionId }
+          : {}),
       });
 
       setQuestionText('');
@@ -325,13 +352,15 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
     }
   };
 
-  const disabledReasonAr = !selectedSuspect
-    ? 'اختار مشتبه فيه من القائمة عشان تسأله.'
-    : !currentTurnPlayer
-      ? 'مفيش محقق متاح في الغرفة حالياً.'
-      : !isMyTurn
-        ? `الدور دلوقتي على ${currentTurnPlayer.name} — استنّى دورك.`
-        : '';
+  const disabledReasonAr = !budgetStatus.canAskMore
+    ? 'ميزانية الأسئلة خلصت — انزلوا للنقاش أو اطلبوا تمديد من المضيف.'
+    : !selectedSuspect
+      ? 'اختار مشتبه فيه من القائمة عشان تسأله.'
+      : !currentTurnPlayer
+        ? 'مفيش محقق متاح في الغرفة حالياً.'
+        : !isMyTurn
+          ? `الدور دلوقتي على ${currentTurnPlayer.name} — استنّى دورك.`
+          : '';
 
   const activeExpression: AvatarExpression =
     (selectedSuspect && suspectExpressions[selectedSuspect.id]) || 'neutral';
@@ -360,6 +389,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                   <span>
                     الجولة {interrogation?.roundNumber ?? 1} • سؤال #
                     {(interrogation?.turnIndex ?? 0) + 1}
+                  </span>
+                  <span className="rounded-full border border-amber-500/35 bg-slate-950 px-2 py-0.5 text-[10px] text-amber-200">
+                    الأسئلة المتبقية {budgetStatus.remaining}/{budgetStatus.budget}
                   </span>
                   {isSinglePhone && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] text-amber-200">
@@ -682,6 +714,34 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                   </div>
                 )}
 
+                {!budgetStatus.canAskMore && (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-950/35 px-3.5 py-2.5 text-xs">
+                    <span className="font-bold text-amber-200">
+                      انتهت ميزانية أسئلة الاستجواب ({budgetStatus.used}/{budgetStatus.budget}).
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isHost && onExtendInterrogation && (
+                        <button
+                          type="button"
+                          onClick={() => void onExtendInterrogation()}
+                          className="rounded-xl border border-amber-400/50 bg-slate-900 px-3 py-1.5 text-[11px] font-black text-amber-200 hover:bg-slate-800"
+                        >
+                          تمديد دورين (-2 نقطة)
+                        </button>
+                      )}
+                      {isHost && (
+                        <button
+                          type="button"
+                          onClick={onEnterDiscussion}
+                          className="ebi-btn-amber rounded-xl bg-amber-500 px-3.5 py-1.5 text-[11px] font-black text-slate-950"
+                        >
+                          انزلوا للنقاش
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <form
                   onSubmit={(e) => void handleSubmitQuestion(e)}
                   className="flex flex-col gap-2.5 sm:flex-row"
@@ -689,7 +749,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                   <input
                     type="text"
                     maxLength={280}
-                    disabled={!isMyTurn || isAsking}
+                    disabled={Boolean(disabledReasonAr) || isAsking}
                     value={questionText}
                     onChange={(e) => setQuestionText(e.target.value)}
                     placeholder={
@@ -781,13 +841,35 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         </div>
 
         {dockTab === 'clues' && (
-          <ClueBoardPanel
-            clues={caseData.clues}
-            unlockedClueRound={investigation.unlockedClueRound}
-            lostClueIds={investigation.lostClueIds}
-            isHost={isHost}
-            onUnlockNextRound={onUnlockNextClueRound}
-          />
+          <div className="space-y-3">
+            {foundContradictionMessages.length > 0 && (
+              <div className="rounded-2xl border border-red-500/40 bg-red-950/30 p-3.5 text-xs">
+                <div className="mb-1.5 font-black text-red-300">
+                  تناقض مقفوش ({foundContradictionMessages.length})
+                </div>
+                <div className="space-y-1.5 text-slate-200">
+                  {foundContradictionMessages.map((m) => (
+                    <div
+                      key={m.id}
+                      className="rounded-xl border border-red-500/25 bg-slate-950/70 px-3 py-2"
+                    >
+                      <span className="font-bold text-amber-300">
+                        {m.suspectName}:{' '}
+                      </span>
+                      <span>{m.answer}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <ClueBoardPanel
+              clues={caseData.clues}
+              unlockedClueRound={investigation.unlockedClueRound}
+              lostClueIds={investigation.lostClueIds}
+              isHost={isHost}
+              onUnlockNextRound={onUnlockNextClueRound}
+            />
+          </div>
         )}
 
         {dockTab === 'hints' && (

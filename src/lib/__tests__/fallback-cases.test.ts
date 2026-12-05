@@ -227,7 +227,7 @@ describe('Item 4 Offline Interrogation Templates by Question Type', () => {
       question: 'كلامك متناقض وبتكدب! إزاي كنت هناك في الوقت ده؟',
       historyForSuspect: [],
     });
-    expect(pressuredCulprit.expression).toBe('nervous');
+    expect(pressuredCulprit.expression).toBe('confident');
     expect(pressuredCulprit.answer).not.toContain('أنا الجاني');
   });
 });

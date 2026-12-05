@@ -16,7 +16,12 @@ export const EBI_CASE_SYSTEM_PROMPT = `أنت كاتب ومصمم قضايا غ�
 4. يجب أن يكون هناك جاني واحد فقط (isCulprit: true) والباقي أبرياء (isCulprit: false).
 5. الجاني لازم يبان بريء في البداية، وكل دليل ضده لازم يكون له تفسير تاني بريء محتمل (innocentExplanation)، عشان في النهاية الكل يقول "كان قدام عينينا!".
 6. الحل لازم يتوصل له من الأدلة المعروضة فقط — ممنوع اختراع معلومة مخفية وقت الكشف مش موجودة في الأدلة.
-7. أرجع JSON صافي مطابق تماماً للبنية المطلوبة، وتجنب وضع علامات التنصيص المزدوجة (") داخل النصوص العربية (استخدم أقواس «» أو علامات مفردة بدلاً منها عشان صيغة الـ JSON تفضل سليمة 100%).`;
+7. أرجع JSON صافي مطابق تماماً للبنية المطلوبة، وتجنب وضع علامات التنصيص المزدوجة (") داخل النصوص العربية (استخدم أقواس «» أو علامات مفردة بدلاً منها عشان صيغة الـ JSON تفضل سليمة 100%).
+8. قواعد التحدي والاستجواب الإلزامية:
+   (أ) كل تناقض لازم يكون بين شخص واحد وكلامه هو، مبني على تفصيلة واحدة محددة (time / place / object / person)، ومحتاج سؤالين مختلفين في الاستجواب عشان يبان (probeQuestionA ثم probeQuestionB).
+   (ب) ممنوع أي دليل في round 1 يثبت أو ينفي حجة غياب الجاني بشكل حاسم (decisive: true ممنوع في round 1).
+   (ج) كل مشتبه فيه (الجاني والأبرياء) لازم يكون عنده secret صغير حقيقي يخاف منه، عشان البريء ميبانش مكشوف.
+   (د) ممنوع أي مشتبه فيه يقول مين الجاني كحقيقة؛ أقصى حاجة شك شخصي له سبب شخصي.`;
 
 function resolveSettingDescription(setting: EgyptianSetting): string {
   const found = EGYPTIAN_SETTING_OPTIONS.find((s) => s.id === setting);
@@ -38,8 +43,11 @@ export function buildFictionalCasePrompt(params: {
 مستوى التعقيد المطلوب:
 - عدد المشتبه فيهم بالضبط: ${params.difficulty.suspectCount} (واحد بس isCulprit: true).
 - شرط حاسم للتنوع: كل واحد من الـ ${params.difficulty.suspectCount} مشتبه فيهم لازم يكون له دافع مختلف تماماً (motive فريد) وأسلوب كلام وشخصية مختلفة تماماً (personality فريدة) وحجة غياب فريدة ومكان مختلف (alibi فريد). ممنوع تماماً تكرار نفس الدافع أو نفس أسلوب الكلام أو ترك أي حقل ناقص!
-- عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds (1 و 2 و 3)، منهم على الأقل دليلين في round 1، وحوالي ${params.difficulty.redHerringsCount} أدلة مضللة (isRedHerring: true).
-- عدد التناقضات المنطقية: ${params.difficulty.contradictionsCount}.
+- عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds (1 و 2 و 3):
+  * round 1: أدلة مبهمة + دليل مضلل واحد على الأقل (isRedHerring: true) بيشاور على مشتبه بريء (misleadsSuspectId). ممنوع وضع أي دليل حاسم (decisive: true) في round 1.
+  * round 2: أدلة جزئية بتضيّق الدايرة.
+  * round 3: دليل الحسم (decisive: true) ورقمه يتحط في keyClueId.
+- عدد التناقضات البنيوية المطلوبة: ${params.difficulty.contradictionsCount} (واحد على الأقل على الجاني)، وكل تناقض فيه بالظبط الحقول: id, suspectId, claimKey ("time"|"place"|"object"|"person"), claimA, claimB, probeQuestionA, probeQuestionB, refutingClueId. السؤالين بالعامية المصرية الطبيعية ومختلفين عن بعض تماماً (probeQuestionA !== probeQuestionB).
 - استخدم فكرة الحيلة الجنائية دي أو ما يشبهها: ${params.trick.name} (${params.trick.desc}).
 ${params.retryFeedback ? `\nتنبيه تصحيحي من المراجع المنطقي (عالج المشكلة دي):\n${params.retryFeedback}\n` : ''}
 أعد JSON بهذه البنية بالضبط:
@@ -69,11 +77,25 @@ ${params.retryFeedback ? `\nتنبيه تصحيحي من المراجع المن
       "title": "عنوان الدليل",
       "description": "وصف الدليل الملموس بوضوح",
       "isRedHerring": false,
+      "decisive": false,
+      "misleadsSuspectId": "s3",
       "innocentExplanation": "تفسير منطقي بريء ممكن يخدع المحققين في الأول",
       "culpritConnection": "إزاي الدليل ده بيربط الجاني الحقيقي أو يثبت إنه مضلل"
     }
   ],
-  "contradictions": ["تناقض 1", "تناقض 2"],
+  "keyClueId": "c5",
+  "contradictions": [
+    {
+      "id": "x1",
+      "suspectId": "s2",
+      "claimKey": "time",
+      "claimA": "الادعاء الأول اللي قاله في حجة غيابه",
+      "claimB": "التفصيلة المتعارضة اللي بتبان لما يتضغط بسؤال تاني",
+      "probeQuestionA": "كنت فين بين 9 و10 بالظبط؟",
+      "probeQuestionB": "ومين شافك هناك في الوقت ده؟",
+      "refutingClueId": "c5"
+    }
+  ],
   "discussionPrompts": ["مين كان عنده فرصة؟", "مين كان ليه دافع؟", "إيه اللي ما يتفسرش؟"],
   "solution": {
     "culpritId": "s2",
@@ -112,7 +134,7 @@ export function buildInspiredCasePrompt(params: {
 - سمّي الضحية (المجني عليه) باسم مصري خيالي واضح ومكشوف من أول جملة (مثال: الحاج محسن / الأستاذ عاصم / دكتورة منى)، وممنوع تماماً كتابة "المجني عليه (شخصية رقم 1)" أو أي أرقام بدل الأسماء.
 - عدد المشتبه فيهم بالضبط: ${params.difficulty.suspectCount} (واحد فقط isCulprit: true).
 - شرط إلزامي لتنوع الـ ${params.difficulty.suspectCount} شخصيات: كل مشتبه فيه لازم يكون له دافع ظاهر مختلف تماماً (motive فريد خاص به) وأسلوب كلام وشخصية مميزة مختلفة عن الباقين تماماً (personality فريدة) ومكان وحجة غياب مختلفة (alibi فريد). ممنوع تكرار عبارات عامة مثل "متحفظ وحذر في الكلام" أو "خلاف قديم على حسابات ومصالح مؤجلة" أو ترك أي حقل فاضي — وإلا سيتم رفض القضية وإعادتها!
-- عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds 1 و 2 و 3، مع ${params.difficulty.redHerringsCount} أدلة مضللة و${params.difficulty.contradictionsCount} تناقضات.
+- عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds 1 و 2 و 3 (round 1 فيه دليل مضلل بيشاور على بريء وممنوع فيه decisive: true، وround 3 فيه دليل الحسم decisive: true وkeyClueId)، مع ${params.difficulty.redHerringsCount} أدلة مضللة و${params.difficulty.contradictionsCount} تناقضات بنيوية (كل تناقض فيه id, suspectId, claimKey, claimA, claimB, probeQuestionA, probeQuestionB, refutingClueId بأسئلة مصرية مختلفة).
 ${params.retryFeedback ? `\nملاحظة المراجع المنطقي لإصلاح النسخة السابقة:\n${params.retryFeedback}\n` : ''}
 أعد JSON بهذه البنية الكاملة بالضبط (نفس مفاتيح clues و solution حرفياً):
 {
@@ -141,11 +163,25 @@ ${params.retryFeedback ? `\nملاحظة المراجع المنطقي لإصل�
       "title": "عنوان الدليل",
       "description": "وصف الدليل الملموس بوضوح",
       "isRedHerring": false,
+      "decisive": false,
+      "misleadsSuspectId": "s3",
       "innocentExplanation": "تفسير منطقي بريء محتمل",
       "culpritConnection": "إزاي الدليل ده بيربط الجاني أو يوضح التضليل"
     }
   ],
-  "contradictions": ["تناقض 1", "تناقض 2"],
+  "keyClueId": "c5",
+  "contradictions": [
+    {
+      "id": "x1",
+      "suspectId": "s2",
+      "claimKey": "time",
+      "claimA": "الادعاء الأول في كلامه",
+      "claimB": "التفصيلة المتعارضة عند السؤال التاني",
+      "probeQuestionA": "كنت فين الساعة 9 بالظبط؟",
+      "probeQuestionB": "مين شافك وأكد كلامك؟",
+      "refutingClueId": "c5"
+    }
+  ],
   "discussionPrompts": ["مين كان عنده فرصة؟", "مين كان ليه دافع؟", "إيه اللي ما يتفسرش؟"],
   "solution": {
     "culpritId": "s2",
@@ -214,13 +250,17 @@ export function buildHistoricalAdaptationPrompt(params: {
 }
 
 export const EBI_VERIFIER_SYSTEM_PROMPT = `أنت محقق منطقي مستقل (Logic Verifier) في لعبة EBI.
-ستصلك قضية بدون معرفة الجاني أو الحل. مهمتك تحل القضية من الأدلة وحجج الغياب المعطاة فقط، وتتأكد إن في جاني واحد منطقي لا لبس فيه.
+ستصلك قضية بدون معرفة الجاني أو الحل. مهمتك تحل القضية من الأدلة وحجج الغياب المعطاة فقط، وتتحقق من صحة التناقضات البنيوية وهل القضية بتتطلب استجواب فعلاً ولا بتتحل من الكروت لوحدها.
 أعد JSON صافي فقط بهذا الشكل:
 {
   "culpritId": "معرّف المشتبه فيه الوحيد اللي الأدلة بتدينه",
+  "decisiveClueIds": ["c5"],
+  "requiresInterrogation": true,
+  "contradictionReachable": true,
+  "innocentEquallyImplicatedIds": [],
   "hasContradiction": false,
   "multiplePossibleCulprits": false,
-  "reasoning": "شرح مختصر بالعربي ليه الأدلة بتوصل للشخص ده وهل في أي ثغرة منطقية"
+  "reasoning": "شرح مختصر بالعربي ليه الأدلة بتوصل للشخص ده وهل الاستجواب ضروري لكشف التناقض"
 }`;
 
 export function buildVerificationUserPrompt(candidate: GeneratedCase): string {
@@ -239,11 +279,24 @@ export function buildVerificationUserPrompt(candidate: GeneratedCase): string {
     description: c.description,
   }));
 
-  return `حلّل القضية دي وحدد الجاني الوحيد من الأدلة بس:
+  const sanitizedContradictions = (candidate.contradictions ?? []).map((x) => ({
+    id: x.id,
+    suspectId: x.suspectId,
+    claimKey: x.claimKey,
+    probeQuestionA: x.probeQuestionA,
+    probeQuestionB: x.probeQuestionB,
+    refutingClueId: x.refutingClueId,
+  }));
+
+  return `حلّل القضية دي وحدد الجاني الوحيد والأدلة الحاسمة (decisiveClueIds):
 العنوان: ${candidate.title}
 ملخص الحادثة: ${candidate.incidentSummary}
 المشتبه فيهم: ${JSON.stringify(sanitizedSuspects, null, 2)}
 الأدلة المتاحة للاعبين: ${JSON.stringify(sanitizedClues, null, 2)}
+التناقضات البنيوية (بدون كشف الحل): ${JSON.stringify(sanitizedContradictions, null, 2)}
 
-هل الأدلة بتوصل بشكل منطقي لمشتبه واحد بعينه؟ لو في أكتر من مشتبه بنفس القوة أو تناقض في التواريخ/الأدلة حدده فوراً.`;
+تحقق من الآتي:
+1. هل probeQuestionA بعدين probeQuestionB بيكشفوا تعارض حقيقي في كلام نفس الشخص ومع refutingClueId؟ (contradictionReachable)
+2. هل القضية محتاجة استجواب فعلاً (requiresInterrogation: true) ولا بتتحل من كروت الأدلة لوحدها؟
+3. هل في أي أبرياء مدانين بنفس القوة (innocentEquallyImplicatedIds) أو تناقض تواريخ/أدلة؟`;
 }

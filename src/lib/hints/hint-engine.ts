@@ -1,3 +1,4 @@
+import { formatContradictionText } from '@/lib/cases/case-shape';
 import { createSeededRng } from '@/lib/cases/case-validator';
 import {
   callLlmJson,
@@ -41,7 +42,7 @@ export const HINT_TIER_META: Record<
   },
   3: {
     labelAr: 'شبه الحل',
-    subtitleAr: 'يقرّبكم جداً من طريقة تنفيذ الجريمة والحيلة',
+    subtitleAr: 'شرح الحيلة بدون اسم الجاني',
     riskLabelAr: 'مخاطرة كبيرة جداً',
   },
 };
@@ -50,17 +51,25 @@ function pickDisposableClue(
   caseData: GeneratedCase,
   lostClueIds: string[],
 ): { id: string; title: string } | null {
-  const remaining = caseData.clues.filter((c) => !lostClueIds.includes(c.id));
-  const coreRemaining = remaining.filter((c) => !c.isRedHerring);
+  const remaining = caseData.clues.filter(
+    (c) => !lostClueIds.includes(c.id) && c.decisive !== true,
+  );
+  const coreRemaining = caseData.clues.filter(
+    (c) => !lostClueIds.includes(c.id) && !c.isRedHerring,
+  );
 
-  // Never break solvability: keep at least 2 core non-red-herring clues untouched
+  // Never break solvability: keep at least 2 core non-red-herring clues untouched and never pick decisive
   const redHerring = remaining.find((c) => c.isRedHerring);
   if (redHerring) {
     return { id: redHerring.id, title: redHerring.title };
   }
   if (coreRemaining.length >= 3) {
-    const candidate = coreRemaining[coreRemaining.length - 1];
-    return { id: candidate.id, title: candidate.title };
+    const candidate = [...coreRemaining]
+      .reverse()
+      .find((c) => c.decisive !== true && c.id !== caseData.keyClueId);
+    if (candidate) {
+      return { id: candidate.id, title: candidate.title };
+    }
   }
   return null;
 }
@@ -164,8 +173,8 @@ export function buildHintPreviewOffer(params: {
       consequence = {
         type: 'voter_blocked',
         titleAr: 'حرمان من التصويت + خصم نقاط!',
-        descriptionAr: `الإجراء السري ده عليه تمن تقيل: "${targetVoter.name}" هيتحرم من التصويت في الجولة دي + خصم 3 نقاط من الغرفة.`,
-        pointsPenalty: 3,
+        descriptionAr: `الإجراء السري ده عليه تمن تقيل: "${targetVoter.name}" هيتحرم من التصويت في الجولة دي + خصم 4 نقاط من الغرفة.`,
+        pointsPenalty: 4,
         timeCutSeconds: 0,
         affectedPlayerId: targetVoter.id,
         affectedPlayerName: targetVoter.name,
@@ -174,8 +183,8 @@ export function buildHintPreviewOffer(params: {
       consequence = {
         type: 'media_leak',
         titleAr: 'تسريب للجرايد! الجاني بيتحرك',
-        descriptionAr: `الجرايد سرّبت الخبر والجاني اتصرف بسرعة: الدليل "${disposableClue.title}" ضاع + خصم 45 ثانية من النقاش + خصم 4 نقاط من الغرفة.`,
-        pointsPenalty: 4,
+        descriptionAr: `الجرايد سرّبت الخبر والجاني اتصرف بسرعة: الدليل "${disposableClue.title}" ضاع + خصم 45 ثانية من النقاش + خصم 5 نقاط من الغرفة.`,
+        pointsPenalty: 5,
         timeCutSeconds: 45,
         affectedClueId: disposableClue.id,
         affectedClueTitle: disposableClue.title,
@@ -185,8 +194,8 @@ export function buildHintPreviewOffer(params: {
         type: 'room_points_penalty',
         titleAr: 'تكلفة عالية على المكتب كله',
         descriptionAr:
-          'خصم 5 نقاط من الغرفة بالكامل + تقليل وقت النقاش 45 ثانية.',
-        pointsPenalty: 5,
+          'خصم 6 نقاط من الغرفة بالكامل + تقليل وقت النقاش 45 ثانية.',
+        pointsPenalty: 6,
         timeCutSeconds: 45,
       };
     }
@@ -205,26 +214,35 @@ export function buildOfflineHintText(
   tier: HintTier,
 ): string {
   const redHerring = caseData.clues.find((c) => c.isRedHerring);
-  const keyClue = caseData.clues.find((c) => !c.isRedHerring) ?? caseData.clues[0];
-  const culprit = caseData.suspects.find((s) => s.isCulprit);
-  const contradiction = caseData.contradictions[0];
+  const firstContradiction = caseData.contradictions[0];
 
   if (tier === 1) {
     if (redHerring) {
-      return `تلميح خفيف: ما تضيعوش وقت كتير في "${redHerring.title}" — ${redHerring.innocentExplanation} ركّزوا أكتر مع التناقض في كلام المشتبه فيهم عن توقيت الحادثة.`;
+      return `تلميح خفيف: فيه دليل في الجولة ${redHerring.round} مش هو المفتاح — ما تضيعوش وقتكم عليه وركّزوا أكتر في مقارنة كلام المشتبه فيهم.`;
     }
-    return `تلميح خفيف: ارجعوا لقراءة "${keyClue?.title ?? 'أول دليل'}" بتركيز، وتأكدوا مين حجة غيابه ما فيهاش شاهد حقيقي.`;
+    return 'تلميح خفيف: ارجعوا لأدلة الجولة 1 و2 بتركيز، وتأكدوا مين حجة غيابه ما فيهاش شاهد حقيقي.';
   }
 
   if (tier === 2) {
-    if (contradiction) {
-      return `تلميح أقوى: في تناقض حاسم لازم تمسكوه: ${contradiction} راجعوا مين اللي عنده التفصيلة دي في أقواله!`;
-    }
-    return `تلميح أقوى: المفتاح في حيلة "${caseData.trickName}" — اسألوا نفسكم مين الوحيد اللي ${culprit?.telltaleFlaw ?? 'كلامه اتعارض مع الدليل المادي'}.`;
+    const keyLabelMap = {
+      time: 'التوقيت',
+      place: 'المكان',
+      object: 'الأشياء والأدوات',
+      person: 'الأشخاص والشهود',
+    } as const;
+    const claimType =
+      firstContradiction && typeof firstContradiction !== 'string'
+        ? keyLabelMap[firstContradiction.claimKey]
+        : 'التوقيت والمكان';
+    const refClue =
+      firstContradiction && typeof firstContradiction !== 'string'
+        ? caseData.clues.find((c) => c.id === firstContradiction.refutingClueId)
+        : undefined;
+    return `تلميح أقوى: ركّزوا في مقارنة (${claimType}) مع أدلة الجولة ${refClue?.round ?? 2} — اسألوا نفس الشخص سؤالين مترابطين عن نفس النقطة عشان يبان التعارض.`;
   }
 
-  // Tier 3: almost the solution
-  return `تلميح شبه الحل (تحذير): الحيلة كانت "${caseData.trickName}". خيط الحسم مربوط بدور "${culprit?.role ?? 'أحد المقربين'}" والغلطة القاتلة هي: ${culprit?.telltaleFlaw ?? caseData.solution.keyCluesUsed[0] ?? 'التناقض في الدليل المادي'}.`;
+  // Tier 3: trick explanation ONLY (never culprit name, role, or telltaleFlaw)
+  return `تلميح شبه الحل (تحذير): الحيلة الجنائية في القضية هي "${caseData.trickName}". راجعوا مين اللي حجة غيابه بتتعارض مع طريقة تنفيذ الحيلة دي.`;
 }
 
 export async function confirmAndGenerateHint(params: {
@@ -261,7 +279,7 @@ export async function confirmAndGenerateHint(params: {
           systemPrompt: `أنت ضابط الإشراف في لعبة EBI. المطلوب تكتب تلميحاً ذكياً بالعامية المصرية للاعبين حسب المستوى المطلوب، مع احترام وقائع القضية بدقة. ممنوع ذكر اسم الجاني أبداً، واستخدم العربية والإنجليزية/الأرقام فقط بدون أي حروف صينية أو غريبة. أرجع JSON صافي فقط: {"hintText": "..."}`,
           userPrompt: `القضية: ${caseData.title}
 الحيلة: ${caseData.trickName}
-التناقضات: ${caseData.contradictions.join(' | ')}
+التناقضات: ${caseData.contradictions.map((c) => (typeof c === 'string' ? c : formatContradictionText(c))).join(' | ')}
 الجاني الحقيقي (للمعرفة فقط — ممنوع ذكر اسمه): ${culpritName} (${culpritSuspect?.telltaleFlaw ?? ''})
 الأدلة المضللة: ${caseData.clues.filter((c) => c.isRedHerring).map((c) => `${c.title}: ${c.innocentExplanation}`).join(' | ')}
 

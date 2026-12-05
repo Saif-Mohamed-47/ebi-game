@@ -8,6 +8,15 @@ export const DEFAULT_SUSPECTS = 5;
 /**
  * Clamps suspect count to the supported range [3, 12].
  */
+export function computeInterrogationBudget(params: {
+  playerCount: number;
+  suspectCount: number;
+}): number {
+  const players = Math.max(1, Math.round(params.playerCount || 1));
+  const raw = params.suspectCount >= 7 ? players * 4 : players * 3;
+  return Math.min(40, Math.max(6, raw));
+}
+
 export function clampSuspectCount(count: number): number {
   if (!Number.isFinite(count)) return DEFAULT_SUSPECTS;
   return Math.min(MAX_SUSPECTS, Math.max(MIN_SUSPECTS, Math.round(count)));

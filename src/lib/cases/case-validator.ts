@@ -7,6 +7,10 @@ import {
   randomizeAvatar,
 } from '@/lib/avatar';
 import {
+  formatContradictionText,
+  isStructuredContradiction,
+} from '@/lib/cases/case-shape';
+import {
   containsForeignScriptCharacters,
   containsMidWordDot,
   containsMixedArabicLatinWord,
@@ -159,6 +163,9 @@ export function validateGeneratedCaseStructure(
     if (!s.name.trim() || !s.alibi.trim() || !s.role.trim()) {
       errors.push(`Suspect ${s.id} is missing name, role, or alibi.`);
     }
+    if (!s.secret || !s.secret.trim()) {
+      errors.push(`Suspect ${s.id} is missing secret.`);
+    }
     if (!s.motive || s.motive.trim().length < 3) {
       errors.push(`Suspect ${s.id} is missing a clear motive.`);
     } else {
@@ -219,6 +226,73 @@ export function validateGeneratedCaseStructure(
     errors.push('Solution must explain how it was done and the underlying trick.');
   }
 
+  const isLegacyOrFallback =
+    candidate.category === 'real_old' ||
+    candidate.generationMeta?.mode === 'offline_fallback' ||
+    candidate.difficultyTag === 'clue_deducible';
+
+  if (!isLegacyOrFallback && Array.isArray(candidate.clues) && candidate.clues.length > 0) {
+    const clueIds = new Set(candidate.clues.map((c) => c.id));
+    const keyClueId = candidate.keyClueId?.trim();
+    const keyClue = keyClueId
+      ? candidate.clues.find((c) => c.id === keyClueId)
+      : undefined;
+    if (!keyClueId || !keyClue) {
+      errors.push('keyClueId is missing or does not match an existing clue.');
+    } else if (keyClue.decisive !== true) {
+      errors.push(`Key clue "${keyClueId}" must have decisive: true.`);
+    }
+
+    if (candidate.suspects.length >= 5) {
+      const round1Decisive = candidate.clues.find(
+        (c) => c.round === 1 && c.decisive === true,
+      );
+      if (round1Decisive) {
+        errors.push(
+          `Clue "${round1Decisive.id}" cannot be decisive: true in round 1 when suspectCount >= 5.`,
+        );
+      }
+    }
+
+    const hasRound1RedHerring = candidate.clues.some(
+      (c) => c.round === 1 && c.isRedHerring,
+    );
+    if (!hasRound1RedHerring) {
+      errors.push('Round 1 must include at least one red herring clue (isRedHerring: true).');
+    }
+
+    const contradictions = candidate.contradictions ?? [];
+    if (contradictions.length < (candidate.difficulty?.contradictionsCount ?? 2)) {
+      errors.push(
+        `Expected at least ${candidate.difficulty?.contradictionsCount ?? 2} structured contradictions, got ${contradictions.length}.`,
+      );
+    }
+
+    const culpritId = candidate.solution.culpritId;
+    let hasCulpritContradiction = false;
+    for (const c of contradictions) {
+      if (typeof c === 'string') {
+        errors.push('Structured contradiction object required instead of legacy string.');
+        continue;
+      }
+      if (!isStructuredContradiction(c)) {
+        errors.push(
+          `Contradiction "${c.id}" is missing probeQuestionA, probeQuestionB, or refutingClueId (or probes are identical).`,
+        );
+      } else if (!clueIds.has(c.refutingClueId)) {
+        errors.push(
+          `Contradiction "${c.id}" references missing refutingClueId "${c.refutingClueId}".`,
+        );
+      }
+      if (c.suspectId === culpritId) {
+        hasCulpritContradiction = true;
+      }
+    }
+    if (!hasCulpritContradiction) {
+      errors.push('At least one contradiction must target the culprit (suspectId === solution.culpritId).');
+    }
+  }
+
   // Safety, foreign-script (CJK/Cyrillic), mixed Arabic+Latin, mid-word dots, and placeholder checks
   const fullText = [
     candidate.title,
@@ -241,7 +315,18 @@ export function validateGeneratedCaseStructure(
       c.innocentExplanation,
       c.culpritConnection,
     ]),
-    ...(candidate.contradictions ?? []),
+    ...(candidate.contradictions ?? []).flatMap((c) =>
+      typeof c === 'string'
+        ? [c]
+        : [
+            c.claimA,
+            c.claimB,
+            c.probeQuestionA,
+            c.probeQuestionB,
+            c.legacyText ?? '',
+            formatContradictionText(c),
+          ],
+    ),
     ...(candidate.discussionPrompts ?? []),
     candidate.solution.culpritName,
     ...(candidate.solution.timeline ?? []),

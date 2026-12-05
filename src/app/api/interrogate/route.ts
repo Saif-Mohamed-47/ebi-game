@@ -57,6 +57,14 @@ export async function POST(req: NextRequest) {
       playerName?: string;
       question?: string;
       expectedTurnIndex?: number;
+      unlockedClueRound?: number;
+      statementLedger?: Array<{
+        suspectId?: unknown;
+        turnNumber?: unknown;
+        question?: unknown;
+        answer?: unknown;
+      }>;
+      foundContradictionIds?: unknown[];
       historyForSuspect?: InterrogationMessage[];
       refusingSuspectIds?: string[];
       forceOffline?: boolean;
@@ -192,11 +200,66 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rawRound = Number(body.unlockedClueRound);
+    const unlockedClueRound: 1 | 2 | 3 =
+      rawRound === 1 ? 1 : rawRound === 2 ? 2 : 3;
+
+    // Server-side statement ledger for online/duel rooms; bounded client ledger ONLY for single_phone
+    let statementLedger: Array<{
+      suspectId: string;
+      turnNumber: number;
+      question: string;
+      answer: string;
+    }> = [];
+    let foundContradictionIds: string[] = [];
+
+    if (storedEntry && storedEntry.room.settings.mode !== 'single_phone') {
+      statementLedger = (storedEntry.room.interrogation?.messages ?? [])
+        .slice(-40)
+        .map((m) => ({
+          suspectId: m.suspectId,
+          turnNumber: m.turnNumber,
+          question: m.question,
+          answer: m.answer,
+        }));
+      foundContradictionIds =
+        storedEntry.room.interrogation?.foundContradictionIds ?? [];
+    } else {
+      if (Array.isArray(body.statementLedger)) {
+        statementLedger = body.statementLedger
+          .slice(-12)
+          .filter(
+            (e) =>
+              e &&
+              typeof e.suspectId === 'string' &&
+              typeof e.question === 'string' &&
+              typeof e.answer === 'string',
+          )
+          .map((e, idx) => ({
+            suspectId: String(e.suspectId).trim().slice(0, 40),
+            turnNumber:
+              typeof e.turnNumber === 'number' && Number.isFinite(e.turnNumber)
+                ? e.turnNumber
+                : idx + 1,
+            question: String(e.question).trim().slice(0, 280),
+            answer: String(e.answer).trim().slice(0, 280),
+          }));
+      }
+      if (Array.isArray(body.foundContradictionIds)) {
+        foundContradictionIds = body.foundContradictionIds
+          .filter((id): id is string => typeof id === 'string')
+          .slice(0, 12);
+      }
+    }
+
     const result = await interrogateSuspect({
       caseData: fullCase,
       suspectId: body.suspectId,
       playerName: body.playerName?.trim() || 'محقق',
       question: body.question,
+      unlockedClueRound,
+      statementLedger,
+      foundContradictionIds,
       historyForSuspect: Array.isArray(body.historyForSuspect)
         ? body.historyForSuspect.slice(-16)
         : [],

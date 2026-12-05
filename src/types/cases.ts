@@ -49,6 +49,18 @@ export interface CaseSuspect {
   avatar: AvatarConfig;
 }
 
+export interface CaseContradiction {
+  id: string;
+  suspectId: string;
+  claimKey: 'time' | 'place' | 'object' | 'person';
+  claimA: string;
+  claimB: string;
+  probeQuestionA: string;
+  probeQuestionB: string;
+  refutingClueId: string;
+  legacyText?: string;
+}
+
 export interface CaseClue {
   id: string;
   round: 1 | 2 | 3;
@@ -57,6 +69,8 @@ export interface CaseClue {
   isRedHerring: boolean;
   innocentExplanation: string;
   culpritConnection: string;
+  decisive?: boolean;
+  misleadsSuspectId?: string;
 }
 
 export interface CaseSolution {
@@ -108,7 +122,9 @@ export interface GeneratedCase {
   difficulty: DifficultyProfile;
   suspects: CaseSuspect[];
   clues: CaseClue[];
-  contradictions: string[];
+  contradictions: CaseContradiction[];
+  keyClueId?: string;
+  difficultyTag?: 'interrogation_required' | 'clue_deducible';
   discussionPrompts: string[];
   solution: CaseSolution;
   historicalMeta?: CaseHistoricalMeta;
@@ -122,7 +138,7 @@ export type PublicCaseSuspect = Omit<
 
 export type PublicCaseClue = Omit<
   CaseClue,
-  'isRedHerring' | 'innocentExplanation' | 'culpritConnection'
+  'isRedHerring' | 'innocentExplanation' | 'culpritConnection' | 'decisive' | 'misleadsSuspectId'
 >;
 
 export interface PublicCaseData {
@@ -136,6 +152,7 @@ export interface PublicCaseData {
   incidentSummary: string;
   suspectCount: number;
   difficulty: DifficultyProfile;
+  difficultyTag?: 'interrogation_required' | 'clue_deducible';
   suspects: PublicCaseSuspect[];
   clues: PublicCaseClue[];
   discussionPrompts: string[];
@@ -161,7 +178,8 @@ export interface CaseRevealPayload {
   solution: CaseSolution;
   trickId: string;
   trickName: string;
-  contradictions: string[];
+  contradictions: CaseContradiction[];
+  keyClueId?: string;
   historicalMeta?: CaseHistoricalMeta;
   verifierConclusion: string;
   suspectsReveal: CaseSuspectReveal[];
@@ -175,7 +193,7 @@ export type ClientCaseClue = PublicCaseClue &
   Partial<
     Pick<
       CaseClue,
-      'isRedHerring' | 'innocentExplanation' | 'culpritConnection'
+      'isRedHerring' | 'innocentExplanation' | 'culpritConnection' | 'decisive' | 'misleadsSuspectId'
     >
   >;
 
@@ -184,7 +202,8 @@ export interface ClientCaseData extends Omit<PublicCaseData, 'suspects' | 'clues
   clues: ClientCaseClue[];
   trickId?: string;
   trickName?: string;
-  contradictions?: string[];
+  contradictions?: CaseContradiction[];
+  keyClueId?: string;
   solution?: CaseSolution;
   historicalMeta?: CaseHistoricalMeta;
 }
@@ -192,6 +211,10 @@ export interface ClientCaseData extends Omit<PublicCaseData, 'suspects' | 'clues
 export interface CaseVerificationResult {
   passed: boolean;
   predictedCulpritId: string | null;
+  decisiveClueIds: string[];
+  requiresInterrogation: boolean;
+  contradictionReachable: boolean;
+  innocentEquallyImplicatedIds: string[];
   hasContradiction: boolean;
   multiplePossibleCulprits: boolean;
   reasoning: string;

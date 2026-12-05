@@ -80,6 +80,7 @@ import {
   createInitialInterrogationState,
   createInitialInvestigationProgress,
   createInitialRoomState,
+  extendInterrogationBudget,
   getCurrentTurnPlayer,
   getRawTurnSlotPlayer,
   handlePeerDisconnect,
@@ -1404,6 +1405,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     suspectExpression: AvatarExpression;
     mode: InterrogationReplyMode;
     expectedTurnIndex?: number;
+    contradictionId?: string;
   }) => {
     const current = roomRef.current;
     if (!current) return;
@@ -1573,6 +1575,48 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             senderId: activeProf.id,
           });
         }
+      }
+    }
+  };
+
+  const handleExtendInterrogation = async () => {
+    const current = roomRef.current;
+    if (!current || !isHost) return;
+
+    if (current.settings.mode === 'single_phone') {
+      setRoom((prev) => (prev ? extendInterrogationBudget(prev, 2, 2) : prev));
+      return;
+    }
+
+    const activeToken = roomTokenRef.current;
+    const res = await fetch('/api/rooms', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+      },
+      body: JSON.stringify({
+        action: 'extend_interrogation',
+        code: current.code,
+        roomToken: activeToken,
+      }),
+    });
+    const payload = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      serverNow?: number;
+      room?: RoomState;
+    } | null;
+    syncServerClock(payload?.serverNow);
+    if (res.ok && payload?.ok && payload.room) {
+      const serverRoom = payload.room;
+      handleSyncServerRoom(serverRoom);
+      const activeProf = profileRef.current;
+      if (activeProf && serverRoom.hostId === activeProf.id) {
+        void transportRef.current?.send({
+          type: 'room:state',
+          room: serverRoom,
+          senderId: activeProf.id,
+        });
       }
     }
   };
@@ -2329,6 +2373,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onSyncServerRoom={handleSyncServerRoom}
           onRecordExchange={handleRecordExchange}
           onSkipTurn={handleSkipTurn}
+          onExtendInterrogation={handleExtendInterrogation}
           onViewBriefing={handleViewBriefingFromInterrogation}
           onUnlockNextClueRound={handleUnlockNextClueRound}
           onHintConfirmed={handleHintConfirmed}

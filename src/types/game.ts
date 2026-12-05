@@ -219,6 +219,7 @@ export interface InterrogationMessage {
   answer: string;
   suspectExpression: AvatarExpression;
   mode: InterrogationReplyMode;
+  contradictionId?: string;
   createdAt: number;
 }
 
@@ -226,6 +227,9 @@ export interface InterrogationState {
   turnIndex: number;
   roundNumber: number;
   turnOrder: string[];
+  questionBudget?: number;
+  questionsUsed?: number;
+  foundContradictionIds?: string[];
   messages: InterrogationMessage[];
   suspectExpressions: Record<string, AvatarExpression>;
   refusingSuspectIds: string[];

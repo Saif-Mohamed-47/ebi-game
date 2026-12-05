@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { formatContradictionText } from '@/lib/cases/case-shape';
 import { getArabicPointsLabelOnly } from '@/lib/format-arabic';
 import { computeGameScoreSummary } from '@/lib/scoring/scoring';
 import { generateResultShareCardPng } from '@/lib/share/result-card-canvas';
@@ -339,8 +340,10 @@ export const StagedRevealPanel: React.FC<StagedRevealPanelProps> = ({
                 التناقضات اللي فضحت الجاني:
               </div>
               <ul className="space-y-1 text-slate-200">
-                {caseData.contradictions.map((c) => (
-                  <li key={c}>• {c}</li>
+                {caseData.contradictions.map((c, idx) => (
+                  <li key={typeof c === 'string' ? c : c.id || idx}>
+                    • {typeof c === 'string' ? c : formatContradictionText(c)}
+                  </li>
                 ))}
               </ul>
             </div>

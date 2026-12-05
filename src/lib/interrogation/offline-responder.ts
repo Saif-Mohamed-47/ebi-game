@@ -1,3 +1,7 @@
+import {
+  detectProbeMatch,
+  normalizeArabicText,
+} from '@/lib/text/arabic-normalize';
 import type { CaseClue, CaseSuspect, GeneratedCase } from '@/types/cases';
 import type { AvatarExpression, InterrogationMessage } from '@/types/game';
 
@@ -5,6 +9,8 @@ export interface OfflineReplyResult {
   answer: string;
   expression: AvatarExpression;
   topic: QuestionTopic;
+  slipped?: boolean;
+  contradictionId?: string;
 }
 
 export type QuestionTopic =
@@ -81,16 +87,6 @@ function getPersonalityFlavor(
           : 'أنا ملتزم بالحقائق المثبتة فقط ومفيش حاجة تدينني.',
       };
   }
-}
-
-function normalizeArabicText(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[أإآ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .trim();
 }
 
 const AR_STOP_WORDS = new Set([
@@ -333,34 +329,18 @@ export function detectQuestionTopic(
   return 'general';
 }
 
-function isQuestionPressured(
-  question: string,
-  topic: QuestionTopic,
-  historyForSuspect: InterrogationMessage[],
-): boolean {
-  const q = normalizeArabicText(question);
-  const explicitPressure =
-    /(تناقض|متناقض|بتكدب|كداب|كدبت|تفسر ازاي|غلطت|اتلخبط|مش منطقي|دليل ضدك|اعترف|مخبي|الحقيقه)/.test(
-      q,
-    );
-  return (
-    topic === 'secret_pressure' ||
-    explicitPressure ||
-    historyForSuspect.length >= 1
-  );
-}
-
-/**
- * Generates an in-character, 1st-person Egyptian Arabic reply when running in
- * Simplified Offline Mode (`offline_scripted`), routing cleanly by question topic,
- * shaping tone by suspect personality, handling unclear gibberish naturally,
- * and letting ONLY the culprit stumble on a subtle detail when explicitly pressured.
- */
 export function generateOfflineSuspectReply(params: {
   caseData: GeneratedCase;
   suspect: CaseSuspect;
   question: string;
   historyForSuspect: InterrogationMessage[];
+  statementLedger?: Array<{
+    suspectId: string;
+    turnNumber: number;
+    question: string;
+    answer: string;
+  }>;
+  foundContradictionIds?: string[];
 }): OfflineReplyResult {
   const { caseData, suspect, question, historyForSuspect } = params;
   const topic = detectQuestionTopic(question, suspect, caseData);
@@ -373,10 +353,6 @@ export function generateOfflineSuspectReply(params: {
   const honestWord = fem ? 'صريحة' : 'صريح';
   const innocentWord = fem ? 'بريئة' : 'بريء';
   const sureWord = fem ? 'متأكدة' : 'متأكد';
-  const pressured = isQuestionPressured(question, topic, historyForSuspect);
-  const alreadySlipped = historyForSuspect.some(
-    (m) => m.suspectExpression === 'nervous',
-  );
 
   const historicalPrefix =
     caseData.category === 'real_old'
@@ -423,22 +399,34 @@ export function generateOfflineSuspectReply(params: {
   }
 
   if (suspect.isCulprit) {
-    // Culprit trips subtly on ONE minor detail only under pressure (and doesn't confess)
-    if (pressured && !alreadySlipped) {
-      if (topic === 'alibi_time') {
+    // Culprit only slips on structured probeQuestionB after probeQuestionA (or legacy fallback pressure if no structured contradictions exist)
+    const foundSet = new Set(params.foundContradictionIds ?? []);
+    const ledger = (
+      params.statementLedger ??
+      historyForSuspect.map((m) => ({
+        suspectId: m.suspectId,
+        turnNumber: m.turnNumber,
+        question: m.question,
+        answer: m.answer,
+      }))
+    ).filter((e) => e.suspectId === suspect.id);
+
+    for (const c of caseData.contradictions ?? []) {
+      if (typeof c === 'string') continue;
+      if (c.suspectId !== suspect.id || foundSet.has(c.id)) continue;
+      if (!c.probeQuestionA?.trim() || !c.probeQuestionB?.trim()) continue;
+      const askedA = ledger.some((e) => detectProbeMatch(e.question, c.probeQuestionA));
+      if (askedA && detectProbeMatch(question, c.probeQuestionB)) {
+        const refClue = caseData.clues.find((cl) => cl.id === c.refutingClueId);
+        const detail = c.claimB?.trim() || c.claimA?.trim();
         return {
-          answer: `${flavor.opener} ما أنا وضحت إني ${suspect.alibi}، وبلاش تمسكوا في فرق 10 دقايق أو لخبطة ساعة الزحمة، الجو وقتها كان متلخبط ومحدش كان باصص في الساعة بالمللي.`,
+          answer: `${flavor.opener} استنى لحظة... ${detail ? `بصراحة اتلخبطت في النقطة دي: ${detail}` : 'أنا اتلخبطت في التوقيت شوية'}${refClue ? ` (عكس "${refClue.title}")` : ''}، بس ده مش معناه إني عملت حاجة! ${flavor.defensive}`,
           expression: 'nervous',
           topic,
+          slipped: true,
+          contradictionId: c.id,
         };
       }
-      const matchingClue =
-        findMatchingClue(question, caseData.clues) ?? caseData.clues[0];
-      return {
-        answer: `${flavor.opener} استنى لحظة... ${matchingClue ? `بخصوص "${matchingClue.title}"` : 'بخصوص التوقيت'}، أنا ممكن أكون عدّيت دقيقة قريبة من الممر بالغلط، بس ده مش معناه إني عملت حاجة! ${flavor.defensive}`,
-        expression: 'nervous',
-        topic,
-      };
     }
 
     switch (topic) {
@@ -451,8 +439,8 @@ export function generateOfflineSuspectReply(params: {
           };
         }
         return {
-          answer: `ما أنا وضحت قبل كده إني ${suspect.alibi}! وبلاش تمسكوا في فرق دقيقة ولا لخبطة ساعة الزحمة.`,
-          expression: 'nervous',
+          answer: `ما أنا وضحت قبل كده إني ${suspect.alibi}! كلامي ثابت ومش هغيره مهما عدت السؤال.`,
+          expression: 'confident',
           topic,
         };
 
@@ -475,7 +463,7 @@ export function generateOfflineSuspectReply(params: {
           findMatchingClue(question, caseData.clues) ?? caseData.clues[0];
         return {
           answer: `${historicalPrefix}بخصوص "${matchingClue?.title ?? 'الدليل ده'}": ${matchingClue?.innocentExplanation ?? 'ده أثر عادي ملوش علاقة بيا'}. ليه مركزين معايا وسايبين باقي الموجودين؟`,
-          expression: alreadySlipped ? 'nervous' : 'confident',
+          expression: 'confident',
           topic,
         };
       }
@@ -513,7 +501,7 @@ export function generateOfflineSuspectReply(params: {
       case 'secret_pressure':
         return {
           answer: `${flavor.defensive} أنا مش مخبي حاجة ليها علاقة بالجريمة، ومش هسمح لحد يربط كلام عادي باللي حصل!`,
-          expression: 'nervous',
+          expression: 'confident',
           topic,
         };
 

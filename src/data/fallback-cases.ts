@@ -1,4 +1,5 @@
 import { computeDifficultyProfile, clampSuspectCount } from '@/lib/difficulty';
+import { normalizeCaseShape } from '@/lib/cases/case-shape';
 import { createSeededRng, generateSeededSuspectAvatar } from '@/lib/cases/case-validator';
 import type {
   CaseClue,
@@ -2771,7 +2772,7 @@ export function buildFallbackCase(params: {
     ),
   };
 
-  return {
+  return normalizeCaseShape({
     id: `${template.id}-${params.seed}`,
     seed: params.seed,
     category: params.category,
@@ -2786,7 +2787,7 @@ export function buildFallbackCase(params: {
     difficulty,
     suspects,
     clues: scaledClues,
-    contradictions,
+    contradictions: contradictions as unknown as GeneratedCase['contradictions'],
     discussionPrompts,
     solution,
     historicalMeta:
@@ -2804,5 +2805,5 @@ export function buildFallbackCase(params: {
       fallbackReason: params.fallbackReason,
       generatedAt: Date.now(),
     },
-  };
+  });
 }

@@ -90,6 +90,24 @@ describe('Phase 4 gradual clue unlocking and discussion room', () => {
       1200,
     );
     expect(room.interrogation?.roundNumber).toBe(2);
+    expect(room.investigation?.unlockedClueRound).toBe(1);
+
+    // 3rd question reaches ceil(6 * 0.45) = 3 -> unlocks clue round 2
+    room = recordInterrogationExchange(
+      room,
+      {
+        playerId: 'p1',
+        playerName: 'كريم',
+        playerAvatar: DEFAULT_AVATAR_CONFIG,
+        suspectId: caseData.suspects[0].id,
+        suspectName: caseData.suspects[0].name,
+        question: 'ومين شافك؟',
+        answer: 'محدش.',
+        suspectExpression: 'neutral',
+        mode: 'offline_scripted',
+      },
+      1250,
+    );
     expect(room.investigation?.unlockedClueRound).toBe(2);
 
     // Host manually unlocks round 3

@@ -1,4 +1,8 @@
-import { clampSuspectCount, DEFAULT_SUSPECTS } from '@/lib/difficulty';
+import {
+  clampSuspectCount,
+  computeInterrogationBudget,
+  DEFAULT_SUSPECTS,
+} from '@/lib/difficulty';
 import { generateCaseSeed, generateId, normalizeRoomCode } from '@/lib/room-code';
 import type {
   AvatarConfig,
@@ -326,18 +330,103 @@ export function addLocalPassAndPlayPlayer(
 export function createInitialInterrogationState(
   suspectIds: string[],
   playerIds: string[] = [],
+  questionBudget?: number,
 ): InterrogationState {
   const suspectExpressions: Record<string, AvatarExpression> = {};
   for (const id of suspectIds) {
     suspectExpressions[id] = 'neutral';
   }
+  const budget =
+    questionBudget ??
+    computeInterrogationBudget({
+      playerCount: Math.max(1, playerIds.length),
+      suspectCount: Math.max(3, suspectIds.length),
+    });
   return {
     turnIndex: 0,
     roundNumber: 1,
     turnOrder: [...playerIds],
+    questionBudget: budget,
+    questionsUsed: 0,
+    foundContradictionIds: [],
     messages: [],
     suspectExpressions,
     refusingSuspectIds: [],
+  };
+}
+
+export function computeClueUnlock(params: {
+  questionsUsed: number;
+  questionBudget: number;
+  foundContradictions: number;
+}): 1 | 2 | 3 {
+  const budget = Math.max(6, params.questionBudget || 6);
+  if (
+    params.foundContradictions >= 2 ||
+    params.questionsUsed >= Math.ceil(budget * 0.8)
+  ) {
+    return 3;
+  }
+  if (
+    params.foundContradictions >= 1 ||
+    params.questionsUsed >= Math.ceil(budget * 0.45)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+export function getInterrogationBudgetStatus(room: RoomState): {
+  budget: number;
+  used: number;
+  remaining: number;
+  canAskMore: boolean;
+} {
+  const fallbackBudget = computeInterrogationBudget({
+    playerCount: Math.max(1, room.players.length),
+    suspectCount: room.activeCase?.suspects.length ?? room.settings.suspectCount,
+  });
+  const budget = room.interrogation?.questionBudget ?? fallbackBudget;
+  const used =
+    room.interrogation?.questionsUsed ??
+    room.interrogation?.messages.length ??
+    0;
+  const remaining = Math.max(0, budget - used);
+  return {
+    budget,
+    used,
+    remaining,
+    canAskMore: remaining > 0,
+  };
+}
+
+export function extendInterrogationBudget(
+  room: RoomState,
+  extraTurns: number = 2,
+  penaltyPoints: number = 2,
+  now: number = Date.now(),
+): RoomState {
+  const current =
+    room.interrogation ??
+    createInitialInterrogationState(
+      (room.activeCase?.suspects ?? []).map((s) => s.id),
+      room.players.map((p) => p.id),
+    );
+  const currentStatus = getInterrogationBudgetStatus(room);
+  const currentInv =
+    room.investigation ??
+    createInitialInvestigationProgress(room.settings.discussionMinutes);
+  return {
+    ...room,
+    interrogation: {
+      ...current,
+      questionBudget: currentStatus.budget + extraTurns,
+    },
+    investigation: {
+      ...currentInv,
+      roomPointsPenalty: currentInv.roomPointsPenalty + penaltyPoints,
+    },
+    updatedAt: now,
   };
 }
 
@@ -451,12 +540,33 @@ export function recordInterrogationExchange(
     createdAt: now,
   };
 
+  const nextQuestionsUsed =
+    (current.questionsUsed ?? current.messages.length) + 1;
+  const nextFoundIds =
+    exchange.contradictionId &&
+    !(current.foundContradictionIds ?? []).includes(exchange.contradictionId)
+      ? [...(current.foundContradictionIds ?? []), exchange.contradictionId]
+      : [...(current.foundContradictionIds ?? [])];
+
+  const budget =
+    current.questionBudget ??
+    computeInterrogationBudget({
+      playerCount: Math.max(1, room.players.length),
+      suspectCount:
+        room.activeCase?.suspects.length ?? room.settings.suspectCount,
+    });
+
   const currentInv =
     room.investigation ??
     createInitialInvestigationProgress(room.settings.discussionMinutes);
+  const computedRound = computeClueUnlock({
+    questionsUsed: nextQuestionsUsed,
+    questionBudget: budget,
+    foundContradictions: nextFoundIds.length,
+  });
   const autoUnlockedRound = Math.min(
     3,
-    Math.max(currentInv.unlockedClueRound, nextRound),
+    Math.max(currentInv.unlockedClueRound, computedRound),
   ) as 1 | 2 | 3;
 
   return {
@@ -466,6 +576,9 @@ export function recordInterrogationExchange(
       turnOrder: current.turnOrder && current.turnOrder.length > 0 ? current.turnOrder : order,
       turnIndex: nextTurnIndex,
       roundNumber: nextRound,
+      questionBudget: budget,
+      questionsUsed: nextQuestionsUsed,
+      foundContradictionIds: nextFoundIds,
       messages: [...current.messages, entry],
       suspectExpressions: {
         ...current.suspectExpressions,

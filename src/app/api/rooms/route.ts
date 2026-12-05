@@ -6,7 +6,9 @@ import {
   appendPlayerTheory,
   castPlayerVote,
   createInitialRoomState,
+  extendInterrogationBudget,
   getCurrentTurnPlayer,
+  getInterrogationBudgetStatus,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
   mergeTheoriesById,
@@ -262,6 +264,7 @@ interface RoomsPostBody {
     | 'append_theory'
     | 'record_exchange'
     | 'skip_turn'
+    | 'extend_interrogation'
     | 'start_voting'
     | 'cast_vote'
     | 'close_voting';
@@ -309,6 +312,7 @@ interface RoomsPostBody {
     answer?: string;
     suspectExpression?: AvatarExpression;
     mode?: InterrogationReplyMode;
+    contradictionId?: string;
   };
 }
 
@@ -1070,6 +1074,17 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
+      const budgetStatus = getInterrogationBudgetStatus(roomWithPresence);
+      if (!budgetStatus.canAskMore) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'ميزانية أسئلة الاستجواب خلصت — انزلوا لغرفة النقاش أو اطلبوا تمديد من المضيف.',
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
       const serverTurnIndex = roomWithPresence.interrogation?.turnIndex ?? 0;
       const isSinglePhoneHost =
         roomWithPresence.settings.mode === 'single_phone' && verified.isHost;
@@ -1184,6 +1199,9 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           answer: cleanAnswer,
           suspectExpression: validExpr,
           mode: validMode,
+          ...(body.exchange?.contradictionId?.trim()
+            ? { contradictionId: body.exchange.contradictionId.trim() }
+            : {}),
         },
         now,
       );
@@ -1196,6 +1214,57 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           lastTouched: now,
           votingStartedAt: latestEntry.votingStartedAt,
           votingClosed: latestEntry.votingClosed,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 5e) EXTEND INTERROGATION: host-only action granting +2 turns for -2 room points
+  if (String(body.action) === 'extend_interrogation') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified || !verified.isHost) {
+      return NextResponse.json(
+        { ok: false, error: 'المضيف فقط يقدر يمدد أسئلة الاستجواب.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          { ok: false, error: 'الغرفة غير موجودة أو انتهت صلاحيتها.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (verified.playerId !== latestEntry.room.hostId) {
+        return NextResponse.json(
+          { ok: false, error: 'المضيف فقط يقدر يمدد أسئلة الاستجواب.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const updated = recordPlayerPresence(
+        extendInterrogationBudget(latestEntry.room, 2, 2, now),
+        verified.playerId,
+        now,
+      );
+      await setStoredRoom(
+        code,
+        {
+          ...latestEntry,
+          room: updated,
+          lastTouched: now,
         },
         now,
       );
@@ -1284,6 +1353,57 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           lastTouched: now,
           votingStartedAt: latestEntry.votingStartedAt,
           votingClosed: latestEntry.votingClosed,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 5e) EXTEND INTERROGATION: host-only action granting +2 turns for -2 room points
+  if (String(body.action) === 'extend_interrogation') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified || !verified.isHost) {
+      return NextResponse.json(
+        { ok: false, error: 'المضيف فقط يقدر يمدد أسئلة الاستجواب.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          { ok: false, error: 'الغرفة غير موجودة أو انتهت صلاحيتها.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (verified.playerId !== latestEntry.room.hostId) {
+        return NextResponse.json(
+          { ok: false, error: 'المضيف فقط يقدر يمدد أسئلة الاستجواب.' },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const updated = recordPlayerPresence(
+        extendInterrogationBudget(latestEntry.room, 2, 2, now),
+        verified.playerId,
+        now,
+      );
+      await setStoredRoom(
+        code,
+        {
+          ...latestEntry,
+          room: updated,
+          lastTouched: now,
         },
         now,
       );

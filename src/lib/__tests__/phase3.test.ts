@@ -185,7 +185,7 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
         },
       ],
     });
-    expect(culpritSecondReply.expression).toBe('nervous');
+    expect(culpritSecondReply.expression).toBe('confident');
     expect(culpritSecondReply.answer).toContain(culprit.alibi);
     expect(culpritSecondReply.answer).not.toContain('أنا الجاني');
     expect(culpritSecondReply.answer).not.toContain('صريحة/صريح');

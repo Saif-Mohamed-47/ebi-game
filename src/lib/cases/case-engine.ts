@@ -14,6 +14,7 @@ import {
   EBI_CASE_SYSTEM_PROMPT,
   EBI_VERIFIER_SYSTEM_PROMPT,
 } from '@/lib/cases/case-prompts';
+import { normalizeCaseShape } from '@/lib/cases/case-shape';
 import {
   createSeededRng,
   generateSeededSuspectAvatar,
@@ -29,6 +30,7 @@ import {
 } from '@/lib/llm/provider';
 import type {
   CaseClue,
+  CaseContradiction,
   CaseSuspect,
   CaseVerificationResult,
   GeneratedCase,
@@ -63,10 +65,13 @@ interface RawAiCasePayload {
     title?: string;
     description?: string;
     isRedHerring?: boolean;
+    decisive?: boolean;
+    misleadsSuspectId?: string;
     innocentExplanation?: string;
     culpritConnection?: string;
   }>;
-  contradictions?: string[];
+  keyClueId?: string;
+  contradictions?: Array<string | Partial<CaseContradiction>>;
   discussionPrompts?: string[];
   commonMistakes?: string;
   solution?: {
@@ -82,6 +87,10 @@ interface RawAiCasePayload {
 
 interface RawVerifierPayload {
   culpritId?: string;
+  decisiveClueIds?: string[];
+  requiresInterrogation?: boolean;
+  contradictionReachable?: boolean;
+  innocentEquallyImplicatedIds?: string[];
   hasContradiction?: boolean;
   multiplePossibleCulprits?: boolean;
   reasoning?: string;
@@ -120,6 +129,10 @@ function normalizeClues(rawClues: RawAiCasePayload['clues']): CaseClue[] {
       title: c.title?.trim() || `دليل رقم ${idx + 1}`,
       description: c.description?.trim() || '',
       isRedHerring: Boolean(c.isRedHerring),
+      ...(c.decisive !== undefined ? { decisive: Boolean(c.decisive) } : {}),
+      ...(c.misleadsSuspectId?.trim()
+        ? { misleadsSuspectId: c.misleadsSuspectId.trim() }
+        : {}),
       innocentExplanation:
         c.innocentExplanation?.trim() || 'ممكن يتفسر بشكل بريء كصدفة عادية.',
       culpritConnection:
@@ -180,19 +193,51 @@ export async function verifyCaseWithAi(
   });
 
   const predictedCulpritId = data.culpritId?.trim() || null;
+  const decisiveClueIds = Array.isArray(data.decisiveClueIds)
+    ? data.decisiveClueIds.map((id) => String(id).trim()).filter(Boolean)
+    : [];
   const hasContradiction = Boolean(data.hasContradiction);
   const multiplePossibleCulprits = Boolean(data.multiplePossibleCulprits);
+  const innocentEquallyImplicatedIds = Array.isArray(
+    data.innocentEquallyImplicatedIds,
+  )
+    ? data.innocentEquallyImplicatedIds
+        .map((id) => String(id).trim())
+        .filter(Boolean)
+    : [];
+  const requiresInterrogation =
+    typeof data.requiresInterrogation === 'boolean'
+      ? data.requiresInterrogation
+      : candidate.difficultyTag === 'clue_deducible';
+  const contradictionReachable =
+    typeof data.contradictionReachable === 'boolean'
+      ? data.contradictionReachable
+      : true;
   const reasoning = data.reasoning?.trim() || 'تم فحص التناسق المنطقي للأدلة.';
+
+  const keyClueId = candidate.keyClueId?.trim() ?? '';
+  const keyClueMatched =
+    candidate.difficultyTag === 'clue_deducible' && decisiveClueIds.length === 0
+      ? true
+      : Boolean(keyClueId && decisiveClueIds.includes(keyClueId));
 
   const passed =
     Boolean(predictedCulpritId) &&
     predictedCulpritId === candidate.solution.culpritId &&
+    keyClueMatched &&
     !hasContradiction &&
-    !multiplePossibleCulprits;
+    !multiplePossibleCulprits &&
+    innocentEquallyImplicatedIds.length === 0 &&
+    (candidate.suspectCount < 5 || requiresInterrogation === true) &&
+    contradictionReachable !== false;
 
   return {
     passed,
     predictedCulpritId,
+    decisiveClueIds,
+    requiresInterrogation,
+    contradictionReachable,
+    innocentEquallyImplicatedIds,
     hasContradiction,
     multiplePossibleCulprits,
     reasoning,
@@ -680,7 +725,7 @@ export function adaptHistoricalCaseOffline(params: {
     rng,
   });
 
-  return {
+  return normalizeCaseShape({
     id: `HIST-${params.record.id}-${params.seed}`,
     seed: params.seed,
     category: 'real_old',
@@ -698,7 +743,7 @@ export function adaptHistoricalCaseOffline(params: {
     contradictions: [
       `مراجعة التوقيت في ${culpritAlibiTemplate.locationLabel} كشفت غياب فترة حرجة لم يذكرها صاحبها في كلامه الأول.`,
       `حجة الغياب في الواقعة ما صمدتش قدام تطابق السجلات والمشاهدات الموثّقة في ملف عام ${params.record.year}.`,
-    ],
+    ] as unknown as GeneratedCase['contradictions'],
     discussionPrompts: [
       'إيه التناقض الزمني اللي كشفته شهادة الشهود مقارنة بحجة غياب المشتبه فيهم؟',
       'مين كان عنده فرصة حقيقية يسيب مكانه المعلن في نص السهرة؟',
@@ -733,7 +778,7 @@ export function adaptHistoricalCaseOffline(params: {
       fallbackReason: params.fallbackReason,
       generatedAt: Date.now(),
     },
-  };
+  });
 }
 
 export interface GenerateCaseParams {
@@ -868,7 +913,7 @@ export async function generateOrLoadCase(
         }
       }
 
-      const adapted: GeneratedCase = {
+      const adapted = normalizeCaseShape({
         id: `HIST-${chosenRecord.id}-${cleanSeed}`,
         seed: cleanSeed,
         category: 'real_old',
@@ -883,9 +928,9 @@ export async function generateOrLoadCase(
         difficulty,
         suspects,
         clues: mergedClues.length > 0 ? mergedClues : offlineBaseline.clues,
-        contradictions: data.contradictions?.length
+        contradictions: (data.contradictions?.length
           ? data.contradictions
-          : ['تعارض حجة الغياب مع الأدلة الأرشيفية.'],
+          : ['تعارض حجة الغياب مع الأدلة الأرشيفية.']) as unknown as GeneratedCase['contradictions'],
         discussionPrompts: data.discussionPrompts?.length
           ? data.discussionPrompts
           : ['مين كان عنده فرصة؟', 'إيه الدليل الأهم؟'],
@@ -912,7 +957,7 @@ export async function generateOrLoadCase(
           cached: false,
           generatedAt: Date.now(),
         },
-      };
+      });
 
       const structural = validateGeneratedCaseStructure(adapted, suspectCount);
       if (structural.valid) {
@@ -1008,7 +1053,7 @@ export async function generateOrLoadCase(
         systemPrompt: EBI_CASE_SYSTEM_PROMPT,
         userPrompt,
         temperature: 0.7,
-        maxTokens: suspectCount >= 8 ? 8192 : 6144,
+        maxTokens: suspectCount >= 8 ? 9728 : 7680,
         timeoutMs: 20_000,
         maxRetries: 1,
       });
@@ -1017,7 +1062,7 @@ export async function generateOrLoadCase(
       const clues = normalizeClues(data.clues);
       const culprit = suspects.find((s) => s.isCulprit);
 
-      const candidate: GeneratedCase = {
+      const candidate = normalizeCaseShape({
         id: `AI-${params.category.toUpperCase()}-${cleanSeed}`,
         seed: cleanSeed,
         category: params.category,
@@ -1037,7 +1082,8 @@ export async function generateOrLoadCase(
         difficulty,
         suspects,
         clues,
-        contradictions: data.contradictions ?? [],
+        keyClueId: data.keyClueId?.trim(),
+        contradictions: (data.contradictions ?? []) as unknown as GeneratedCase['contradictions'],
         discussionPrompts: data.discussionPrompts?.length
           ? data.discussionPrompts
           : ['مين كان عنده فرصة؟', 'مين كان ليه دافع؟', 'إيه اللي ما يتفسرش؟'],
@@ -1065,7 +1111,7 @@ export async function generateOrLoadCase(
           cached: false,
           generatedAt: Date.now(),
         },
-      };
+      });
 
       // Step 1: Structural & Safety Validation
       const structural = validateGeneratedCaseStructure(candidate, suspectCount);
@@ -1078,9 +1124,24 @@ export async function generateOrLoadCase(
         continue;
       }
 
-      // Step 2: Independent AI Logic Verification (Band 6)
+      // Step 2: Independent AI Logic Verification (Band 6) + Relaxation Ladder
       const verification = await verifyCaseWithAi(candidate, llmCaller);
       if (!verification.passed) {
+        const onlyInterrogationFailure =
+          verification.predictedCulpritId === candidate.solution.culpritId &&
+          !verification.hasContradiction &&
+          !verification.multiplePossibleCulprits &&
+          verification.innocentEquallyImplicatedIds.length === 0 &&
+          (!verification.requiresInterrogation || !verification.contradictionReachable);
+
+        if (attempt === MAX_GENERATION_ATTEMPTS && onlyInterrogationFailure) {
+          candidate.difficultyTag = 'clue_deducible';
+          candidate.generationMeta.verifiedByAi = true;
+          candidate.generationMeta.verifierConclusion = verification.reasoning;
+          setCachedCase(cacheKey, candidate);
+          return candidate;
+        }
+
         retryFeedback = `المراجع المنطقي استنتج الجاني (${verification.predictedCulpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). التناقض=${verification.hasContradiction}، تعدد الجناة=${verification.multiplePossibleCulprits}. السبب: ${verification.reasoning}`;
         console.warn(
           `[EBI CaseGen] verifier rejected category=${params.category} attempt=${attempt}: predicted=${verification.predictedCulpritId} expected=${candidate.solution.culpritId} reason=${verification.reasoning}`,

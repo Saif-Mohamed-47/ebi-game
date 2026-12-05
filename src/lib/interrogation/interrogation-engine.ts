@@ -14,7 +14,12 @@ import {
   containsMixedArabicLatinWord,
   sanitizeCorruptedAiText,
 } from '@/lib/security/text-sanitize';
-import type { CaseSuspect, GeneratedCase } from '@/types/cases';
+import {
+  detectProbeMatch,
+  normalizeArabicText,
+  tokenizeArabicWords,
+} from '@/lib/text/arabic-normalize';
+import type { CaseContradiction, CaseSuspect, GeneratedCase } from '@/types/cases';
 import type {
   AvatarExpression,
   InterrogationMessage,
@@ -47,6 +52,8 @@ interface CachedReply {
   answer: string;
   expression: AvatarExpression;
   mode: InterrogationReplyMode;
+  slipped?: boolean;
+  contradictionId?: string;
   expiresAt: number;
 }
 
@@ -127,6 +134,9 @@ function breaksCharacterSolution(
     'culpritname',
     'telltaleflaw',
     'howitwasdone',
+    'probequestiona',
+    'probequestionb',
+    'refutingclueid',
     'قواعد الجاني',
     'قواعد البريء',
     'قواعد أمان صارمة',
@@ -136,6 +146,16 @@ function breaksCharacterSolution(
   ];
   if (systemLeakPatterns.some((term) => lower.includes(term))) {
     return true;
+  }
+
+  for (const c of caseData.contradictions ?? []) {
+    if (typeof c === 'string') continue;
+    for (const literal of [c.probeQuestionA, c.probeQuestionB, c.refutingClueId]) {
+      const trimmed = literal?.trim();
+      if (trimmed && trimmed.length >= 6 && answer.includes(trimmed)) {
+        return true;
+      }
+    }
   }
 
   // Innocent suspects must never recite the culprit solution text
@@ -175,12 +195,22 @@ function breaksCharacterSolution(
   return confessionPatterns.some((phrase) => answer.includes(phrase));
 }
 
+export interface StatementLedgerEntry {
+  suspectId: string;
+  turnNumber: number;
+  question: string;
+  answer: string;
+}
+
 export interface InterrogateSuspectParams {
   caseData: GeneratedCase;
   suspectId: string;
   playerName: string;
   question: string;
   historyForSuspect: InterrogationMessage[];
+  unlockedClueRound?: 1 | 2 | 3;
+  statementLedger?: StatementLedgerEntry[];
+  foundContradictionIds?: string[];
   refusingSuspectIds?: string[];
   clientKey?: string;
   forceOffline?: boolean;
@@ -192,6 +222,79 @@ export interface InterrogateSuspectResult {
   expression: AvatarExpression;
   mode: InterrogationReplyMode;
   refused: boolean;
+  slipped?: boolean;
+  contradictionId?: string;
+}
+
+export function resolveCulpritSlip(params: {
+  caseData: GeneratedCase;
+  suspect: CaseSuspect;
+  question: string;
+  statementLedger?: StatementLedgerEntry[];
+  foundContradictionIds?: string[];
+}): { shouldSlip: boolean; contradictionId?: string; contradiction?: CaseContradiction } {
+  if (!params.suspect.isCulprit) {
+    return { shouldSlip: false };
+  }
+
+  const foundSet = new Set(params.foundContradictionIds ?? []);
+  const ledgerForSuspect = (params.statementLedger ?? []).filter(
+    (entry) => entry.suspectId === params.suspect.id,
+  );
+  if (ledgerForSuspect.length === 0) {
+    return { shouldSlip: false };
+  }
+
+  for (const c of params.caseData.contradictions ?? []) {
+    if (typeof c === 'string') continue;
+    if (c.suspectId !== params.suspect.id) continue;
+    if (foundSet.has(c.id)) continue;
+    if (!c.probeQuestionA?.trim() || !c.probeQuestionB?.trim()) continue;
+
+    const askedA = ledgerForSuspect.some((entry) =>
+      detectProbeMatch(entry.question, c.probeQuestionA),
+    );
+    if (!askedA) continue;
+
+    if (detectProbeMatch(params.question, c.probeQuestionB)) {
+      return {
+        shouldSlip: true,
+        contradictionId: c.id,
+        contradiction: c,
+      };
+    }
+  }
+
+  return { shouldSlip: false };
+}
+
+function questionTouchesSecret(question: string, secret: string): boolean {
+  const secretTokens = Array.from(new Set(tokenizeArabicWords(secret)));
+  if (secretTokens.length === 0) return false;
+  const normQ = normalizeArabicText(question);
+  const qTokens = new Set(tokenizeArabicWords(question));
+  let hits = 0;
+  for (const st of secretTokens) {
+    if (qTokens.has(st) || normQ.includes(st)) {
+      hits += 1;
+    }
+  }
+  return hits / secretTokens.length >= 0.5;
+}
+
+function buildScriptedSlipAnswer(
+  caseData: GeneratedCase,
+  contradiction: CaseContradiction,
+): string {
+  const clue = caseData.clues.find((c) => c.id === contradiction.refutingClueId);
+  const claimDetail = contradiction.claimB?.trim() || contradiction.claimA?.trim();
+  if (clue && claimDetail) {
+    return `استنى لحظة... بصراحة أنا اتلخبطت في التفصيلة دي: ${claimDetail} — ومش فاهم إزاي ده جاي عكس "${clue.title}"!`;
+  }
+  if (claimDetail) {
+    return `استنى لحظة... كلامي ما كانش مظبوط أوي في النقطة دي: ${claimDetail}.`;
+  }
+  return 'استنى لحظة... أنا اتلخبطت في التوقيت شوية، بس ده مش معناه إني عملت حاجة!';
 }
 
 export async function interrogateSuspect(
@@ -230,7 +333,25 @@ export async function interrogateSuspect(
     };
   }
 
-  const cacheKey = `${params.caseData.id}::${suspect.id}::${params.historyForSuspect.length}::${cleanQuestion}`;
+  const effectiveLedger: StatementLedgerEntry[] =
+    params.statementLedger ??
+    params.historyForSuspect.map((m) => ({
+      suspectId: m.suspectId,
+      turnNumber: m.turnNumber,
+      question: m.question,
+      answer: m.answer,
+    }));
+
+  const slipResolution = resolveCulpritSlip({
+    caseData: params.caseData,
+    suspect,
+    question: cleanQuestion,
+    statementLedger: effectiveLedger,
+    foundContradictionIds: params.foundContradictionIds,
+  });
+
+  const unlockedRound = params.unlockedClueRound ?? 3;
+  const cacheKey = `${params.caseData.id}::${suspect.id}::r${unlockedRound}::l${effectiveLedger.length}::f${(params.foundContradictionIds ?? []).length}::${cleanQuestion}`;
   const now = Date.now();
   const cached = replyCache.get(cacheKey);
   if (cached && now < cached.expiresAt && !params.forceOffline) {
@@ -239,6 +360,8 @@ export async function interrogateSuspect(
       expression: cached.expression,
       mode: cached.mode,
       refused: false,
+      ...(cached.slipped ? { slipped: true } : {}),
+      ...(cached.contradictionId ? { contradictionId: cached.contradictionId } : {}),
     };
   }
 
@@ -257,11 +380,13 @@ export async function interrogateSuspect(
                   caseData: params.caseData,
                   suspect,
                   historyForSuspect: params.historyForSuspect,
+                  unlockedClueRound: unlockedRound,
                 })
               : `${buildInterrogationSystemPrompt({
                   caseData: params.caseData,
                   suspect,
                   historyForSuspect: params.historyForSuspect,
+                  unlockedClueRound: unlockedRound,
                 })}\nتحذير حاسم: أعد كتابة الرد باللغة العربية المصرية الصافية فقط، وممنوع تماماً خلط حروف إنجليزية جوه الكلمات العربية أو وضع نقط وسط الكلمة أو أي حروف صينية/روسية!`;
 
           const { data, provider } = await llmCaller<RawAiInterrogationReply>({
@@ -295,22 +420,55 @@ export async function interrogateSuspect(
             rawAnswer.length >= 6 &&
             !breaksCharacterSolution(rawAnswer, suspect, params.caseData)
           ) {
-            const expression = sanitizeExpression(data.expression);
+            let expression = sanitizeExpression(data.expression);
+            let finalAnswer = rawAnswer;
+            let slipped = false;
+            let contradictionId: string | undefined;
+
+            if (slipResolution.shouldSlip && slipResolution.contradiction) {
+              const claimB = slipResolution.contradiction.claimB?.trim() ?? '';
+              const refClue = params.caseData.clues.find(
+                (c) => c.id === slipResolution.contradiction?.refutingClueId,
+              );
+              const exposesContradiction =
+                (claimB.length >= 6 &&
+                  normalizeArabicText(finalAnswer).includes(
+                    normalizeArabicText(claimB).slice(0, 14),
+                  )) ||
+                (refClue && finalAnswer.includes(refClue.title));
+
+              if (!exposesContradiction) {
+                finalAnswer = buildScriptedSlipAnswer(
+                  params.caseData,
+                  slipResolution.contradiction,
+                );
+              }
+              expression = 'nervous';
+              slipped = true;
+              contradictionId = slipResolution.contradictionId;
+            } else if (!suspect.isCulprit && questionTouchesSecret(cleanQuestion, suspect.secret)) {
+              expression = 'nervous';
+            }
+
             const mode: InterrogationReplyMode =
               provider === 'groq' ? 'ai_groq' : 'ai_gemini';
 
             replyCache.set(cacheKey, {
-              answer: rawAnswer,
+              answer: finalAnswer,
               expression,
               mode,
+              ...(slipped ? { slipped: true } : {}),
+              ...(contradictionId ? { contradictionId } : {}),
               expiresAt: now + REPLY_CACHE_TTL_MS,
             });
 
             return {
-              answer: rawAnswer,
+              answer: finalAnswer,
               expression,
               mode,
               refused: false,
+              ...(slipped ? { slipped: true } : {}),
+              ...(contradictionId ? { contradictionId } : {}),
             };
           }
           break;
@@ -326,6 +484,8 @@ export async function interrogateSuspect(
     suspect,
     question: cleanQuestion,
     historyForSuspect: params.historyForSuspect,
+    statementLedger: effectiveLedger,
+    foundContradictionIds: params.foundContradictionIds,
   });
 
   return {
@@ -333,5 +493,7 @@ export async function interrogateSuspect(
     expression: offline.expression,
     mode: 'offline_scripted',
     refused: false,
+    ...(offline.slipped ? { slipped: true } : {}),
+    ...(offline.contradictionId ? { contradictionId: offline.contradictionId } : {}),
   };
 }

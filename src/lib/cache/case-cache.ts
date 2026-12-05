@@ -1,3 +1,4 @@
+import { CASE_SCHEMA_VERSION } from '@/lib/cases/case-shape';
 import type { GeneratedCase } from '@/types/cases';
 import type { CaseCategory, EgyptianSetting } from '@/types/game';
 
@@ -18,7 +19,7 @@ export function buildCaseCacheKey(params: {
   suspectCount: number;
 }): string {
   const normalizedSeed = params.seed.trim().toUpperCase();
-  return `${normalizedSeed}::${params.category}::${params.egyptianSetting}::${params.suspectCount}`;
+  return `v${CASE_SCHEMA_VERSION}::${normalizedSeed}::${params.category}::${params.egyptianSetting}::${params.suspectCount}`;
 }
 
 export function getCachedCase(key: string, now: number = Date.now()): GeneratedCase | null {
