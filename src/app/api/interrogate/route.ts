@@ -4,6 +4,7 @@ import { interrogateSuspect } from '@/lib/interrogation/interrogation-engine';
 import {
   DUEL_QUESTION_BUDGET,
   computeDuelUnlockedClueRound,
+  ensureDuelPrivateState,
   evaluateDuelTimeoutLazily,
   resolveDuelStatus,
 } from '@/lib/duel/duel-engine';
@@ -111,14 +112,14 @@ export async function POST(req: NextRequest) {
     if (initialEntry && initialEntry.room.phase === 'duel') {
       return withRoomLock(roomCode, async () => {
         const rawEntry = await getStoredRoom(roomCode, now);
-        if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+        if (!rawEntry || !rawEntry.room.duel) {
           return NextResponse.json(
             { ok: false, error: 'تحدي 1vs1 غير نشط.' },
             { status: 404 },
           );
         }
-
-        const evaluated = evaluateDuelTimeoutLazily(rawEntry, now);
+        const ensured = ensureDuelPrivateState(rawEntry, now);
+        const evaluated = evaluateDuelTimeoutLazily(ensured.entry, now);
         if (evaluated.room.duel!.status === 'finished') {
           await setStoredRoom(roomCode, evaluated, now);
           return NextResponse.json(

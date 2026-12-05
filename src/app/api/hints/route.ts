@@ -6,9 +6,15 @@ import {
 import { checkAndConsumeInterrogationQuota } from '@/lib/interrogation/interrogation-engine';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
+  applyConfirmedHintToRoom,
+  createInitialInvestigationProgress,
+} from '@/lib/room-state';
+import {
   createMissingSessionSecretResponse,
   parseJsonBodySafe,
 } from '@/lib/security/http';
+import { withRoomLock } from '@/lib/security/room-lock';
+import { getStoredRoom, setStoredRoom } from '@/lib/security/room-store';
 import {
   checkApiRateLimit,
   createRateLimitErrorResponse,
@@ -93,36 +99,89 @@ export async function POST(req: NextRequest) {
     if (body.action === 'preview') {
       const tier: HintTier =
         body.tier === 3 ? 3 : body.tier === 2 ? 2 : 1;
+      const stored = await getStoredRoom(roomCode);
+      const isSinglePhoneHost =
+        stored?.room.settings.mode === 'single_phone' && session.isHost;
+      const effectiveRequesterId =
+        isSinglePhoneHost && body.requestingPlayerId
+          ? body.requestingPlayerId
+          : stored
+            ? session.playerId
+            : (body.requestingPlayerId ?? session.playerId);
+
       const offer = buildHintPreviewOffer({
         caseData: fullCase,
         tier,
-        players: body.players ?? [],
-        investigation: body.investigation ?? {
-          unlockedClueRound: 1,
-          lostClueIds: [],
-          revealedHints: [],
-          roomPointsPenalty: 0,
-          blockedVoterIds: [],
-          discussionDurationSeconds: 180,
-          theories: [],
-        },
-        refusingSuspectIds: body.refusingSuspectIds ?? [],
-        requestingPlayerId: body.requestingPlayerId ?? 'host',
+        players: stored ? stored.room.players : (body.players ?? []),
+        investigation: stored
+          ? (stored.room.investigation ??
+            createInitialInvestigationProgress(
+              stored.room.settings.discussionMinutes,
+            ))
+          : (body.investigation ??
+            createInitialInvestigationProgress(3)),
+        refusingSuspectIds: stored
+          ? (stored.room.interrogation?.refusingSuspectIds ?? [])
+          : (body.refusingSuspectIds ?? []),
+        requestingPlayerId: effectiveRequesterId,
       });
       return NextResponse.json({ ok: true, offer });
     }
 
     if (body.action === 'confirm' && body.offer) {
       const quota = checkAndConsumeInterrogationQuota(`hint:${clientKey}`);
+      const preStored = await getStoredRoom(roomCode);
+      const isSinglePhoneHost =
+        preStored?.room.settings.mode === 'single_phone' && session.isHost;
+      const effectiveRequesterId =
+        isSinglePhoneHost && body.requestingPlayerId
+          ? body.requestingPlayerId
+          : preStored
+            ? session.playerId
+            : (body.requestingPlayerId ?? session.playerId);
+      const matchedPlayer = preStored?.room.players.find(
+        (p) => p.id === effectiveRequesterId,
+      );
+      const effectiveRequesterName =
+        matchedPlayer?.name ??
+        (isSinglePhoneHost ? body.requestingPlayerName : undefined) ??
+        body.requestingPlayerName ??
+        'محقق';
 
       const hint = await confirmAndGenerateHint({
         caseData: fullCase,
         offer: body.offer,
-        requestedByPlayerId: body.requestingPlayerId ?? 'host',
-        requestedByPlayerName: body.requestingPlayerName ?? 'محقق',
+        requestedByPlayerId: effectiveRequesterId,
+        requestedByPlayerName: effectiveRequesterName,
         forceOffline: Boolean(body.forceOffline) || !quota.allowed,
       });
-      return NextResponse.json({ ok: true, hint });
+
+      const savedRoom = await withRoomLock(roomCode, async () => {
+        const latestEntry = await getStoredRoom(roomCode);
+        if (!latestEntry) {
+          return undefined;
+        }
+        const alreadyApplied =
+          latestEntry.room.investigation?.revealedHints.some(
+            (h) => h.id === hint.id,
+          ) ?? false;
+        const nextRoom = alreadyApplied
+          ? latestEntry.room
+          : applyConfirmedHintToRoom(latestEntry.room, hint);
+        if (!alreadyApplied) {
+          await setStoredRoom(roomCode, {
+            ...latestEntry,
+            room: nextRoom,
+          });
+        }
+        return nextRoom;
+      });
+
+      return NextResponse.json({
+        ok: true,
+        hint,
+        ...(savedRoom ? { room: savedRoom } : {}),
+      });
     }
 
     return NextResponse.json(

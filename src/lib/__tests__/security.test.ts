@@ -224,7 +224,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
         eligibleVotersCount: 2,
       }),
     );
-    expect(zeroVoteClose.status).toBe(400);
+    expect(zeroVoteClose.status).toBe(409);
 
     // Cast valid votes via server-enforced cast_vote (rejects impersonation with 403)
     const impersonateVote = await roomsRoute(
@@ -776,7 +776,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
         { 'x-ebi-room-token': hostToken },
       ),
     );
-    expect(earlyCloseRes.status).toBe(400);
+    expect(earlyCloseRes.status).toBe(409);
 
     // Host votes -> 200
     const hostVoteRes = await roomsRoute(

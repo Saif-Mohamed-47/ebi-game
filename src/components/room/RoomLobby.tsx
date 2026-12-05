@@ -1701,8 +1701,20 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     broadcastRoomUpdate(unlockNextClueRound(room));
   };
 
-  const handleHintConfirmed = (hint: HintRecord) => {
+  const handleHintConfirmed = (hint: HintRecord, serverRoom?: RoomState) => {
     if (!room) return;
+    if (serverRoom && room.settings.mode !== 'single_phone') {
+      handleSyncServerRoom(serverRoom);
+      const activeProf = profileRef.current;
+      if (activeProf && serverRoom.hostId === activeProf.id) {
+        void transportRef.current?.send({
+          type: 'room:state',
+          room: serverRoom,
+          senderId: activeProf.id,
+        });
+      }
+      return;
+    }
     broadcastRoomUpdate(applyConfirmedHintToRoom(room, hint));
   };
 

@@ -65,7 +65,7 @@ interface InterrogationRoomProps {
   onRequestForensic?: (testId: string) => Promise<void>;
   onViewBriefing: () => void;
   onUnlockNextClueRound: () => void;
-  onHintConfirmed: (hint: HintRecord) => void;
+  onHintConfirmed: (hint: HintRecord, serverRoom?: RoomState) => void;
   onEnterDiscussion: () => void;
   onStartVoting: () => void;
 }

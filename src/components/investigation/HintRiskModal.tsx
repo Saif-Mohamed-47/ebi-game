@@ -18,6 +18,7 @@ import type {
   HintTier,
   InvestigationProgress,
   Player,
+  RoomState,
 } from '@/types/game';
 
 interface HintRiskModalProps {
@@ -30,7 +31,7 @@ interface HintRiskModalProps {
   refusingSuspectIds: string[];
   requestingPlayer: Player;
   canRequestHint: boolean;
-  onHintConfirmed: (hint: HintRecord) => void;
+  onHintConfirmed: (hint: HintRecord, serverRoom?: RoomState) => void;
 }
 
 export const HintRiskModal: React.FC<HintRiskModalProps> = ({
@@ -162,6 +163,7 @@ export const HintRiskModal: React.FC<HintRiskModalProps> = ({
       const payload = (await res.json().catch(() => null)) as {
         ok?: boolean;
         hint?: HintRecord;
+        room?: RoomState;
         error?: string;
       } | null;
 
@@ -169,7 +171,7 @@ export const HintRiskModal: React.FC<HintRiskModalProps> = ({
         throw new Error(payload?.error || 'تعذر تفعيل التلميح دلوقتي، جرب تاني.');
       }
 
-      onHintConfirmed(payload.hint);
+      onHintConfirmed(payload.hint, payload.room);
       setPendingOffer(null);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {

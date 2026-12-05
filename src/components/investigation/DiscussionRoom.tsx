@@ -31,7 +31,7 @@ interface DiscussionRoomProps {
   isHost: boolean;
   investigation: InvestigationProgress;
   onUnlockNextClueRound: () => void;
-  onHintConfirmed: (hint: HintRecord) => void;
+  onHintConfirmed: (hint: HintRecord, serverRoom?: RoomState) => void;
   onSubmitTheory: (payload: {
     playerId: string;
     playerName: string;

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Gavel, Send, ShieldAlert, Swords, Trophy } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { fetchRoomFromLocalServer } from '@/lib/realtime/room-transport';
 import type { ClientCaseData } from '@/types/cases';
 import type {
   DuelPublicState,
@@ -53,6 +54,8 @@ export const DuelRoom: React.FC<DuelRoomProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmAccuseId, setConfirmAccuseId] = useState<string | null>(null);
   const [isAccusing, setIsAccusing] = useState(false);
+  const [resyncBanner, setResyncBanner] = useState('');
+  const consecutivePollFailuresRef = useRef(0);
 
   const pollDuelView = useCallback(async () => {
     if (!roomToken) return;
@@ -69,9 +72,21 @@ export const DuelRoom: React.FC<DuelRoomProps> = ({
           roomToken,
         }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        consecutivePollFailuresRef.current += 1;
+        if (consecutivePollFailuresRef.current >= 3) {
+          setResyncBanner('بنعيد مزامنة التحدي...');
+          await fetchRoomFromLocalServer(room.code, roomToken);
+        }
+        return;
+      }
       const data = (await res.json()) as DuelViewPayload;
-      if (!data.ok) return;
+      if (!data.ok) {
+        consecutivePollFailuresRef.current += 1;
+        return;
+      }
+      consecutivePollFailuresRef.current = 0;
+      setResyncBanner('');
       if (typeof data.serverNow === 'number') {
         setClockOffsetMs(data.serverNow - Date.now());
       }
@@ -80,7 +95,11 @@ export const DuelRoom: React.FC<DuelRoomProps> = ({
         onDuelFinished(data.revealToken ?? null);
       }
     } catch {
-      // Ignore transient poll errors
+      consecutivePollFailuresRef.current += 1;
+      if (consecutivePollFailuresRef.current >= 3) {
+        setResyncBanner('بنعيد مزامنة التحدي...');
+        await fetchRoomFromLocalServer(room.code, roomToken).catch(() => null);
+      }
     }
   }, [onDuelFinished, room.code, roomToken]);
 
@@ -259,6 +278,12 @@ export const DuelRoom: React.FC<DuelRoomProps> = ({
           </span>
         </div>
       </section>
+
+      {resyncBanner && (
+        <div role="status" className="rounded-2xl border border-amber-500/40 bg-amber-950/40 px-4 py-2 text-xs font-bold text-amber-200">
+          {resyncBanner}
+        </div>
+      )}
 
       {errorMsg && (
         <div role="alert" className="rounded-2xl border border-red-500/40 bg-red-950/50 px-4 py-2.5 text-xs font-bold text-red-200">

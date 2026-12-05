@@ -10,6 +10,9 @@ create table if not exists public.ebi_rooms (
   expires_at bigint not null
 );
 
+-- Run this once in Supabase SQL Editor if upgrading an existing deployment for 1vs1 Duel persistence:
+alter table public.ebi_rooms add column if not exists duel_private jsonb null;
+
 create index if not exists ebi_rooms_expires_at_idx on public.ebi_rooms (expires_at);
 
 alter table public.ebi_rooms enable row level security;

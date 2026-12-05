@@ -29,6 +29,7 @@ import {
   DUEL_WRONG_COOLDOWN_MS,
   computeDuelUnlockedClueRound,
   createInitialDuelState,
+  ensureDuelPrivateState,
   evaluateDuelTimeoutLazily,
   finalizeDuel,
   resolveDuelStatus,
@@ -191,51 +192,53 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const entry = await getStoredRoom(code, now);
-  if (!entry) {
-    const throttled = consumeBadCodeAttempt(ip, now);
-    if (throttled) return throttled;
-    return NextResponse.json(
-      {
-        ok: false,
-        error:
-          'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إنشاء غرفة جديدة.',
-      },
-      { status: 404 },
-    );
-  }
+  return withRoomLock(code, async () => {
+    const entry = await getStoredRoom(code, now);
+    if (!entry) {
+      const throttled = consumeBadCodeAttempt(ip, now);
+      if (throttled) return throttled;
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إنشاء غرفة جديدة.',
+        },
+        { status: 404 },
+      );
+    }
 
-  const isMember = entry.room.players.some((p) => p.id === verified.playerId);
-  if (!isMember) {
-    return NextResponse.json(
-      { ok: false, error: 'ممنوع: اللاعب ده مش مسجل جوه الغرفة.' },
-      { status: 403 },
-    );
-  }
+    const isMember = entry.room.players.some((p) => p.id === verified.playerId);
+    if (!isMember) {
+      return NextResponse.json(
+        { ok: false, error: 'ممنوع: اللاعب ده مش مسجل جوه الغرفة.' },
+        { status: 403 },
+      );
+    }
 
-  const prevSeen = entry.room.presence?.[verified.playerId] ?? 0;
-  const roomWithPresence = recordPlayerPresence(entry.room, verified.playerId, now);
-  if (now - prevSeen >= 5_000) {
-    await setStoredRoom(
-      code,
-      {
-        ...entry,
-        room: roomWithPresence,
-        lastTouched: now,
-      },
-      now,
-    );
-  } else {
-    entry.room = roomWithPresence;
-  }
+    const prevSeen = entry.room.presence?.[verified.playerId] ?? 0;
+    const roomWithPresence = recordPlayerPresence(entry.room, verified.playerId, now);
+    if (now - prevSeen >= 5_000) {
+      await setStoredRoom(
+        code,
+        {
+          ...entry,
+          room: roomWithPresence,
+          lastTouched: now,
+        },
+        now,
+      );
+    } else {
+      entry.room = roomWithPresence;
+    }
 
-  const allowSolution =
-    entry.votingClosed && roomWithPresence.phase === 'reveal';
+    const allowSolution =
+      entry.votingClosed && roomWithPresence.phase === 'reveal';
 
-  return NextResponse.json({
-    ok: true,
-    serverNow: now,
-    room: scrubRoomActiveCaseIfNeeded(roomWithPresence, allowSolution),
+    return NextResponse.json({
+      ok: true,
+      serverNow: now,
+      room: scrubRoomActiveCaseIfNeeded(roomWithPresence, allowSolution),
+    });
   });
 }
 
@@ -1664,14 +1667,14 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
 
     return withRoomLock(code, async () => {
       const rawEntry = await getStoredRoom(code, now);
-      if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+      if (!rawEntry || !rawEntry.room.duel) {
         return NextResponse.json(
           { ok: false, error: 'تحدي 1vs1 غير نشط في الغرفة.' },
           { status: 404, headers: NO_STORE_HEADERS },
         );
       }
-
-      const evaluated = evaluateDuelTimeoutLazily(rawEntry, now);
+      const ensured = ensureDuelPrivateState(rawEntry, now);
+      const evaluated = evaluateDuelTimeoutLazily(ensured.entry, now);
       const priv = evaluated.duelPrivate?.players[verified.playerId];
       if (!priv) {
         return NextResponse.json(
@@ -1765,14 +1768,14 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
 
     return withRoomLock(code, async () => {
       const rawEntry = await getStoredRoom(code, now);
-      if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+      if (!rawEntry || !rawEntry.room.duel) {
         return NextResponse.json(
           { ok: false, error: 'تحدي 1vs1 غير نشط.' },
           { status: 404, headers: NO_STORE_HEADERS },
         );
       }
-
-      const evaluated = evaluateDuelTimeoutLazily(rawEntry, now);
+      const ensured = ensureDuelPrivateState(rawEntry, now);
+      const evaluated = evaluateDuelTimeoutLazily(ensured.entry, now);
       if (evaluated.room.duel!.status === 'finished') {
         await setStoredRoom(code, evaluated, now);
         return NextResponse.json(
@@ -1915,14 +1918,16 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
 
     return withRoomLock(code, async () => {
       const rawEntry = await getStoredRoom(code, now);
-      if (!rawEntry || !rawEntry.room.duel || !rawEntry.duelPrivate) {
+      if (!rawEntry || !rawEntry.room.duel) {
         return NextResponse.json(
           { ok: false, error: 'تحدي 1vs1 غير نشط.' },
           { status: 404, headers: NO_STORE_HEADERS },
         );
       }
+      const ensured = ensureDuelPrivateState(rawEntry, now);
+      const ensuredEntry = ensured.entry;
 
-      const duel = rawEntry.room.duel;
+      const duel = ensuredEntry.room.duel!;
       const otherId = duel.playerIds.find((id) => id !== verified.playerId);
       if (!otherId) {
         return NextResponse.json(
@@ -1932,13 +1937,13 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       }
 
       // Either the caller is forfeiting themselves, or claiming win because opponent is absent > 120s
-      const opponentPriv = rawEntry.duelPrivate.players[otherId];
+      const opponentPriv = ensuredEntry.duelPrivate!.players[otherId];
       const opponentAbsent =
         opponentPriv && now - opponentPriv.lastSeenAt > DUEL_FORFEIT_ABSENT_MS;
       const isSelfForfeit = !opponentAbsent;
       const winnerId = isSelfForfeit ? otherId : verified.playerId;
 
-      const { entry: finalized } = finalizeDuel(rawEntry, 'forfeit', winnerId, now);
+      const { entry: finalized } = finalizeDuel(ensuredEntry, 'forfeit', winnerId, now);
       if (finalized.room.activeCase?.id) {
         finalized.room.revealToken = issueRevealAuthorizationToken({
           roomCode: code,
@@ -1962,7 +1967,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
     });
   }
 
-  // 6) START VOTING: host-only action
+  // 6) START VOTING: host-only action (idempotent if already voting!)
   if (body.action === 'start_voting') {
     const verified = verifyRoomSessionToken(presentedToken, code, now);
     if (!verified || !verified.isHost) {
@@ -1971,59 +1976,72 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         { status: 403 },
       );
     }
-    if (existing) {
-      if (verified.playerId !== existing.hostId) {
-        return NextResponse.json(
-          { ok: false, error: 'المضيف فقط يقدر يبدأ مرحلة التصويت.' },
-          { status: 403 },
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      const latestExisting = latestEntry?.room ?? null;
+      if (latestExisting) {
+        if (verified.playerId !== latestExisting.hostId) {
+          return NextResponse.json(
+            { ok: false, error: 'المضيف فقط يقدر يبدأ مرحلة التصويت.' },
+            { status: 403 },
+          );
+        }
+        // Idempotent: if already in voting phase, never wipe existing votes!
+        if (latestExisting.phase === 'voting') {
+          return NextResponse.json({
+            ok: true,
+            startedAt: latestExisting.voting?.startedAt ?? latestEntry?.votingStartedAt ?? now,
+            room: scrubRoomActiveCaseIfNeeded(latestExisting, false),
+          });
+        }
+        const hydrated =
+          !latestExisting.activeCase && body.room?.activeCase
+            ? {
+                ...latestExisting,
+                activeCase: scrubRoomActiveCaseIfNeeded(body.room, false).activeCase,
+                caseSeal: body.room.caseSeal ?? latestExisting.caseSeal,
+                investigation: body.room.investigation ?? latestExisting.investigation,
+              }
+            : latestExisting;
+        const nextRoom = startVotingPhase(hydrated, now);
+        await setStoredRoom(
+          code,
+          {
+            ...latestEntry!,
+            room: nextRoom,
+            lastTouched: now,
+            votingStartedAt: now,
+            votingClosed: false,
+          },
+          now,
         );
+        return NextResponse.json({
+          ok: true,
+          startedAt: now,
+          room: scrubRoomActiveCaseIfNeeded(nextRoom, false),
+        });
       }
-      const hydrated =
-        !existing.activeCase && body.room?.activeCase
-          ? {
-              ...existing,
-              activeCase: scrubRoomActiveCaseIfNeeded(body.room, false).activeCase,
-              caseSeal: body.room.caseSeal ?? existing.caseSeal,
-              investigation: body.room.investigation ?? existing.investigation,
-            }
-          : existing;
-      const nextRoom = startVotingPhase(hydrated, now);
-      await setStoredRoom(
-        code,
-        {
-          room: nextRoom,
-          lastTouched: now,
-          votingStartedAt: now,
-          votingClosed: false,
-        },
-        now,
-      );
-      return NextResponse.json({
-        ok: true,
-        startedAt: now,
-        room: scrubRoomActiveCaseIfNeeded(nextRoom, false),
-      });
-    }
-    if (body.room && body.room.hostId === verified.playerId) {
-      const scrubbed = scrubRoomActiveCaseIfNeeded(body.room, false);
-      const nextRoom = startVotingPhase(scrubbed, now);
-      await setStoredRoom(
-        code,
-        {
-          room: nextRoom,
-          lastTouched: now,
-          votingStartedAt: now,
-          votingClosed: false,
-        },
-        now,
-      );
-      return NextResponse.json({
-        ok: true,
-        startedAt: now,
-        room: scrubRoomActiveCaseIfNeeded(nextRoom, false),
-      });
-    }
-    return NextResponse.json({ ok: true, startedAt: now });
+      if (body.room && body.room.hostId === verified.playerId) {
+        const scrubbed = scrubRoomActiveCaseIfNeeded(body.room, false);
+        const nextRoom = startVotingPhase(scrubbed, now);
+        await setStoredRoom(
+          code,
+          {
+            room: nextRoom,
+            lastTouched: now,
+            votingStartedAt: now,
+            votingClosed: false,
+          },
+          now,
+        );
+        return NextResponse.json({
+          ok: true,
+          startedAt: now,
+          room: scrubRoomActiveCaseIfNeeded(nextRoom, false),
+        });
+      }
+      return NextResponse.json({ ok: true, startedAt: now });
+    });
   }
 
   // 7) CAST VOTE: verifies player token, voting phase, non-blocked voter, valid suspect
@@ -2036,44 +2054,114 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const canActForSinglePhone =
-      Boolean(existing && existing.settings.mode === 'single_phone' && verified.isHost);
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      const latestExisting = latestEntry?.room ?? null;
 
-    if (
-      body.playerId &&
-      body.playerId.trim() !== verified.playerId &&
-      !canActForSinglePhone
-    ) {
-      return NextResponse.json(
-        { ok: false, error: 'ممنوع التصويت باسم لاعب تاني.' },
-        { status: 403 },
+      const canActForSinglePhone = Boolean(
+        latestExisting && latestExisting.settings.mode === 'single_phone' && verified.isHost,
       );
-    }
 
-    const voterId =
-      canActForSinglePhone && body.playerId
-        ? body.playerId.trim()
-        : verified.playerId;
-
-    if (existing) {
-      if (existing.phase !== 'voting') {
+      if (
+        body.playerId &&
+        body.playerId.trim() !== verified.playerId &&
+        !canActForSinglePhone
+      ) {
         return NextResponse.json(
-          { ok: false, error: 'التصويت مش مفتوح حالياً في الغرفة.' },
-          { status: 400 },
-        );
-      }
-
-      const voterPlayer = existing.players.find((p) => p.id === voterId);
-      if (!voterPlayer) {
-        return NextResponse.json(
-          { ok: false, error: 'اللاعب مش موجود في الغرفة.' },
+          { ok: false, error: 'ممنوع التصويت باسم لاعب تاني.' },
           { status: 403 },
         );
       }
 
-      const suspect = existing.activeCase?.suspects.find(
-        (s) => s.id === body.suspectId,
-      );
+      const voterId =
+        canActForSinglePhone && body.playerId
+          ? body.playerId.trim()
+          : verified.playerId;
+
+      if (latestExisting) {
+        if (latestExisting.phase !== 'voting') {
+          return NextResponse.json(
+            { ok: false, error: 'التصويت مش مفتوح حالياً في الغرفة.' },
+            { status: 400 },
+          );
+        }
+
+        const voterPlayer = latestExisting.players.find((p) => p.id === voterId);
+        if (!voterPlayer) {
+          return NextResponse.json(
+            { ok: false, error: 'اللاعب مش موجود في الغرفة.' },
+            { status: 403 },
+          );
+        }
+
+        const suspect = latestExisting.activeCase?.suspects.find(
+          (s) => s.id === body.suspectId,
+        );
+        if (!suspect) {
+          return NextResponse.json(
+            { ok: false, error: 'المشتبه فيه المختار مش موجود في القضية.' },
+            { status: 400 },
+          );
+        }
+
+        const blocked = latestExisting.investigation?.blockedVoterIds ?? [];
+        if (blocked.includes(voterPlayer.id)) {
+          return NextResponse.json(
+            { ok: false, error: 'اللاعب ده محروم من التصويت الجولة دي.' },
+            { status: 403 },
+          );
+        }
+
+        const updated = recordPlayerPresence(
+          castPlayerVote(
+            latestExisting,
+            {
+              playerId: voterPlayer.id,
+              playerName: voterPlayer.name,
+              suspectId: suspect.id,
+              suspectName: suspect.name,
+              reactionMs: body.reactionMs,
+            },
+            now,
+          ),
+          verified.playerId,
+          now,
+        );
+        await setStoredRoom(
+          code,
+          {
+            ...latestEntry!,
+            room: updated,
+            lastTouched: now,
+            votingStartedAt: latestEntry?.votingStartedAt ?? now,
+            votingClosed: false,
+          },
+          now,
+        );
+        return NextResponse.json({
+          ok: true,
+          room: scrubRoomActiveCaseIfNeeded(updated, false),
+        });
+      }
+
+      // Re-hydrate safely on cold serverless instance ONLY with an authentic sealed case
+      const unsealedCase =
+        body.caseSeal && body.caseId
+          ? unsealCaseForServer({
+              caseSeal: body.caseSeal,
+              roomCode: code,
+              caseId: body.caseId,
+            })
+          : null;
+
+      if (!unsealedCase) {
+        return NextResponse.json(
+          { ok: false, error: 'الغرفة غير موجودة أو انتهت الجلسة. جرّب تحديث الصفحة.' },
+          { status: 403 },
+        );
+      }
+
+      const suspect = unsealedCase.suspects.find((s) => s.id === body.suspectId);
       if (!suspect) {
         return NextResponse.json(
           { ok: false, error: 'المشتبه فيه المختار مش موجود في القضية.' },
@@ -2081,19 +2169,45 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      const blocked = existing.investigation?.blockedVoterIds ?? [];
-      if (blocked.includes(voterPlayer.id)) {
+      const blocked = Array.isArray(body.blockedVoterIds) ? body.blockedVoterIds : [];
+      if (blocked.includes(voterId)) {
         return NextResponse.json(
           { ok: false, error: 'اللاعب ده محروم من التصويت الجولة دي.' },
           { status: 403 },
         );
       }
 
+      const cleanName = body.voterName?.trim().slice(0, 24) || 'محقق';
+      const tempBase = createInitialRoomState({
+        code,
+        mode: 'online',
+        hostPlayer: {
+          id: voterId,
+          name: cleanName,
+          avatar: {
+            faceShape: 'oval',
+            skinTone: '#F1C27D',
+            hairStyle: 'short_fade',
+            hairColor: '#1F1B18',
+            eyeStyle: 'sharp',
+            accessory: 'none',
+            bgColor: '#1E293B',
+          },
+        },
+        now,
+      });
+      const votingBase: RoomState = {
+        ...tempBase,
+        phase: 'voting',
+        activeCase: scrubRoomActiveCaseIfNeeded({ ...tempBase, activeCase: unsealedCase }, false).activeCase,
+        caseSeal: body.caseSeal ?? null,
+        voting: { startedAt: now, votes: [], closedAt: null },
+      };
       const updated = castPlayerVote(
-        existing,
+        votingBase,
         {
-          playerId: voterPlayer.id,
-          playerName: voterPlayer.name,
+          playerId: voterId,
+          playerName: cleanName,
           suspectId: suspect.id,
           suspectName: suspect.name,
           reactionMs: body.reactionMs,
@@ -2105,7 +2219,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         {
           room: updated,
           lastTouched: now,
-          votingStartedAt: existingEntry?.votingStartedAt ?? now,
+          votingStartedAt: now,
           votingClosed: false,
         },
         now,
@@ -2114,95 +2228,10 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         ok: true,
         room: scrubRoomActiveCaseIfNeeded(updated, false),
       });
-    }
-
-    // Re-hydrate safely on cold serverless instance ONLY with an authentic sealed case
-    const unsealedCase =
-      body.caseSeal && body.caseId
-        ? unsealCaseForServer({
-            caseSeal: body.caseSeal,
-            roomCode: code,
-            caseId: body.caseId,
-          })
-        : null;
-
-    if (!unsealedCase) {
-      return NextResponse.json(
-        { ok: false, error: 'الغرفة غير موجودة أو انتهت الجلسة. جرّب تحديث الصفحة.' },
-        { status: 403 },
-      );
-    }
-
-    const suspect = unsealedCase.suspects.find((s) => s.id === body.suspectId);
-    if (!suspect) {
-      return NextResponse.json(
-        { ok: false, error: 'المشتبه فيه المختار مش موجود في القضية.' },
-        { status: 400 },
-      );
-    }
-
-    const blocked = Array.isArray(body.blockedVoterIds) ? body.blockedVoterIds : [];
-    if (blocked.includes(voterId)) {
-      return NextResponse.json(
-        { ok: false, error: 'اللاعب ده محروم من التصويت الجولة دي.' },
-        { status: 403 },
-      );
-    }
-
-    const cleanName = body.voterName?.trim().slice(0, 24) || 'محقق';
-    const tempBase = createInitialRoomState({
-      code,
-      mode: 'online',
-      hostPlayer: {
-        id: voterId,
-        name: cleanName,
-        avatar: {
-          faceShape: 'oval',
-          skinTone: '#F1C27D',
-          hairStyle: 'short_fade',
-          hairColor: '#1F1B18',
-          eyeStyle: 'sharp',
-          accessory: 'none',
-          bgColor: '#1E293B',
-        },
-      },
-      now,
-    });
-    const votingBase: RoomState = {
-      ...tempBase,
-      phase: 'voting',
-      activeCase: scrubRoomActiveCaseIfNeeded({ ...tempBase, activeCase: unsealedCase }, false).activeCase,
-      caseSeal: body.caseSeal ?? null,
-      voting: { startedAt: now, votes: [], closedAt: null },
-    };
-    const updated = castPlayerVote(
-      votingBase,
-      {
-        playerId: voterId,
-        playerName: cleanName,
-        suspectId: suspect.id,
-        suspectName: suspect.name,
-        reactionMs: body.reactionMs,
-      },
-      now,
-    );
-    await setStoredRoom(
-      code,
-      {
-        room: updated,
-        lastTouched: now,
-        votingStartedAt: now,
-        votingClosed: false,
-      },
-      now,
-    );
-    return NextResponse.json({
-      ok: true,
-      room: scrubRoomActiveCaseIfNeeded(updated, false),
     });
   }
 
-  // 8) CLOSE VOTING: host-only, enforces active voting state & at least 1 recorded vote
+  // 8) CLOSE VOTING: host-only, enforces active voting state & at least 1 recorded vote inside lock
   if (body.action === 'close_voting') {
     const verified = verifyRoomSessionToken(presentedToken, code, now);
     if (!verified || !verified.isHost) {
@@ -2212,92 +2241,114 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    if (existing) {
-      if (verified.playerId !== existing.hostId) {
-        return NextResponse.json(
-          { ok: false, error: 'المضيف فقط يقدر يقفل التصويت ويكشف الحقيقة.' },
-          { status: 403 },
-        );
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      const latestExisting = latestEntry?.room ?? null;
+
+      if (latestExisting) {
+        if (verified.playerId !== latestExisting.hostId) {
+          return NextResponse.json(
+            { ok: false, error: 'المضيف فقط يقدر يقفل التصويت ويكشف الحقيقة.' },
+            { status: 403 },
+          );
+        }
+        if (latestExisting.phase !== 'voting' && latestExisting.phase !== 'reveal') {
+          return NextResponse.json(
+            { ok: false, error: 'لازم التصويت يبدأ الأول قبل قفل التصويت وكشف الحل.' },
+            { status: 400 },
+          );
+        }
       }
-      if (existing.phase !== 'voting' && existing.phase !== 'reveal') {
+
+      const caseId = body.caseId?.trim() || latestExisting?.activeCase?.id || '';
+      if (!caseId) {
         return NextResponse.json(
-          { ok: false, error: 'لازم التصويت يبدأ الأول قبل قفل التصويت وكشف الحل.' },
+          { ok: false, error: 'بيانات القضية مطلوبة لإغلاق التصويت.' },
           { status: 400 },
         );
       }
-    }
 
-    const caseId = body.caseId?.trim() || existing?.activeCase?.id || '';
-    if (!caseId) {
-      return NextResponse.json(
-        { ok: false, error: 'بيانات القضية مطلوبة لإغلاق التصويت.' },
-        { status: 400 },
-      );
-    }
+      const serverVotesCount = latestExisting?.voting?.votes.length ?? 0;
+      if (
+        latestExisting &&
+        latestExisting.settings.mode !== 'single_phone' &&
+        serverVotesCount === 0
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'لسه محدش صوّت على السيرفر، استنى ثانية وجرب تاني',
+            votesOnServer: 0,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
 
-    const serverVotesCount = existing?.voting?.votes.length ?? 0;
-    const votesCount = existing
-      ? Math.max(
-          serverVotesCount,
-          typeof body.votesCount === 'number' && existing.settings.mode === 'single_phone'
-            ? body.votesCount
-            : serverVotesCount,
-        )
-      : typeof body.votesCount === 'number'
-        ? body.votesCount
-        : 0;
+      const votesCount = latestExisting
+        ? Math.max(
+            serverVotesCount,
+            typeof body.votesCount === 'number' &&
+              latestExisting.settings.mode === 'single_phone'
+              ? body.votesCount
+              : serverVotesCount,
+          )
+        : typeof body.votesCount === 'number'
+          ? body.votesCount
+          : 0;
 
-    const eligibleVotersCount = existing
-      ? existing.players.filter(
-          (p) => !(existing.investigation?.blockedVoterIds ?? []).includes(p.id),
-        ).length
-      : typeof body.eligibleVotersCount === 'number'
-        ? body.eligibleVotersCount
-        : 1;
+      const eligibleVotersCount = latestExisting
+        ? latestExisting.players.filter(
+            (p) => !(latestExisting.investigation?.blockedVoterIds ?? []).includes(p.id),
+          ).length
+        : typeof body.eligibleVotersCount === 'number'
+          ? body.eligibleVotersCount
+          : 1;
 
-    const revealToken = issueRevealAuthorizationToken({
-      roomCode: code,
-      caseId,
-      votesCount,
-      eligibleVotersCount,
-      now,
-    });
-
-    if (!revealToken) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: 'لازم يتسجل صوت واحد على الأقل قبل قفل التصويت وكشف الحل.',
-        },
-        { status: 400 },
-      );
-    }
-
-    let savedClosedVotes = existingEntry?.room.voting?.votes ?? [];
-    if (existingEntry) {
-      const closedRoom: RoomState = {
-        ...existingEntry.room,
-        phase: 'reveal',
-        revealToken,
-        updatedAt: now,
-      };
-      await setStoredRoom(
-        code,
-        {
-          room: closedRoom,
-          lastTouched: now,
-          votingStartedAt: existingEntry.votingStartedAt,
-          votingClosed: true,
-        },
+      const revealToken = issueRevealAuthorizationToken({
+        roomCode: code,
+        caseId,
+        votesCount,
+        eligibleVotersCount,
         now,
-      );
-      savedClosedVotes = closedRoom.voting?.votes ?? [];
-    }
+      });
 
-    return NextResponse.json({
-      ok: true,
-      revealToken,
-      votes: savedClosedVotes,
+      if (!revealToken) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'لازم يتسجل صوت واحد على الأقل قبل قفل التصويت وكشف الحل.',
+          },
+          { status: 400 },
+        );
+      }
+
+      let savedClosedVotes = latestEntry?.room.voting?.votes ?? [];
+      if (latestEntry) {
+        const closedRoom: RoomState = {
+          ...latestEntry.room,
+          phase: 'reveal',
+          revealToken,
+          updatedAt: now,
+        };
+        await setStoredRoom(
+          code,
+          {
+            ...latestEntry,
+            room: closedRoom,
+            lastTouched: now,
+            votingStartedAt: latestEntry.votingStartedAt,
+            votingClosed: true,
+          },
+          now,
+        );
+        savedClosedVotes = closedRoom.voting?.votes ?? [];
+      }
+
+      return NextResponse.json({
+        ok: true,
+        revealToken,
+        votes: savedClosedVotes,
+      });
     });
   }
 

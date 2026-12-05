@@ -34,6 +34,7 @@ const ROOM_TTL_SECONDS = Math.floor(ROOM_TTL_MS / 1000);
 const globalForRooms = globalThis as unknown as {
   __ebiRoomsStore?: Map<string, StoredRoomEntry>;
   __ebiSupabaseSchemaWarned?: boolean;
+  __ebiSupabaseDuelPrivateWarned?: boolean;
 };
 
 const memoryRoomsStore =
@@ -171,20 +172,36 @@ function logSupabaseMissingTableOnce(detail: string): void {
   );
 }
 
+function logSupabaseMissingDuelPrivateOnce(detail: string): void {
+  if (globalForRooms.__ebiSupabaseDuelPrivateWarned) return;
+  globalForRooms.__ebiSupabaseDuelPrivateWarned = true;
+  console.warn(
+    `[EBI RoomStore] Supabase column "duel_private" is missing (${detail}). Run "alter table public.ebi_rooms add column if not exists duel_private jsonb null;" in Supabase SQL Editor.`,
+  );
+}
+
 async function getFromSupabase(
   code: string,
   now: number,
+  includeDuelPrivate: boolean = true,
 ): Promise<StoredRoomEntry | null | undefined> {
   const cfg = getSupabaseRestConfig();
   if (!cfg) return undefined;
   try {
     const cleanCode = code.trim().toUpperCase();
+    const selectCols = includeDuelPrivate
+      ? 'state_json,last_touched,voting_started_at,voting_closed,expires_at,duel_private'
+      : 'state_json,last_touched,voting_started_at,voting_closed,expires_at';
     const res = await fetchWithTimeout(
-      `${cfg.url}/rest/v1/ebi_rooms?code=eq.${encodeURIComponent(cleanCode)}&select=state_json,last_touched,voting_started_at,voting_closed,expires_at&limit=1`,
+      `${cfg.url}/rest/v1/ebi_rooms?code=eq.${encodeURIComponent(cleanCode)}&select=${selectCols}&limit=1`,
       { headers: supabaseHeaders(cfg.key) },
     );
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
+      if (includeDuelPrivate && errBody.includes('duel_private')) {
+        logSupabaseMissingDuelPrivateOnce(`${res.status} ${errBody.slice(0, 120)}`);
+        return getFromSupabase(code, now, false);
+      }
       if (res.status === 404 || errBody.includes('PGRST205') || errBody.includes('ebi_rooms')) {
         logSupabaseMissingTableOnce(`${res.status} ${errBody.slice(0, 120)}`);
       } else {
@@ -198,6 +215,7 @@ async function getFromSupabase(
       voting_started_at?: number | null;
       voting_closed?: boolean;
       expires_at?: number;
+      duel_private?: DuelPrivateState | null;
     }>;
     if (!Array.isArray(rows) || rows.length === 0) return null;
     const row = rows[0];
@@ -212,6 +230,7 @@ async function getFromSupabase(
       lastTouched,
       votingStartedAt: row.voting_started_at ?? null,
       votingClosed: Boolean(row.voting_closed),
+      ...(row.duel_private ? { duelPrivate: row.duel_private } : {}),
     };
   } catch (err) {
     console.warn('[EBI RoomStore] Supabase GET failed:', err);
@@ -223,11 +242,23 @@ async function setInSupabase(
   code: string,
   entry: StoredRoomEntry,
   now: number,
+  includeDuelPrivate: boolean = true,
 ): Promise<boolean> {
   const cfg = getSupabaseRestConfig();
   if (!cfg) return false;
   try {
     const cleanCode = code.trim().toUpperCase();
+    const rowPayload: Record<string, unknown> = {
+      code: cleanCode,
+      state_json: entry.room,
+      last_touched: entry.lastTouched,
+      voting_started_at: entry.votingStartedAt,
+      voting_closed: entry.votingClosed,
+      expires_at: now + ROOM_TTL_MS,
+    };
+    if (includeDuelPrivate) {
+      rowPayload.duel_private = entry.duelPrivate ?? null;
+    }
     const res = await fetchWithTimeout(
       `${cfg.url}/rest/v1/ebi_rooms?on_conflict=code`,
       {
@@ -236,18 +267,15 @@ async function setInSupabase(
           ...supabaseHeaders(cfg.key),
           Prefer: 'resolution=merge-duplicates,return=minimal',
         },
-        body: JSON.stringify({
-          code: cleanCode,
-          state_json: entry.room,
-          last_touched: entry.lastTouched,
-          voting_started_at: entry.votingStartedAt,
-          voting_closed: entry.votingClosed,
-          expires_at: now + ROOM_TTL_MS,
-        }),
+        body: JSON.stringify(rowPayload),
       },
     );
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
+      if (includeDuelPrivate && errBody.includes('duel_private')) {
+        logSupabaseMissingDuelPrivateOnce(`${res.status} ${errBody.slice(0, 120)}`);
+        return setInSupabase(code, entry, now, false);
+      }
       if (res.status === 404 || errBody.includes('PGRST205') || errBody.includes('ebi_rooms')) {
         logSupabaseMissingTableOnce(`${res.status} ${errBody.slice(0, 120)}`);
       } else {
@@ -351,4 +379,5 @@ export async function deleteStoredRoom(code: string): Promise<void> {
 export function clearMemoryRoomStoreForTests(): void {
   memoryRoomsStore.clear();
   globalForRooms.__ebiSupabaseSchemaWarned = false;
+  globalForRooms.__ebiSupabaseDuelPrivateWarned = false;
 }

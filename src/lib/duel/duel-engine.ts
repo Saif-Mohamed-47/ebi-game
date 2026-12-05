@@ -37,6 +37,38 @@ export function createInitialDuelPlayerPrivateState(
   };
 }
 
+export function ensureDuelPrivateState(
+  entry: StoredRoomEntry,
+  now: number = Date.now(),
+): { entry: StoredRoomEntry; recovered: boolean } {
+  const duel = entry.room.duel;
+  if (!duel) return { entry, recovered: false };
+  const hasAll =
+    entry.duelPrivate &&
+    duel.playerIds.every((pid) => Boolean(entry.duelPrivate?.players[pid]));
+  if (hasAll) return { entry, recovered: false };
+
+  console.warn(
+    `[EBI Duel] Rebuilding missing duelPrivate state for room ${entry.room.code} (safety fallback).`,
+  );
+  const existingPlayers = entry.duelPrivate?.players ?? {};
+  const players: Record<string, DuelPlayerPrivateState> = {};
+  duel.playerIds.forEach((pid, idx) => {
+    players[pid] =
+      existingPlayers[pid] ?? createInitialDuelPlayerPrivateState(now, idx + 1);
+  });
+  return {
+    recovered: true,
+    entry: {
+      ...entry,
+      duelPrivate: {
+        players,
+        nextSeq: Math.max(entry.duelPrivate?.nextSeq ?? 3, duel.playerIds.length + 1),
+      },
+    },
+  };
+}
+
 export function createInitialDuelState(
   playerIds: [string, string],
   now: number = Date.now(),
