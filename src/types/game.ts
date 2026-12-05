@@ -244,6 +244,11 @@ export interface InterrogationState {
   messages: InterrogationMessage[];
   suspectExpressions: Record<string, AvatarExpression>;
   refusingSuspectIds: string[];
+  lastAutoSkip?: {
+    playerId: string;
+    playerName: string;
+    at: number;
+  };
 }
 
 export type DuelFinishReason =

@@ -715,6 +715,59 @@ export function skipInterrogationTurn(
   };
 }
 
+/**
+ * Automatically skips the current turn holder if they are absent (stale presence)
+ * in online/duel mode and at least one connected player remains.
+ */
+export function autoSkipAbsentTurnHolder(
+  room: RoomState,
+  now: number = Date.now(),
+): { room: RoomState; skipped: boolean; skippedPlayer?: Player } {
+  if (room.phase !== 'interrogation') {
+    return { room, skipped: false };
+  }
+  if (room.settings.mode === 'single_phone') {
+    return { room, skipped: false };
+  }
+  if (!room.interrogation || room.players.length <= 1) {
+    return { room, skipped: false };
+  }
+
+  const slotPlayer = getRawTurnSlotPlayer(room);
+  if (!slotPlayer || !isPlayerAbsent(room, slotPlayer.id, now)) {
+    return { room, skipped: false };
+  }
+
+  const connected = getConnectedPlayers(room, now);
+  if (connected.length === 0) {
+    return { room, skipped: false };
+  }
+
+  const next = skipInterrogationTurn(room, now);
+  if (
+    !next.interrogation ||
+    next.interrogation.turnIndex === room.interrogation.turnIndex
+  ) {
+    return { room, skipped: false };
+  }
+
+  return {
+    room: {
+      ...next,
+      interrogation: {
+        ...next.interrogation,
+        lastAutoSkip: {
+          playerId: slotPlayer.id,
+          playerName: slotPlayer.name,
+          at: now,
+        },
+      },
+    },
+    skipped: true,
+    skippedPlayer: slotPlayer,
+  };
+}
+
 export function createInitialInvestigationProgress(
   discussionMinutes: number = 3,
 ): InvestigationProgress {

@@ -4,6 +4,7 @@ import {
   MAX_ROOM_PLAYERS,
   alignTurnIndexToPlayer,
   appendPlayerTheory,
+  autoSkipAbsentTurnHolder,
   castPlayerVote,
   createInitialRoomState,
   extendInterrogationBudget,
@@ -217,27 +218,29 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
 
     const prevSeen = entry.room.presence?.[verified.playerId] ?? 0;
     const roomWithPresence = recordPlayerPresence(entry.room, verified.playerId, now);
-    if (now - prevSeen >= 5_000) {
+    const autoSkipped = autoSkipAbsentTurnHolder(roomWithPresence, now);
+    const finalRoom = autoSkipped.room;
+    if (autoSkipped.skipped || now - prevSeen >= 5_000) {
       await setStoredRoom(
         code,
         {
           ...entry,
-          room: roomWithPresence,
+          room: finalRoom,
           lastTouched: now,
         },
         now,
       );
     } else {
-      entry.room = roomWithPresence;
+      entry.room = finalRoom;
     }
 
     const allowSolution =
-      entry.votingClosed && roomWithPresence.phase === 'reveal';
+      entry.votingClosed && finalRoom.phase === 'reveal';
 
     return NextResponse.json({
       ok: true,
       serverNow: now,
-      room: scrubRoomActiveCaseIfNeeded(roomWithPresence, allowSolution),
+      room: scrubRoomActiveCaseIfNeeded(finalRoom, allowSolution),
     });
   });
 }
@@ -480,11 +483,12 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      const updated = recordPlayerPresence(
+      const withPresence = recordPlayerPresence(
         latestEntry.room,
         verified.playerId,
         now,
       );
+      const { room: updated } = autoSkipAbsentTurnHolder(withPresence, now);
       await setStoredRoom(
         code,
         {
@@ -804,12 +808,13 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
               : null,
           updatedAt: Math.max(incomingUpdatedAt, freshExisting.updatedAt),
         };
+        const { room: finalMerged } = autoSkipAbsentTurnHolder(merged, now);
 
         await setStoredRoom(
           code,
           {
             ...freshEntry,
-            room: merged,
+            room: finalMerged,
             lastTouched: now,
             votingStartedAt:
               incoming.phase === 'lobby'
@@ -826,7 +831,7 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           now,
         );
         return NextResponse.json(
-          { ok: true, room: merged, serverNow: now },
+          { ok: true, room: finalMerged, serverNow: now },
           { headers: NO_STORE_HEADERS },
         );
       }
@@ -1090,9 +1095,13 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      const roomWithPresence = recordPlayerPresence(
+      const withPresence = recordPlayerPresence(
         latestEntry.room,
         verified.playerId,
+        now,
+      );
+      const { room: roomWithPresence } = autoSkipAbsentTurnHolder(
+        withPresence,
         now,
       );
       if (
@@ -1477,9 +1486,13 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         );
       }
 
-      const roomWithPresence = recordPlayerPresence(
+      const withPresence = recordPlayerPresence(
         latestEntry.room,
         verified.playerId,
+        now,
+      );
+      const { room: roomWithPresence } = autoSkipAbsentTurnHolder(
+        withPresence,
         now,
       );
       if (roomWithPresence.phase !== 'interrogation') {

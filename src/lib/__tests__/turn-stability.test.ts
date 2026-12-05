@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST as interrogateRoute } from '@/app/api/interrogate/route';
-import { POST as roomsRoute } from '@/app/api/rooms/route';
+import { GET as getRoomsRoute, POST as roomsRoute } from '@/app/api/rooms/route';
 import { buildFallbackCase } from '@/data/fallback-cases';
 import { DEFAULT_AVATAR_CONFIG, generatePlayerUuid } from '@/lib/avatar';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
@@ -490,16 +490,20 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
       );
       expect(hbC.status).toBe(200);
 
-      // Now A is absent (> 25s), B and C are connected -> non-host C can skip A's turn!
-      const absentSkip = await roomsRoute(
-        makeJsonReq('http://localhost/api/rooms', {
-          action: 'skip_turn',
-          code,
-          roomToken: tokenC,
+      // Now A is absent (> 25s), B and C are connected -> heartbeat auto-skips A's turn to B!
+      const hbBJson = (await hbB.json()) as { turnIndex?: number };
+      expect(hbBJson.turnIndex).toBe(1);
+      const getAfterHb = await getRoomsRoute(
+        new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+          method: 'GET',
+          headers: {
+            'x-ebi-room-token': tokenC,
+            'x-forwarded-for': '198.51.100.42',
+          },
         }),
       );
-      expect(absentSkip.status).toBe(200);
-      const afterSkipRoom = ((await absentSkip.json()) as { room: typeof hostRoom }).room;
+      expect(getAfterHb.status).toBe(200);
+      const afterSkipRoom = ((await getAfterHb.json()) as { room: typeof hostRoom }).room;
       expect(getCurrentTurnPlayer(afterSkipRoom, baseNow + 30_000)?.id).toBe(playerB);
     } finally {
       dateSpy.mockRestore();
@@ -575,8 +579,9 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
         }),
       );
       expect(hbRes.status).toBe(200);
+      const hbJson = (await hbRes.json()) as { turnIndex?: number };
 
-      // Solo non-host Guest asks Turn 1 (even though turnIndex=0 was originally Host's slot!) -> succeeds!
+      // Solo non-host Guest asks Turn 1 (heartbeat already auto-skipped absent Host from 0 -> 1) -> succeeds!
       const ask1 = await interrogateRoute(
         makeJsonReq('http://localhost/api/interrogate', {
           roomCode: code,
@@ -586,7 +591,7 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
           suspectId: fullCase.suspects[0].id,
           playerName: 'كريم',
           question: 'كنت فين الساعة تسعة؟',
-          expectedTurnIndex: 0,
+          expectedTurnIndex: hbJson.turnIndex ?? 1,
           forceOffline: true,
         }),
       );

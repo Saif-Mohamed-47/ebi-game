@@ -11,6 +11,7 @@ import {
 import { generateId, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   alignTurnIndexToPlayer,
+  autoSkipAbsentTurnHolder,
   getCurrentTurnPlayer,
   getRawTurnSlotPlayer,
   recordPlayerPresence,
@@ -236,89 +237,107 @@ export async function POST(req: NextRequest) {
 
     // Verify turn ownership on server BEFORE spending LLM quota (skip in single_phone)
     let authorizedTurnIndex: number | undefined = body.expectedTurnIndex;
-    const storedEntry = initialEntry;
-    if (storedEntry && storedEntry.room.settings.mode !== 'single_phone') {
-      const isMember = storedEntry.room.players.some(
-        (p) => p.id === session.playerId,
-      );
-      if (!isMember) {
-        return NextResponse.json(
-          { ok: false, error: 'اللاعب ده مش مسجل جوه الغرفة حالياً.' },
-          { status: 403 },
+    let latestStoredEntry = initialEntry;
+    if (initialEntry && initialEntry.room.settings.mode !== 'single_phone') {
+      const turnGateResponse = await withRoomLock(roomCode, async () => {
+        const storedEntry = await getStoredRoom(roomCode, now);
+        if (!storedEntry || storedEntry.room.settings.mode === 'single_phone') {
+          return null;
+        }
+        latestStoredEntry = storedEntry;
+        const isMember = storedEntry.room.players.some(
+          (p) => p.id === session.playerId,
         );
-      }
+        if (!isMember) {
+          return NextResponse.json(
+            { ok: false, error: 'اللاعب ده مش مسجل جوه الغرفة حالياً.' },
+            { status: 403 },
+          );
+        }
 
-      const roomWithPresence = recordPlayerPresence(
-        storedEntry.room,
-        session.playerId,
-        now,
-      );
-      const serverTurnIndex = roomWithPresence.interrogation?.turnIndex ?? 0;
+        const withPresence = recordPlayerPresence(
+          storedEntry.room,
+          session.playerId,
+          now,
+        );
+        const preAutoSkipTurnIndex = withPresence.interrogation?.turnIndex ?? 0;
+        const { room: roomWithPresence } = autoSkipAbsentTurnHolder(
+          withPresence,
+          now,
+        );
+        const serverTurnIndex = roomWithPresence.interrogation?.turnIndex ?? 0;
 
-      if (
-        typeof body.expectedTurnIndex === 'number' &&
-        Number.isFinite(body.expectedTurnIndex) &&
-        body.expectedTurnIndex !== serverTurnIndex
-      ) {
+        if (
+          typeof body.expectedTurnIndex === 'number' &&
+          Number.isFinite(body.expectedTurnIndex) &&
+          body.expectedTurnIndex !== serverTurnIndex &&
+          body.expectedTurnIndex !== preAutoSkipTurnIndex
+        ) {
+          await setStoredRoom(
+            roomCode,
+            {
+              ...storedEntry,
+              room: roomWithPresence,
+              lastTouched: now,
+            },
+            now,
+          );
+          return NextResponse.json(
+            {
+              ok: false,
+              error: 'turn_changed',
+              messageAr: 'الدور اتغير، سؤالك لسه محفوظ.',
+              room: scrubRoomForTurnError(roomWithPresence),
+              serverNow: now,
+            },
+            { status: 409 },
+          );
+        }
+
+        const turnPlayer = getCurrentTurnPlayer(roomWithPresence, now);
+        if (!turnPlayer || turnPlayer.id !== session.playerId) {
+          await setStoredRoom(
+            roomCode,
+            {
+              ...storedEntry,
+              room: roomWithPresence,
+              lastTouched: now,
+            },
+            now,
+          );
+          return NextResponse.json(
+            {
+              ok: false,
+              error: turnPlayer
+                ? `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.`
+                : 'لا يوجد محققون في الغرفة.',
+            },
+            { status: 403 },
+          );
+        }
+
+        const rawSlot = getRawTurnSlotPlayer(roomWithPresence);
+        const roomToPersist =
+          rawSlot && rawSlot.id !== session.playerId
+            ? alignTurnIndexToPlayer(roomWithPresence, session.playerId, now)
+            : roomWithPresence;
+
+        authorizedTurnIndex =
+          roomToPersist.interrogation?.turnIndex ?? serverTurnIndex;
         await setStoredRoom(
           roomCode,
           {
             ...storedEntry,
-            room: roomWithPresence,
+            room: roomToPersist,
             lastTouched: now,
           },
           now,
         );
-        return NextResponse.json(
-          {
-            ok: false,
-            error: 'turn_changed',
-            messageAr: 'الدور اتغير، سؤالك لسه محفوظ.',
-            room: scrubRoomForTurnError(roomWithPresence),
-            serverNow: now,
-          },
-          { status: 409 },
-        );
+        return null;
+      });
+      if (turnGateResponse) {
+        return turnGateResponse;
       }
-
-      const turnPlayer = getCurrentTurnPlayer(roomWithPresence, now);
-      if (!turnPlayer || turnPlayer.id !== session.playerId) {
-        await setStoredRoom(
-          roomCode,
-          {
-            ...storedEntry,
-            room: roomWithPresence,
-            lastTouched: now,
-          },
-          now,
-        );
-        return NextResponse.json(
-          {
-            ok: false,
-            error: turnPlayer
-              ? `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.`
-              : 'لا يوجد محققون في الغرفة.',
-          },
-          { status: 403 },
-        );
-      }
-
-      const rawSlot = getRawTurnSlotPlayer(roomWithPresence);
-      const roomToPersist =
-        rawSlot && rawSlot.id !== session.playerId
-          ? alignTurnIndexToPlayer(roomWithPresence, session.playerId, now)
-          : roomWithPresence;
-
-      authorizedTurnIndex = roomToPersist.interrogation?.turnIndex ?? serverTurnIndex;
-      await setStoredRoom(
-        roomCode,
-        {
-          ...storedEntry,
-          room: roomToPersist,
-          lastTouched: now,
-        },
-        now,
-      );
     }
 
     const fullCase = unsealCaseForServer({
@@ -348,8 +367,8 @@ export async function POST(req: NextRequest) {
     }> = [];
     let foundContradictionIds: string[] = [];
 
-    if (storedEntry && storedEntry.room.settings.mode !== 'single_phone') {
-      statementLedger = (storedEntry.room.interrogation?.messages ?? [])
+    if (latestStoredEntry && latestStoredEntry.room.settings.mode !== 'single_phone') {
+      statementLedger = (latestStoredEntry.room.interrogation?.messages ?? [])
         .slice(-40)
         .map((m) => ({
           suspectId: m.suspectId,
@@ -358,7 +377,7 @@ export async function POST(req: NextRequest) {
           answer: m.answer,
         }));
       foundContradictionIds =
-        storedEntry.room.interrogation?.foundContradictionIds ?? [];
+        latestStoredEntry.room.interrogation?.foundContradictionIds ?? [];
     } else {
       if (Array.isArray(body.statementLedger)) {
         statementLedger = body.statementLedger

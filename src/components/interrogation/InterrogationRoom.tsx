@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Compass,
@@ -152,9 +152,22 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [askError, setAskError] = useState('');
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'forensic' | 'summary'>('clues');
+  const [autoSkipToast, setAutoSkipToast] = useState<string | null>(null);
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
+  const lastAutoSkipAtRef = useRef<number>(interrogation?.lastAutoSkip?.at ?? 0);
+
+  useEffect(() => {
+    const lastSkip = interrogation?.lastAutoSkip;
+    if (!lastSkip || lastSkip.at <= lastAutoSkipAtRef.current) return;
+    lastAutoSkipAtRef.current = lastSkip.at;
+    setAutoSkipToast(`اتخطى دور ${lastSkip.playerName} لأنه غايب`);
+    const timer = setTimeout(() => {
+      setAutoSkipToast(null);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [interrogation?.lastAutoSkip]);
 
   const nowForTurns = estimatedServerNow ?? Date.now();
   const currentTurnPlayer = getCurrentTurnPlayer(room, nowForTurns);
@@ -371,6 +384,21 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
 
   return (
     <div className="space-y-5">
+      {autoSkipToast && (
+        <div
+          role="status"
+          className="rounded-2xl border border-amber-400/45 bg-amber-950/50 px-4 py-2.5 text-xs font-bold text-amber-100 flex items-center justify-between gap-3"
+        >
+          <span>{autoSkipToast}</span>
+          <button
+            type="button"
+            onClick={() => setAutoSkipToast(null)}
+            className="text-amber-300 hover:text-amber-100 underline shrink-0"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
       {caseData.generationMeta.mode === 'offline_fallback' && (
         <div className="rounded-2xl border border-amber-500/35 bg-amber-950/30 px-4 py-2.5 text-xs font-bold text-amber-200">
           الوضع المبسط (بدون ذكاء اصطناعي): الردود هنا مبرمجة حسب نوع سؤالك (المكان، الدافع، الشك، أو الأدلة).
