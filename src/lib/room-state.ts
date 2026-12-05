@@ -400,6 +400,67 @@ export function getInterrogationBudgetStatus(room: RoomState): {
   };
 }
 
+export function getMaxForensicRequests(suspectCount: number): number {
+  return suspectCount >= 7 ? 3 : 2;
+}
+
+export function recordForensicRequestInRoom(
+  room: RoomState,
+  params: {
+    testId: string;
+    requestedByPlayerId: string;
+    requestedByName: string;
+    resultAr: string;
+    questionCost: number;
+  },
+  now: number = Date.now(),
+): RoomState {
+  const current =
+    room.interrogation ??
+    createInitialInterrogationState(
+      (room.activeCase?.suspects ?? []).map((s) => s.id),
+      room.players.map((p) => p.id),
+    );
+  const budgetStatus = getInterrogationBudgetStatus(room);
+  const nextUsed = budgetStatus.used + Math.max(1, params.questionCost);
+  const entry = {
+    testId: params.testId,
+    requestedByPlayerId: params.requestedByPlayerId,
+    requestedByName: params.requestedByName,
+    turnNumber: current.turnIndex + 1,
+    resultAr: params.resultAr,
+    at: now,
+  };
+
+  const currentInv =
+    room.investigation ??
+    createInitialInvestigationProgress(room.settings.discussionMinutes);
+  const computedRound = computeClueUnlock({
+    questionsUsed: nextUsed,
+    questionBudget: budgetStatus.budget,
+    foundContradictions: (current.foundContradictionIds ?? []).length,
+  });
+  const autoUnlockedRound = Math.min(
+    3,
+    Math.max(currentInv.unlockedClueRound, computedRound),
+  ) as 1 | 2 | 3;
+
+  return {
+    ...room,
+    interrogation: {
+      ...current,
+      questionBudget: budgetStatus.budget,
+      questionsUsed: nextUsed,
+      forensicRequests: [...(current.forensicRequests ?? []), entry],
+    },
+    investigation: {
+      ...currentInv,
+      unlockedClueRound: autoUnlockedRound,
+    },
+    updatedAt: now,
+  };
+}
+
 export function extendInterrogationBudget(
   room: RoomState,
   extraTurns: number = 2,

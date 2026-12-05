@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
+import { ForensicPanel } from '@/components/investigation/ForensicPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
 import { QUICK_INTERROGATION_QUESTIONS } from '@/lib/interrogation/interrogation-prompts';
 import {
@@ -61,6 +62,7 @@ interface InterrogationRoomProps {
   }) => void | Promise<void>;
   onSkipTurn: () => void | Promise<void>;
   onExtendInterrogation?: () => void | Promise<void>;
+  onRequestForensic?: (testId: string) => Promise<void>;
   onViewBriefing: () => void;
   onUnlockNextClueRound: () => void;
   onHintConfirmed: (hint: HintRecord) => void;
@@ -124,6 +126,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   onRecordExchange,
   onSkipTurn,
   onExtendInterrogation,
+  onRequestForensic,
   onViewBriefing,
   onUnlockNextClueRound,
   onHintConfirmed,
@@ -148,7 +151,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [isAsking, setIsAsking] = useState(false);
   const [askError, setAskError] = useState('');
   const [showAllLogs, setShowAllLogs] = useState(false);
-  const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'summary'>('clues');
+  const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'forensic' | 'summary'>('clues');
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
@@ -827,6 +830,20 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             </span>
           </button>
 
+          {caseData.forensic && (
+            <button
+              type="button"
+              onClick={() => setDockTab('forensic')}
+              className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-black transition ${
+                dockTab === 'forensic'
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:text-white'
+              }`}
+            >
+              <span>الطب الشرعي ({interrogation?.forensicRequests?.length ?? 0})</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setDockTab('summary')}
@@ -888,6 +905,17 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             }
             canRequestHint={isHost || isSinglePhone}
             onHintConfirmed={onHintConfirmed}
+          />
+        )}
+
+        {dockTab === 'forensic' && caseData.forensic && (
+          <ForensicPanel
+            forensic={caseData.forensic}
+            suspectCount={caseData.suspectCount}
+            requests={interrogation?.forensicRequests ?? []}
+            remainingBudget={budgetStatus.remaining}
+            canRequest={isMyTurn}
+            onRequestTest={onRequestForensic}
           />
         )}
 

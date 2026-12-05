@@ -370,3 +370,126 @@ export function validateGeneratedCaseStructure(
     errors,
   };
 }
+
+function parseHhMmMinutes(hhmm: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/**
+ * Validates forensic report & tests. If invalid, callers strip `forensic` instead of failing the whole case.
+ */
+export function validateCaseForensic(candidate: GeneratedCase): CaseValidationReport {
+  const f = candidate.forensic;
+  if (!f) return { valid: true, errors: [] };
+
+  const errors: string[] = [];
+  const suspectIds = new Set(candidate.suspects.map((s) => s.id));
+  const clueIds = new Set(candidate.clues.map((c) => c.id));
+  const culprit = candidate.suspects.find((s) => s.isCulprit);
+
+  const publicForensicText = [
+    f.baseline.examinerName,
+    f.baseline.causeOfDeath,
+    f.baseline.timeOfDeath.basis,
+    f.baseline.limitations,
+    ...f.baseline.injuries.flatMap((i) => [i.location, i.description]),
+    ...f.baseline.labNotes.flatMap((l) => [l.sample, l.finding, l.limitation]),
+    ...f.tests.flatMap((t) => [t.titleAr, t.descriptionAr]),
+  ].join(' ');
+
+  for (const s of candidate.suspects) {
+    const tokens = s.name
+      .replace(/["«»]/g, '')
+      .split(/\s+/)
+      .filter((tok) => tok.length >= 3);
+    for (const tok of tokens) {
+      if (publicForensicText.includes(tok)) {
+        errors.push(`Forensic public text leaks suspect name token "${tok}".`);
+        break;
+      }
+    }
+  }
+  if (culprit?.role && culprit.role.trim().length >= 4 && publicForensicText.includes(culprit.role.trim())) {
+    errors.push('Forensic public text leaks culprit role.');
+  }
+
+  const minConsistent = Math.max(2, Math.ceil(candidate.suspects.length / 2));
+  if (!Array.isArray(f.baseline.findingMeta) || f.baseline.findingMeta.length === 0) {
+    errors.push('Forensic baseline.findingMeta is required.');
+  } else {
+    let hasMisleading = false;
+    for (const meta of f.baseline.findingMeta) {
+      if (meta.misleading) hasMisleading = true;
+      const validIds = (meta.consistentSuspectIds ?? []).filter((id) => suspectIds.has(id));
+      if (validIds.length < minConsistent) {
+        errors.push(`Finding "${meta.findingId}" consistentSuspectIds < ${minConsistent}.`);
+      }
+    }
+    if (!hasMisleading) {
+      errors.push('Forensic baseline must include at least one misleading finding.');
+    }
+  }
+
+  const fromMin = parseHhMmMinutes(f.baseline.timeOfDeath.from);
+  const toMin = parseHhMmMinutes(f.baseline.timeOfDeath.to);
+  const trueMin = parseHhMmMinutes(f.truth.trueTimeOfDeath);
+  if (fromMin === null || toMin === null || trueMin === null) {
+    errors.push('Forensic timeOfDeath / trueTimeOfDeath must use valid HH:mm format.');
+  } else {
+    if (fromMin >= toMin || toMin - fromMin < 90) {
+      errors.push('Forensic baseline timeOfDeath window must have from < to and width >= 90 minutes.');
+    }
+    if (trueMin < fromMin || trueMin > toMin) {
+      errors.push('Forensic trueTimeOfDeath must lie inside baseline timeOfDeath window.');
+    }
+  }
+
+  const expectedTests = candidate.suspects.length >= 7 ? 5 : 4;
+  if (!Array.isArray(f.tests) || f.tests.length < expectedTests) {
+    errors.push(`Expected at least ${expectedTests} forensic tests.`);
+  } else {
+    if (!f.tests.some((t) => t.isDecoy)) {
+      errors.push('Forensic tests must include at least one decoy test.');
+    }
+    for (const t of f.tests) {
+      for (const sid of t.consistentSuspectIds ?? []) {
+        if (!suspectIds.has(sid)) {
+          errors.push(`Forensic test "${t.id}" references unknown suspectId "${sid}".`);
+        }
+      }
+      for (const cid of t.supportsClueIds ?? []) {
+        if (!clueIds.has(cid)) {
+          errors.push(`Forensic test "${t.id}" references unknown clueId "${cid}".`);
+        }
+      }
+    }
+  }
+
+  const allForensicText = [
+    publicForensicText,
+    f.truth.trueCause,
+    f.truth.fitNote,
+    ...f.tests.map((t) => t.resultAr),
+  ].join(' ');
+
+  if (
+    containsForeignScriptCharacters(allForensicText) ||
+    containsMixedArabicLatinWord(allForensicText) ||
+    containsMidWordDot(allForensicText) ||
+    containsPlaceholderCharacterLabel(allForensicText)
+  ) {
+    errors.push('Forensic text contains corrupted/foreign script or placeholder characters.');
+  }
+  for (const term of DISALLOWED_SENSITIVE_TERMS) {
+    if (allForensicText.includes(term)) {
+      errors.push(`Forensic text violates safety policy (${term}).`);
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}

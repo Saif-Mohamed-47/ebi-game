@@ -73,6 +73,59 @@ export interface CaseClue {
   misleadsSuspectId?: string;
 }
 
+export type ForensicTestKind =
+  | 'deep_autopsy'
+  | 'toxicology'
+  | 'trace_evidence'
+  | 'tod_refine'
+  | 'tool_match';
+
+export interface ForensicBaselineReport {
+  examinerName: string;
+  causeOfDeath: string;
+  timeOfDeath: {
+    from: string;
+    to: string;
+    confidence: 'low' | 'medium' | 'high';
+    basis: string;
+  };
+  injuries: Array<{ id: string; location: string; description: string }>;
+  labNotes: Array<{ id: string; sample: string; finding: string; limitation: string }>;
+  limitations: string;
+  findingMeta: Array<{
+    findingId: string;
+    consistentSuspectIds: string[];
+    misleading?: boolean;
+  }>;
+}
+
+export interface ForensicTest {
+  id: string;
+  kind: ForensicTestKind;
+  titleAr: string;
+  descriptionAr: string;
+  questionCost: number;
+  resultAr: string;
+  consistentSuspectIds: string[];
+  supportsClueIds?: string[];
+  isDecoy: boolean;
+}
+
+export interface CaseForensic {
+  baseline: ForensicBaselineReport;
+  tests: ForensicTest[];
+  truth: {
+    trueCause: string;
+    trueTimeOfDeath: string;
+    fitNote: string;
+  };
+}
+
+export interface PublicForensicData {
+  baseline: Omit<ForensicBaselineReport, 'findingMeta'>;
+  tests: Array<Pick<ForensicTest, 'id' | 'kind' | 'titleAr' | 'descriptionAr' | 'questionCost'>>;
+}
+
 export interface CaseSolution {
   culpritId: string;
   culpritName: string;
@@ -125,6 +178,7 @@ export interface GeneratedCase {
   contradictions: CaseContradiction[];
   keyClueId?: string;
   difficultyTag?: 'interrogation_required' | 'clue_deducible';
+  forensic?: CaseForensic;
   discussionPrompts: string[];
   solution: CaseSolution;
   historicalMeta?: CaseHistoricalMeta;
@@ -153,6 +207,7 @@ export interface PublicCaseData {
   suspectCount: number;
   difficulty: DifficultyProfile;
   difficultyTag?: 'interrogation_required' | 'clue_deducible';
+  forensic?: PublicForensicData;
   suspects: PublicCaseSuspect[];
   clues: PublicCaseClue[];
   discussionPrompts: string[];
@@ -180,6 +235,7 @@ export interface CaseRevealPayload {
   trickName: string;
   contradictions: CaseContradiction[];
   keyClueId?: string;
+  forensic?: CaseForensic;
   historicalMeta?: CaseHistoricalMeta;
   verifierConclusion: string;
   suspectsReveal: CaseSuspectReveal[];
@@ -204,6 +260,7 @@ export interface ClientCaseData extends Omit<PublicCaseData, 'suspects' | 'clues
   trickName?: string;
   contradictions?: CaseContradiction[];
   keyClueId?: string;
+  forensic?: PublicForensicData | CaseForensic;
   solution?: CaseSolution;
   historicalMeta?: CaseHistoricalMeta;
 }
@@ -217,5 +274,7 @@ export interface CaseVerificationResult {
   innocentEquallyImplicatedIds: string[];
   hasContradiction: boolean;
   multiplePossibleCulprits: boolean;
+  forensicNarrowsToSingleSuspect?: boolean;
+  forensicConsistent?: boolean;
   reasoning: string;
 }

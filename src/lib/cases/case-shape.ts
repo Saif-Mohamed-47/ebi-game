@@ -1,6 +1,6 @@
 import type { CaseContradiction, GeneratedCase } from '@/types/cases';
 
-export const CASE_SCHEMA_VERSION = 2;
+export const CASE_SCHEMA_VERSION = 3;
 
 export function formatContradictionText(c: CaseContradiction): string {
   if (c.legacyText && c.legacyText.trim()) {

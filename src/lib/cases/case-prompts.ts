@@ -39,6 +39,7 @@ export function buildFictionalCasePrompt(params: {
   retryFeedback?: string;
 }): string {
   const settingDesc = resolveSettingDescription(params.setting);
+  const forensicTestCount = params.difficulty.suspectCount >= 7 ? 5 : 4;
   return `صمم قضية تحقيق جديدة بالكامل بأجواء مصرية (${settingDesc}) مستخدماً seed: ${params.seed}.
 مستوى التعقيد المطلوب:
 - عدد المشتبه فيهم بالضبط: ${params.difficulty.suspectCount} (واحد بس isCulprit: true).
@@ -49,6 +50,7 @@ export function buildFictionalCasePrompt(params: {
   * round 3: دليل الحسم (decisive: true) ورقمه يتحط في keyClueId.
 - عدد التناقضات البنيوية المطلوبة: ${params.difficulty.contradictionsCount} (واحد على الأقل على الجاني)، وكل تناقض فيه بالظبط الحقول: id, suspectId, claimKey ("time"|"place"|"object"|"person"), claimA, claimB, probeQuestionA, probeQuestionB, refutingClueId. السؤالين بالعامية المصرية الطبيعية ومختلفين عن بعض تماماً (probeQuestionA !== probeQuestionB).
 - استخدم فكرة الحيلة الجنائية دي أو ما يشبهها: ${params.trick.name} (${params.trick.desc}).
+- قسم الطب الشرعي (forensic): يتولد في نفس الرد ويكون متسق مع الجاني والـ timeline، بس ممنوع تماماً ذكر أي اسم مشتبه أو دور الجاني في baseline أو أسماء التحقيقات، ونافذة وقت الوفاة (from/to بصيغة HH:mm) عرضها >= 90 دقيقة وتحتوي trueTimeOfDeath، وفيها ${forensicTestCount} تحقيقات (واحد على الأقل isDecoy: true) بتكلفة questionCost: 2.
 ${params.retryFeedback ? `\nتنبيه تصحيحي من المراجع المنطقي (عالج المشكلة دي):\n${params.retryFeedback}\n` : ''}
 أعد JSON بهذه البنية بالضبط:
 {
@@ -105,6 +107,21 @@ ${params.retryFeedback ? `\nتنبيه تصحيحي من المراجع المن
     "keyCluesUsed": ["دليل 1", "دليل 2"],
     "commonMistakes": "فين ممكن اللاعبين يغلطوا ويتخدعوا",
     "trickExplanation": "شرح الحيلة التقنية في الجريمة"
+  },
+  "forensic": {
+    "baseline": {
+      "examinerName": "د. اسم الطبيب الشرعي بالمصري",
+      "causeOfDeath": "سبب الوفاة/الإصابة بدون أي اسم مشتبه",
+      "timeOfDeath": { "from": "21:00", "to": "23:00", "confidence": "medium", "basis": "أساس التقدير" },
+      "injuries": [{ "id": "inj1", "location": "الموضع", "description": "وصف مهني بدون عنف مفرط" }],
+      "labNotes": [{ "id": "lab1", "sample": "العينة", "finding": "النتيجة الأولية", "limitation": "حدود الفحص" }],
+      "limitations": "اللي التقرير مش قادر يحسمه",
+      "findingMeta": [{ "findingId": "inj1", "consistentSuspectIds": ["s1", "s2", "s3"], "misleading": true }]
+    },
+    "tests": [
+      { "id": "ft1", "kind": "tod_refine", "titleAr": "عنوان الفحص", "descriptionAr": "وصف الفحص", "questionCost": 2, "resultAr": "النتيجة التفصيلية", "consistentSuspectIds": ["s1", "s2"], "supportsClueIds": ["c3"], "isDecoy": false }
+    ],
+    "truth": { "trueCause": "السبب الحقيقي", "trueTimeOfDeath": "22:15", "fitNote": "تفسير التوافق مع التقرير" }
   }
 }`;
 }
@@ -191,6 +208,21 @@ ${params.retryFeedback ? `\nملاحظة المراجع المنطقي لإصل�
     "keyCluesUsed": ["دليل 1", "دليل 2"],
     "commonMistakes": "فين ممكن اللاعبين يغلطوا ويتخدعوا",
     "trickExplanation": "شرح الحيلة التقنية في الجريمة"
+  },
+  "forensic": {
+    "baseline": {
+      "examinerName": "د. اسم الطبيب الشرعي بالمصري",
+      "causeOfDeath": "سبب الوفاة/الإصابة بدون أي اسم مشتبه",
+      "timeOfDeath": { "from": "21:00", "to": "23:00", "confidence": "medium", "basis": "أساس التقدير" },
+      "injuries": [{ "id": "inj1", "location": "الموضع", "description": "وصف مهني بدون عنف مفرط" }],
+      "labNotes": [{ "id": "lab1", "sample": "العينة", "finding": "النتيجة الأولية", "limitation": "حدود الفحص" }],
+      "limitations": "اللي التقرير مش قادر يحسمه",
+      "findingMeta": [{ "findingId": "inj1", "consistentSuspectIds": ["s1", "s2", "s3"], "misleading": true }]
+    },
+    "tests": [
+      { "id": "ft1", "kind": "tod_refine", "titleAr": "عنوان الفحص", "descriptionAr": "وصف الفحص", "questionCost": 2, "resultAr": "النتيجة التفصيلية", "consistentSuspectIds": ["s1", "s2"], "supportsClueIds": ["c3"], "isDecoy": false }
+    ],
+    "truth": { "trueCause": "السبب الحقيقي", "trueTimeOfDeath": "22:15", "fitNote": "تفسير التوافق مع التقرير" }
   }
 }`;
 }
@@ -260,6 +292,8 @@ export const EBI_VERIFIER_SYSTEM_PROMPT = `أنت محقق منطقي مستقل
   "innocentEquallyImplicatedIds": [],
   "hasContradiction": false,
   "multiplePossibleCulprits": false,
+  "forensicNarrowsToSingleSuspect": false,
+  "forensicConsistent": true,
   "reasoning": "شرح مختصر بالعربي ليه الأدلة بتوصل للشخص ده وهل الاستجواب ضروري لكشف التناقض"
 }`;
 
@@ -288,15 +322,37 @@ export function buildVerificationUserPrompt(candidate: GeneratedCase): string {
     refutingClueId: x.refutingClueId,
   }));
 
+  const sanitizedForensic = candidate.forensic
+    ? {
+        baseline: {
+          examinerName: candidate.forensic.baseline.examinerName,
+          causeOfDeath: candidate.forensic.baseline.causeOfDeath,
+          timeOfDeath: candidate.forensic.baseline.timeOfDeath,
+          injuries: candidate.forensic.baseline.injuries,
+          labNotes: candidate.forensic.baseline.labNotes,
+          limitations: candidate.forensic.baseline.limitations,
+        },
+        tests: candidate.forensic.tests.map((t) => ({
+          id: t.id,
+          kind: t.kind,
+          titleAr: t.titleAr,
+          descriptionAr: t.descriptionAr,
+          questionCost: t.questionCost,
+        })),
+      }
+    : undefined;
+
   return `حلّل القضية دي وحدد الجاني الوحيد والأدلة الحاسمة (decisiveClueIds):
 العنوان: ${candidate.title}
 ملخص الحادثة: ${candidate.incidentSummary}
 المشتبه فيهم: ${JSON.stringify(sanitizedSuspects, null, 2)}
 الأدلة المتاحة للاعبين: ${JSON.stringify(sanitizedClues, null, 2)}
 التناقضات البنيوية (بدون كشف الحل): ${JSON.stringify(sanitizedContradictions, null, 2)}
+${sanitizedForensic ? `تقرير الطب الشرعي (بدون أسرار): ${JSON.stringify(sanitizedForensic, null, 2)}` : ''}
 
 تحقق من الآتي:
 1. هل probeQuestionA بعدين probeQuestionB بيكشفوا تعارض حقيقي في كلام نفس الشخص ومع refutingClueId؟ (contradictionReachable)
 2. هل القضية محتاجة استجواب فعلاً (requiresInterrogation: true) ولا بتتحل من كروت الأدلة لوحدها؟
-3. هل في أي أبرياء مدانين بنفس القوة (innocentEquallyImplicatedIds) أو تناقض تواريخ/أدلة؟`;
+3. هل في أي أبرياء مدانين بنفس القوة (innocentEquallyImplicatedIds) أو تناقض تواريخ/أدلة؟
+4. لو في تقرير طب شرعي: هل بيضيّق الدايرة لشخص واحد من البداية (forensicNarrowsToSingleSuspect) وهل متسق مع الوقائع (forensicConsistent)؟`;
 }

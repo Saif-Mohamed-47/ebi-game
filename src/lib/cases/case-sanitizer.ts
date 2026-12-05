@@ -43,6 +43,27 @@ export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
     suspectCount: fullCase.suspectCount,
     difficulty: fullCase.difficulty,
     ...(fullCase.difficultyTag ? { difficultyTag: fullCase.difficultyTag } : {}),
+    ...(fullCase.forensic
+      ? {
+          forensic: {
+            baseline: {
+              examinerName: fullCase.forensic.baseline.examinerName,
+              causeOfDeath: fullCase.forensic.baseline.causeOfDeath,
+              timeOfDeath: fullCase.forensic.baseline.timeOfDeath,
+              injuries: fullCase.forensic.baseline.injuries,
+              labNotes: fullCase.forensic.baseline.labNotes,
+              limitations: fullCase.forensic.baseline.limitations,
+            },
+            tests: fullCase.forensic.tests.map((t) => ({
+              id: t.id,
+              kind: t.kind,
+              titleAr: t.titleAr,
+              descriptionAr: t.descriptionAr,
+              questionCost: t.questionCost,
+            })),
+          },
+        }
+      : {}),
     suspects,
     clues,
     discussionPrompts: fullCase.discussionPrompts,
@@ -85,6 +106,7 @@ export function buildRevealPayload(fullCase: GeneratedCase): CaseRevealPayload {
     trickName: fullCase.trickName,
     contradictions: fullCase.contradictions,
     keyClueId: fullCase.keyClueId,
+    ...(fullCase.forensic ? { forensic: fullCase.forensic } : {}),
     historicalMeta: fullCase.historicalMeta,
     verifierConclusion: fullCase.generationMeta.verifierConclusion,
     suspectsReveal,
@@ -136,6 +158,7 @@ export function mergeRevealIntoCase(
     }),
     contradictions: reveal.contradictions,
     keyClueId: reveal.keyClueId,
+    ...(reveal.forensic ? { forensic: reveal.forensic } : {}),
     discussionPrompts: publicCase.discussionPrompts,
     solution: reveal.solution,
     historicalMeta: reveal.historicalMeta,

@@ -284,6 +284,21 @@ export const StagedRevealPanel: React.FC<StagedRevealPanelProps> = ({
                 {caseData.historicalMeta.trickOriginNote}
               </div>
             )}
+
+          {caseData.forensic?.truth && (
+            <div className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-4 text-xs">
+              <div className="mb-1.5 font-black text-emerald-300">
+                الطب الشرعي: الحقيقة
+              </div>
+              <p className="text-slate-200">
+                <span className="font-bold text-white">السبب الحقيقي: </span>
+                {caseData.forensic.truth.trueCause} —{' '}
+                <span className="font-bold text-white">وقت الوفاة: </span>
+                {caseData.forensic.truth.trueTimeOfDeath}
+              </p>
+              <p className="mt-1 text-slate-300">{caseData.forensic.truth.fitNote}</p>
+            </div>
+          )}
         </section>
       )}
 

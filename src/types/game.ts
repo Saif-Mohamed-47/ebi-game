@@ -223,6 +223,15 @@ export interface InterrogationMessage {
   createdAt: number;
 }
 
+export interface ForensicRequestRecord {
+  testId: string;
+  requestedByPlayerId: string;
+  requestedByName: string;
+  turnNumber: number;
+  resultAr: string;
+  at: number;
+}
+
 export interface InterrogationState {
   turnIndex: number;
   roundNumber: number;
@@ -230,6 +239,7 @@ export interface InterrogationState {
   questionBudget?: number;
   questionsUsed?: number;
   foundContradictionIds?: string[];
+  forensicRequests?: ForensicRequestRecord[];
   messages: InterrogationMessage[];
   suspectExpressions: Record<string, AvatarExpression>;
   refusingSuspectIds: string[];

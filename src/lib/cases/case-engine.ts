@@ -18,6 +18,7 @@ import { normalizeCaseShape } from '@/lib/cases/case-shape';
 import {
   createSeededRng,
   generateSeededSuspectAvatar,
+  validateCaseForensic,
   validateGeneratedCaseStructure,
 } from '@/lib/cases/case-validator';
 import { clampSuspectCount, computeDifficultyProfile } from '@/lib/difficulty';
@@ -31,6 +32,7 @@ import {
 import type {
   CaseClue,
   CaseContradiction,
+  CaseForensic,
   CaseSuspect,
   CaseVerificationResult,
   GeneratedCase,
@@ -72,6 +74,7 @@ interface RawAiCasePayload {
   }>;
   keyClueId?: string;
   contradictions?: Array<string | Partial<CaseContradiction>>;
+  forensic?: CaseForensic;
   discussionPrompts?: string[];
   commonMistakes?: string;
   solution?: {
@@ -93,6 +96,8 @@ interface RawVerifierPayload {
   innocentEquallyImplicatedIds?: string[];
   hasContradiction?: boolean;
   multiplePossibleCulprits?: boolean;
+  forensicNarrowsToSingleSuspect?: boolean;
+  forensicConsistent?: boolean;
   reasoning?: string;
 }
 
@@ -240,6 +245,9 @@ export async function verifyCaseWithAi(
     innocentEquallyImplicatedIds,
     hasContradiction,
     multiplePossibleCulprits,
+    forensicNarrowsToSingleSuspect: Boolean(data.forensicNarrowsToSingleSuspect),
+    forensicConsistent:
+      typeof data.forensicConsistent === 'boolean' ? data.forensicConsistent : true,
     reasoning,
   };
 }
@@ -1084,6 +1092,7 @@ export async function generateOrLoadCase(
         clues,
         keyClueId: data.keyClueId?.trim(),
         contradictions: (data.contradictions ?? []) as unknown as GeneratedCase['contradictions'],
+        ...(data.forensic ? { forensic: data.forensic } : {}),
         discussionPrompts: data.discussionPrompts?.length
           ? data.discussionPrompts
           : ['مين كان عنده فرصة؟', 'مين كان ليه دافع؟', 'إيه اللي ما يتفسرش؟'],
@@ -1124,8 +1133,27 @@ export async function generateOrLoadCase(
         continue;
       }
 
+      // Strip invalid forensic instead of failing the whole case
+      if (candidate.forensic) {
+        const forensicCheck = validateCaseForensic(candidate);
+        if (!forensicCheck.valid) {
+          console.warn(
+            `[EBI CaseGen] stripping invalid forensic: ${forensicCheck.errors.join(' | ')}`,
+          );
+          delete candidate.forensic;
+        }
+      }
+
       // Step 2: Independent AI Logic Verification (Band 6) + Relaxation Ladder
       const verification = await verifyCaseWithAi(candidate, llmCaller);
+      if (
+        candidate.forensic &&
+        (verification.forensicNarrowsToSingleSuspect ||
+          verification.forensicConsistent === false)
+      ) {
+        console.warn('[EBI CaseGen] stripping forensic per verifier check');
+        delete candidate.forensic;
+      }
       if (!verification.passed) {
         const onlyInterrogationFailure =
           verification.predictedCulpritId === candidate.solution.culpritId &&

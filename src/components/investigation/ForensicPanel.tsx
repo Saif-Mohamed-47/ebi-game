@@ -1,0 +1,206 @@
+'use client';
+
+import React, { useState } from 'react';
+import { FlaskConical, Lock, Microscope, ShieldAlert, Clock } from 'lucide-react';
+import { getMaxForensicRequests } from '@/lib/room-state';
+import type { PublicForensicData, CaseForensic } from '@/types/cases';
+import type { ForensicRequestRecord } from '@/types/game';
+
+interface ForensicPanelProps {
+  forensic: PublicForensicData | CaseForensic;
+  suspectCount: number;
+  requests: ForensicRequestRecord[];
+  remainingBudget: number;
+  canRequest: boolean;
+  readOnly?: boolean;
+  onRequestTest?: (testId: string) => Promise<void>;
+}
+
+export const ForensicPanel: React.FC<ForensicPanelProps> = ({
+  forensic,
+  suspectCount,
+  requests,
+  remainingBudget,
+  canRequest,
+  readOnly = false,
+  onRequestTest,
+}) => {
+  const [confirmTestId, setConfirmTestId] = useState<string | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const maxCap = getMaxForensicRequests(suspectCount);
+  const remainingCap = Math.max(0, maxCap - requests.length);
+  const requestedMap = new Map(requests.map((r) => [r.testId, r]));
+
+  const handleConfirm = async (testId: string) => {
+    if (!onRequestTest || loadingId) return;
+    setLoadingId(testId);
+    setErrorMsg('');
+    try {
+      await onRequestTest(testId);
+      setConfirmTestId(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'تعذر طلب الفحص الشرعي.');
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4 rounded-3xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
+      {/* Baseline Report */}
+      <div className="rounded-2xl border border-amber-500/30 bg-slate-950/85 p-4 text-xs">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-black text-amber-300">
+            <Microscope className="h-4 w-4" />
+            <span>تقرير الطب الشرعي المبدئي — {forensic.baseline.examinerName}</span>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold text-slate-300">
+            <Clock className="h-3 w-3 text-amber-400" />
+            نافذة الوفاة: {forensic.baseline.timeOfDeath.from} – {forensic.baseline.timeOfDeath.to}
+          </span>
+        </div>
+
+        <p className="mb-2 font-bold text-white">
+          السبب المبدئي: <span className="font-normal text-slate-200">{forensic.baseline.causeOfDeath}</span>
+        </p>
+
+        {forensic.baseline.injuries.length > 0 && (
+          <div className="mb-2 space-y-1">
+            <div className="font-bold text-slate-300">الإصابات والمعاينة:</div>
+            {forensic.baseline.injuries.map((inj) => (
+              <div key={inj.id} className="text-slate-300">
+                • <span className="font-semibold text-white">{inj.location}:</span> {inj.description}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {forensic.baseline.labNotes.length > 0 && (
+          <div className="mb-2 space-y-1">
+            <div className="font-bold text-slate-300">ملاحظات المعمل الأولية:</div>
+            {forensic.baseline.labNotes.map((lab) => (
+              <div key={lab.id} className="text-slate-300">
+                • <span className="font-semibold text-white">{lab.sample}:</span> {lab.finding}{' '}
+                <span className="text-slate-400">({lab.limitation})</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 text-[11px] text-slate-400">
+          <span className="font-bold text-slate-300">حدود التقرير: </span>
+          {forensic.baseline.limitations}
+        </div>
+      </div>
+
+      {/* Requested Results */}
+      {requests.length > 0 && (
+        <div className="space-y-2">
+          <div className="text-xs font-black text-emerald-300">
+            نتايج المعمل المطلوبة ({requests.length}/{maxCap})
+          </div>
+          {requests.map((req) => {
+            const testMeta = forensic.tests.find((t) => t.id === req.testId);
+            return (
+              <div
+                key={req.testId}
+                className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-3.5 text-xs"
+              >
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="font-black text-white">{testMeta?.titleAr ?? req.testId}</span>
+                  <span className="text-[10px] text-emerald-300">طلبها: {req.requestedByName}</span>
+                </div>
+                <p className="leading-relaxed text-slate-200">{req.resultAr}</p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Available Lab Tests */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="flex items-center gap-1.5 font-black text-white">
+            <FlaskConical className="h-4 w-4 text-amber-400" />
+            <span>فحوصات المعمل المتاحة</span>
+          </span>
+          <span className="text-[11px] font-bold text-amber-300">
+            متبقي {remainingCap} من {maxCap} فحوصات
+          </span>
+        </div>
+
+        {errorMsg && (
+          <div role="alert" className="rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-200">
+            {errorMsg}
+          </div>
+        )}
+
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          {forensic.tests.map((test) => {
+            const already = requestedMap.has(test.id);
+            const cost = Math.max(1, test.questionCost || 2);
+            const affordable = remainingBudget >= cost && remainingCap > 0 && canRequest;
+            return (
+              <div
+                key={test.id}
+                className={`rounded-2xl border p-3 text-xs ${
+                  already
+                    ? 'border-emerald-500/30 bg-emerald-950/10 opacity-75'
+                    : 'border-slate-800 bg-slate-950/75'
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="font-black text-white">{test.titleAr}</span>
+                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    التكلفة: {cost} أسئلة
+                  </span>
+                </div>
+                <p className="mb-2.5 text-[11px] text-slate-400">{test.descriptionAr}</p>
+
+                {!readOnly && !already && (
+                  confirmTestId === test.id ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!affordable || loadingId === test.id}
+                        onClick={() => void handleConfirm(test.id)}
+                        className="ebi-btn-amber rounded-xl bg-amber-500 px-3 py-1.5 text-[11px] font-black text-slate-950 disabled:opacity-50"
+                      >
+                        {loadingId === test.id ? 'جاري الفحص...' : `تأكيد (-${cost} أسئلة)`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmTestId(null)}
+                        className="rounded-xl border border-slate-700 px-2.5 py-1.5 text-[11px] font-bold text-slate-300"
+                      >
+                        تراجع
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!affordable}
+                      onClick={() => setConfirmTestId(test.id)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {!affordable && <Lock className="h-3 w-3" />}
+                      <span>اطلب الفحص</span>
+                    </button>
+                  )
+                )}
+                {already && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300">
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    تم استلام النتيجة
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

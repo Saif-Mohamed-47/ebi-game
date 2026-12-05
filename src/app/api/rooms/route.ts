@@ -9,9 +9,11 @@ import {
   extendInterrogationBudget,
   getCurrentTurnPlayer,
   getInterrogationBudgetStatus,
+  getMaxForensicRequests,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
   mergeTheoriesById,
+  recordForensicRequestInRoom,
   recordInterrogationExchange,
   recordPlayerPresence,
   removePlayerFromRoom,
@@ -265,6 +267,7 @@ interface RoomsPostBody {
     | 'record_exchange'
     | 'skip_turn'
     | 'extend_interrogation'
+    | 'forensic_request'
     | 'start_voting'
     | 'cast_vote'
     | 'close_voting';
@@ -288,6 +291,7 @@ interface RoomsPostBody {
   reactionMs?: number;
   caseId?: string;
   caseSeal?: string | null;
+  testId?: string;
   voterName?: string;
   blockedVoterIds?: string[];
   votesCount?: number;
@@ -1398,6 +1402,139 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         verified.playerId,
         now,
       );
+      await setStoredRoom(
+        code,
+        {
+          ...latestEntry,
+          room: updated,
+          lastTouched: now,
+        },
+        now,
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 5f) FORENSIC REQUEST: verifies player token, turn ownership, cap, budget, and unseals static resultAr
+  if (String(body.action) === 'forensic_request') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return NextResponse.json(
+        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح لطلب فحص الطب الشرعي.' },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const testId = body.testId?.trim();
+    if (!testId) {
+      return NextResponse.json(
+        { ok: false, error: 'معرّف الفحص الشرعي مطلوب.' },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    return withRoomLock(code, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return NextResponse.json(
+          { ok: false, error: 'الغرفة غير موجودة أو انتهت صلاحيتها.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const roomWithPresence = recordPlayerPresence(
+        latestEntry.room,
+        verified.playerId,
+        now,
+      );
+      if (roomWithPresence.phase !== 'interrogation') {
+        return NextResponse.json(
+          { ok: false, error: 'طلبات الطب الشرعي متاحة أثناء مرحلة الاستجواب فقط.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const isSinglePhoneHost =
+        roomWithPresence.settings.mode === 'single_phone' && verified.isHost;
+      const turnPlayer = getCurrentTurnPlayer(roomWithPresence, now);
+      if (!turnPlayer) {
+        return NextResponse.json(
+          { ok: false, error: 'لا يوجد محققون في الغرفة.' },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (!isSinglePhoneHost && turnPlayer.id !== verified.playerId) {
+        return NextResponse.json(
+          { ok: false, error: `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.` },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const existingRequests = roomWithPresence.interrogation?.forensicRequests ?? [];
+      if (existingRequests.some((r) => r.testId === testId)) {
+        return NextResponse.json(
+          { ok: false, error: 'الفحص ده اتطلب قبل كده.' },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const maxCap = getMaxForensicRequests(
+        roomWithPresence.activeCase?.suspects.length ??
+          roomWithPresence.settings.suspectCount,
+      );
+      if (existingRequests.length >= maxCap) {
+        return NextResponse.json(
+          { ok: false, error: `وصلتم للحد الأقصى من فحوصات المعمل (${maxCap}).` },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const fullCase = unsealCaseForServer({
+        caseSeal: roomWithPresence.caseSeal ?? body.caseSeal,
+        roomCode: code,
+        caseId: roomWithPresence.activeCase?.id ?? body.caseId,
+        now,
+      });
+      const testObj = fullCase?.forensic?.tests.find((t) => t.id === testId);
+      if (!testObj) {
+        return NextResponse.json(
+          { ok: false, error: 'الفحص المطلوب غير موجود في ملف القضية.' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const cost = Math.max(1, testObj.questionCost || 2);
+      const budgetStatus = getInterrogationBudgetStatus(roomWithPresence);
+      if (budgetStatus.remaining < cost) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `رصيد الأسئلة المتبقي (${budgetStatus.remaining}) غير كافٍ لتكلفة الفحص (${cost}).`,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const updated = recordForensicRequestInRoom(
+        roomWithPresence,
+        {
+          testId: testObj.id,
+          requestedByPlayerId: turnPlayer.id,
+          requestedByName: turnPlayer.name,
+          resultAr: testObj.resultAr,
+          questionCost: cost,
+        },
+        now,
+      );
+
       await setStoredRoom(
         code,
         {
