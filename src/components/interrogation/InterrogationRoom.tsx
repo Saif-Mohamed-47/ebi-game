@@ -19,6 +19,7 @@ import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { ForensicPanel } from '@/components/investigation/ForensicPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
+import { describeExtendAction } from '@/lib/interrogation/extend-copy';
 import { QUICK_INTERROGATION_QUESTIONS } from '@/lib/interrogation/interrogation-prompts';
 import {
   createInitialInvestigationProgress,
@@ -121,15 +122,25 @@ export function resolveExtendButtonState(params: {
   isHost: boolean;
   canAskMore: boolean;
   hasHandler: boolean;
+  budget?: number;
+  used?: number;
+  remaining?: number;
+  playerCount?: number;
 }): { visible: boolean; disabled: boolean; reason: string | null } {
   if (!params.isHost || !params.hasHandler) {
     return { visible: false, disabled: true, reason: null };
   }
   if (params.canAskMore) {
+    const copy = describeExtendAction({
+      budget: params.budget ?? 9,
+      used: params.used ?? 0,
+      remaining: params.remaining ?? 1,
+      playerCount: params.playerCount ?? 1,
+    });
     return {
       visible: true,
       disabled: true,
-      reason: 'متاح لما الميزانية تخلص',
+      reason: copy.reason,
     };
   }
   return { visible: true, disabled: false, reason: null };
@@ -197,26 +208,43 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   );
 
   const budgetStatus = getInterrogationBudgetStatus(room);
+  const extendCopy = describeExtendAction({
+    budget: budgetStatus.budget,
+    used: budgetStatus.used,
+    remaining: budgetStatus.remaining,
+    playerCount: room.players.length,
+  });
   const prevBudgetRef = useRef<number>(budgetStatus.budget);
   useEffect(() => {
     if (budgetStatus.budget > prevBudgetRef.current) {
-      setExtendNotice('تم تمديد الاستجواب دورين إضافيين');
+      const prevCopy = describeExtendAction({
+        budget: prevBudgetRef.current,
+        used: budgetStatus.used,
+        remaining: budgetStatus.remaining,
+        playerCount: room.players.length,
+      });
+      setExtendNotice(prevCopy.notice);
     }
     prevBudgetRef.current = budgetStatus.budget;
-  }, [budgetStatus.budget]);
+  }, [budgetStatus.budget, budgetStatus.remaining, budgetStatus.used, room.players.length]);
 
   const extendButtonState = resolveExtendButtonState({
     isHost,
     canAskMore: budgetStatus.canAskMore,
     hasHandler: Boolean(onExtendInterrogation),
+    budget: budgetStatus.budget,
+    used: budgetStatus.used,
+    remaining: budgetStatus.remaining,
+    playerCount: room.players.length,
   });
 
   const handleTriggerExtend = async () => {
     if (!onExtendInterrogation || extendButtonState.disabled || isExtending) return;
+    const noticeText = extendCopy.notice;
     setIsExtending(true);
     try {
       await onExtendInterrogation();
-      setExtendNotice('تم تمديد الاستجواب دورين إضافيين');
+      setExtendNotice(noticeText);
     } finally {
       setIsExtending(false);
     }
@@ -587,12 +615,13 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                     <button
                       type="button"
                       data-testid="extend-interrogation-btn"
+                      title={extendCopy.tooltip}
                       disabled={extendButtonState.disabled || isExtending}
                       onClick={() => void handleTriggerExtend()}
                       className="inline-flex items-center gap-1 rounded-xl border border-amber-400/50 bg-slate-900 px-3 py-1.5 text-xs font-black text-amber-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       <span>
-                        {isExtending ? 'جاري التمديد...' : 'تمديد دورين (-2 نقطة)'}
+                        {isExtending ? 'جاري التمديد...' : extendCopy.label}
                       </span>
                     </button>
                     {extendButtonState.reason && (
@@ -600,6 +629,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                         {extendButtonState.reason}
                       </span>
                     )}
+                    <span className="text-[10px] text-slate-500">
+                      خصم 2 نقطة من نتيجة كل لاعب — مش من الميزانية
+                    </span>
                   </div>
                 )}
               </>
@@ -883,10 +915,11 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                       {isHost && onExtendInterrogation && (
                         <button
                           type="button"
+                          title={extendCopy.tooltip}
                           onClick={() => void onExtendInterrogation()}
                           className="rounded-xl border border-amber-400/50 bg-slate-900 px-3 py-1.5 text-[11px] font-black text-amber-200 hover:bg-slate-800"
                         >
-                          تمديد دورين (-2 نقطة)
+                          {extendCopy.label}
                         </button>
                       )}
                       {isHost && (

@@ -77,7 +77,8 @@ describe('Batch E: Extend interrogation button & persistence', () => {
     });
     expect(remaining.visible).toBe(true);
     expect(remaining.disabled).toBe(true);
-    expect(remaining.reason).toBe('متاح لما الميزانية تخلص');
+    expect(remaining.reason).toContain('متاح لما الميزانية تخلص');
+    expect(remaining.reason).not.toContain('دورين');
 
     const exhausted = resolveExtendButtonState({
       isHost: true,
@@ -128,8 +129,29 @@ describe('Batch E: Extend interrogation button & persistence', () => {
     expect(extRes.status).toBe(200);
     const extJson = (await extRes.json()) as { ok: boolean; room: RoomState };
     expect(extJson.ok).toBe(true);
+    expect(extJson.room.interrogation?.turnIndex).toBe(0);
     expect(getInterrogationBudgetStatus(extJson.room).budget).toBe(11);
     expect(extJson.room.investigation?.roomPointsPenalty).toBe(2);
+
+    // Non-host cannot extend (403)
+    const joinRes = await roomsPost(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'join',
+        code: room.code,
+        player: { id: 'p2', name: 'عمر', avatar: DEFAULT_AVATAR_CONFIG },
+      }),
+    );
+    const { roomToken: guestToken } = (await joinRes.json()) as {
+      roomToken: string;
+    };
+    const guestExtRes = await roomsPost(
+      makeJsonReq(
+        'http://localhost/api/rooms',
+        { action: 'extend_interrogation', code: room.code },
+        guestToken,
+      ),
+    );
+    expect(guestExtRes.status).toBe(403);
 
     const getRes = await roomsGet(
       new NextRequest(`http://localhost/api/rooms?code=${room.code}`, {

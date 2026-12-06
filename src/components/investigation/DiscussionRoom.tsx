@@ -203,7 +203,7 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
             <span className="font-bold">تكاليف التلميحات النشطة:</span>
             {investigation.roomPointsPenalty > 0 && (
               <span className="rounded-full bg-red-950/80 px-2.5 py-0.5 font-bold">
-                خصم {formatArabicPoints(investigation.roomPointsPenalty)} من الغرفة
+                خصم {formatArabicPoints(investigation.roomPointsPenalty)} من نتيجة كل لاعب
               </span>
             )}
             {investigation.lostClueIds.length > 0 && (
