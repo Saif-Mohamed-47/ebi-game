@@ -34,15 +34,24 @@ describe('Deterministic forensic report variation', () => {
     );
   });
 
-  it('is deterministic per case and never leaks suspect names across 20 cases', () => {
+  it('is deterministic per case, produces >= 12 distinct injury combos with 0 duplicates across 20 caseIds, and never leaks suspect names', () => {
     const caseIn02 = makeCase('IN-02-DET', 'لغز قصر السكاكيني', 'عزت باشا');
     const first = buildOfflineForensic(caseIn02);
     const second = buildOfflineForensic(caseIn02);
     expect(second).toEqual(first);
 
+    const injuryPairs = new Set<string>();
     for (let i = 0; i < 20; i += 1) {
-      const c = makeCase(`VAR-CASE-${i}`, `قضية رقم ${i}`, `ضحية ${i}`);
+      const base = makeCase(`VAR-CASE-${i}`, `قضية رقم ${i}`, `ضحية ${i}`);
+      const c = { ...base, id: `case-var-${i}` };
       const forensic = buildOfflineForensic(c);
+      const [inj1, inj2] = forensic.baseline.injuries;
+      expect(inj1?.location).not.toBe(inj2?.location);
+      expect(inj1?.description).not.toBe(inj2?.description);
+      injuryPairs.add(
+        `${inj1?.location}|${inj1?.description}|${inj2?.location}|${inj2?.description}`,
+      );
+
       const blob = JSON.stringify({
         baseline: forensic.baseline,
         tests: forensic.tests,
@@ -56,5 +65,7 @@ describe('Deterministic forensic report variation', () => {
       );
       expect(check.valid).toBe(true);
     }
+    expect(injuryPairs.size).toBe(20);
+    expect(injuryPairs.size).toBeGreaterThanOrEqual(12);
   });
 });

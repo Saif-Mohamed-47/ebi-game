@@ -34,55 +34,50 @@ const EXAMINER_CANDIDATES = [
   'د. عمرو الشناوي - مصلحة الطب الشرعي',
 ] as const;
 
-const INJURY_TEMPLATES = [
-  [
-    {
-      id: 'inj-1',
-      location: 'الجانب الأيمن من الرأس والكتف',
-      description: 'كدمة حديثة متزامنة مع وقت الحادث نتيجة ارتطام سريع.',
-    },
-    {
-      id: 'inj-2',
-      location: 'الساعد الأيسر',
-      description: 'خدوش دفاعية طفيفة تدل على محاولة صد مفاجئة.',
-    },
-  ],
-  [
-    {
-      id: 'inj-1',
-      location: 'مؤخرة الرأس والرقبة من الخلف',
-      description: 'أثر ضربة حادة مفاجئة تسببت في فقدان توازن فوري.',
-    },
-    {
-      id: 'inj-2',
-      location: 'راحة اليد اليمنى والمعصم',
-      description: 'سحجات احتكاك حديثة تشير إلى تشابك لحظي قبل السقوط.',
-    },
-  ],
-  [
-    {
-      id: 'inj-1',
-      location: 'الصدغ الأيسر وعظمة الوجنة',
-      description: 'تورم وكدمة عميقة ناتجة عن جسم صلب غير حاد الحواف.',
-    },
-    {
-      id: 'inj-2',
-      location: 'أعلى الصدر والترقوة',
-      description: 'آثار شد وإمساك متزامنة مع لحظة الاعتداء.',
-    },
-  ],
-  [
-    {
-      id: 'inj-1',
-      location: 'الكتف الأيمن وأعلى الظهر',
-      description: 'كدمة مركزة تدل على دفع قوي تلاه ارتطام بحافة صلبة.',
-    },
-    {
-      id: 'inj-2',
-      location: 'الرسغ الأيسر والأصابع',
-      description: 'خدوش سطحية متوافقة مع رد فعل دفاعي سريع.',
-    },
-  ],
+const INJURY_LOCATIONS = [
+  'الجانب الأيمن من الرأس والكتف',
+  'مؤخرة الرأس وأعلى الرقبة',
+  'الصدغ الأيسر وعظمة الوجنة',
+  'الكتف الأيمن وأعلى الظهر',
+  'الساعد الأيسر قرب المرفق',
+  'راحة اليد اليمنى والمعصم',
+  'أعلى الصدر وعظمة الترقوة',
+  'الرسغ الأيسر والأصابع',
+  'أسفل الضلوع من الجهة اليسرى',
+  'عظمة القص ومنتصف الصدر',
+  'الركبة اليمنى وأعلى الساق',
+  'الذراع الأيمن من الخارج',
+] as const;
+
+const INJURY_MECHANISMS = [
+  'نتيجة ارتطام سريع بجسم صلب',
+  'بسبب ضربة مباشرة بزاوية مائلة',
+  'إثر تشابك لحظي قبل السقوط',
+  'متزامنة مع محاولة صد مفاجئة',
+  'نتيجة دفع قوي نحو حافة صلبة',
+  'بفعل ضغط موضعي شديد ومفاجئ',
+  'إثر احتكاك حاد بسطح خشن',
+  'نتيجة سقوط غير متوازن أثناء المواجهة',
+] as const;
+
+const INJURY_DESCRIPTIONS = [
+  'كدمة حديثة متورمة',
+  'أثر صدمة حادة مركّزة',
+  'سحجات سطحية متفرقة',
+  'خدوش دفاعية واضحة',
+  'تجمّع دموي موضعي حديث',
+  'تورّم عميق محدود النطاق',
+  'علامات شد وإمساك متقاربة',
+  'جرح سطحي متوافق مع لحظة الحادث',
+] as const;
+
+const CAUSE_OF_DEATH_TEMPLATES = [
+  'توقف مفاجئ في الوظائف الحيوية نتيجة صدمة حادة وإجهاد بدني مفاجئ أثناء الواقعة.',
+  'هبوط حاد في الدورة الدموية ناجم عن إصابة مباشرة تلتها حالة صدمة سريعة.',
+  'اختلال عصبي تنفسي حاد ناتج عن ضربة قوية في المنطقة الحيوية العليا.',
+  'نزيف داخلي سريع وصدمة وعائية حادة متزامنة مع لحظة الاعتداء.',
+  'فشل تنفسي حاد مرتبط بصدمة صدرية وضغط مباشر أثناء المواجهة.',
+  'توقف قلبي مفاجئ استجابةً لاعتداء جسدي مباشر وإصابة مؤثرة.',
 ] as const;
 
 const LAB_NOTE_TEMPLATES = [
@@ -110,6 +105,9 @@ const LIMITATION_TEMPLATES = [
   'التقرير المبدئي لا يحسم الهوية بمفرده ويتطلب فحوصات تكميلية ومواجهة المشتبه فيهم.',
   'المعطيات الأولية تحدد الإطار الزمني وطبيعة الإصابة فقط، وتحتاج ربطاً بأقوال الحاضرين.',
   'النتائج المبدئية أولية ولا تغني عن مطابقة خط سير المشتبه فيهم والفحوصات التكميلية.',
+  'الفحص الأولي يوضح آلية الإصابة دون جزم الفاعل، ويستلزم فحصاً معملياً أعمق.',
+  'البيانات الأولية تستبعد بعض الفرضيات وتحتاج تأكيداً من القرائن والاختبارات التكميلية.',
+  'التقدير الزمني والوصفي أولي بطبيعته ويُستكمل بمضاهاة الإفادات والفحوصات المتخصصة.',
 ] as const;
 
 function buildSafeExaminerName(
@@ -151,11 +149,12 @@ export function buildOfflineForensic(
   caseData: Pick<
     GeneratedCase,
     'suspects' | 'clues' | 'victim' | 'title' | 'solution'
-  > & { seed?: string },
+  > & { id?: string; seed?: string },
 ): CaseForensic {
-  const seed =
+  const seed = `${caseData.id ?? ''}|${
     caseData.seed ||
-    `${caseData.title}|${caseData.victim ?? ''}|${caseData.clues.length}`;
+    `${caseData.title}|${caseData.victim ?? ''}|${caseData.clues.length}`
+  }`;
   const suspects = caseData.suspects;
   const culprit =
     suspects.find((s) => s.isCulprit || s.id === caseData.solution?.culpritId) ??
@@ -193,7 +192,30 @@ export function buildOfflineForensic(
     Math.min(width - 15, Math.round((midpoint + jitterStep * 5) / 5) * 5),
   );
   const trueTimeOfDeath = formatHHMM(startMinutes + trueOffset);
-  const injurySet = pickFrom(seed, 'injuries', INJURY_TEMPLATES);
+  const locIdx1 = hashDjb2(`${seed}|inj1:loc`) % INJURY_LOCATIONS.length;
+  const mechIdx1 = hashDjb2(`${seed}|inj1:mech`) % INJURY_MECHANISMS.length;
+  const descIdx1 = hashDjb2(`${seed}|inj1:desc`) % INJURY_DESCRIPTIONS.length;
+
+  const locStep2 = 1 + (hashDjb2(`${seed}|inj2:loc`) % (INJURY_LOCATIONS.length - 1));
+  const mechStep2 = 1 + (hashDjb2(`${seed}|inj2:mech`) % (INJURY_MECHANISMS.length - 1));
+  const descStep2 = 1 + (hashDjb2(`${seed}|inj2:desc`) % (INJURY_DESCRIPTIONS.length - 1));
+  const locIdx2 = (locIdx1 + locStep2) % INJURY_LOCATIONS.length;
+  const mechIdx2 = (mechIdx1 + mechStep2) % INJURY_MECHANISMS.length;
+  const descIdx2 = (descIdx1 + descStep2) % INJURY_DESCRIPTIONS.length;
+
+  const injurySet = [
+    {
+      id: 'inj-1',
+      location: INJURY_LOCATIONS[locIdx1]!,
+      description: `${INJURY_DESCRIPTIONS[descIdx1]} ${INJURY_MECHANISMS[mechIdx1]}.`,
+    },
+    {
+      id: 'inj-2',
+      location: INJURY_LOCATIONS[locIdx2]!,
+      description: `${INJURY_DESCRIPTIONS[descIdx2]} ${INJURY_MECHANISMS[mechIdx2]}.`,
+    },
+  ];
+  const causeOfDeath = pickFrom(seed, 'causeOfDeath', CAUSE_OF_DEATH_TEMPLATES);
   const labNote = pickFrom(seed, 'labNote', LAB_NOTE_TEMPLATES);
   const limitations = pickFrom(seed, 'limitations', LIMITATION_TEMPLATES);
 
@@ -284,8 +306,7 @@ export function buildOfflineForensic(
   return {
     baseline: {
       examinerName,
-      causeOfDeath:
-        'توقف مفاجئ في الوظائف الحيوية نتيجة صدمة حادة وإجهاد بدني مفاجئ أثناء الواقعة.',
+      causeOfDeath,
       timeOfDeath: {
         from: todFrom,
         to: todTo,
