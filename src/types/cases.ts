@@ -178,11 +178,23 @@ export type CaseServedFrom =
   | 'unverified_ai'
   | 'fallback';
 
+export type FallbackReasonCode =
+  | 'client_window_exhausted'
+  | 'room_budget_exhausted'
+  | 'provider_error'
+  | 'deadline'
+  | 'structural'
+  | 'verifier';
+
+export type CaseVerificationKind = 'ai' | 'structural_only';
+
 export interface CaseServerTimings {
   queueMs: number;
   cacheMs: number;
   generationMs: number;
   verificationMs: number;
+  lockWaitMs?: number;
+  postMs?: number;
   totalMs: number;
 }
 
@@ -194,6 +206,11 @@ export interface CaseServerMeta {
   requestId: string;
   serverTimings: CaseServerTimings;
   deadlineMs: number;
+  targetMs?: number;
+  budgetMs?: number;
+  verifierRan?: boolean;
+  verification?: CaseVerificationKind;
+  fallbackReason?: FallbackReasonCode;
   infraRetries?: number;
   attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
   effectiveSeed?: string;
@@ -205,6 +222,9 @@ export interface CaseGenTelemetry {
   servedFrom?: CaseServedFrom;
   cachedCaseKind?: 'fallback' | 'generated';
   quotaHard?: boolean;
+  fallbackReason?: FallbackReasonCode;
+  verifierRan?: boolean;
+  verification?: CaseVerificationKind;
   cacheMs: number;
   generationMs: number;
   verificationMs: number;

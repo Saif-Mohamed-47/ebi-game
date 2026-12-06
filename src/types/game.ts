@@ -307,6 +307,7 @@ export interface RoomState {
   revealStep?: RevealStep;
   caseNonce?: number;
   caseLedger?: { caseIds: string[]; seeds: string[] };
+  caseGenWindow?: { startedAt: number; count: number };
   createdAt: number;
   updatedAt: number;
 }

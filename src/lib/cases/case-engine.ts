@@ -1205,7 +1205,13 @@ export async function generateOrLoadCase(
       excludeCaseIds: params.excludeCaseIds,
       fallbackReason,
     });
-    await setSharedCachedCase(cacheKey, fb);
+    if (telemetry) {
+      telemetry.servedFrom = 'fallback';
+      if (!telemetry.fallbackReason) {
+        telemetry.fallbackReason = 'provider_error';
+      }
+    }
+    await setSharedCachedCase(fallbackCacheKey, fb, 120);
     return fb;
   }
 
@@ -1229,7 +1235,11 @@ export async function generateOrLoadCase(
       fallbackReason: quota.reason,
     });
     fb.generationMeta.failureReason = 'quota';
-    await setSharedCachedCase(cacheKey, fb);
+    if (telemetry) {
+      telemetry.servedFrom = 'fallback';
+      telemetry.fallbackReason = 'client_window_exhausted';
+    }
+    await setSharedCachedCase(fallbackCacheKey, fb, 120);
     return fb;
   }
 
@@ -1496,6 +1506,7 @@ export async function generateOrLoadCase(
             generatedAt: Date.now(),
           },
         });
+        addToWarmPool(cleanCase);
         setSharedCachedCase(cacheKey, cleanCase);
         diagnostics.push({
           attempt,
@@ -1718,6 +1729,10 @@ export async function generateOrLoadCase(
   });
   fallback.generationMeta.attempts = finalAttemptsUsed;
   fallback.generationMeta.failureReason = lastFailureCode;
+  if (telemetry) {
+    telemetry.servedFrom = 'fallback';
+    telemetry.fallbackReason = lastFailureCode;
+  }
   await setSharedCachedCase(fallbackCacheKey, fallback, 120);
   return fallback;
 }

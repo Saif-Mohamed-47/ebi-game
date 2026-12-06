@@ -218,9 +218,8 @@ function buildWarmPoolKey(category: CaseCategory, suspectCount: number): string 
 
 export function addToWarmPool(caseData: GeneratedCase): void {
   if (
-    !caseData.generationMeta.verifiedByAi ||
-    (caseData.generationMeta.mode !== 'ai_gemini' &&
-      caseData.generationMeta.mode !== 'ai_groq')
+    caseData.generationMeta.mode !== 'ai_gemini' &&
+    caseData.generationMeta.mode !== 'ai_groq'
   ) {
     return;
   }

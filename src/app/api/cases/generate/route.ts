@@ -2,8 +2,12 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   generateOrLoadCase,
-  getCaseGenDeadlineMs,
 } from '@/lib/cases/case-engine';
+import {
+  checkAndConsumeRoomAiBudget,
+  planCaseGenBudget,
+} from '@/lib/cases/case-budget';
+import { takeFromWarmPool } from '@/lib/cache/case-cache';
 import {
   recordCaseGenOutcome,
   resolveCaseGenModeKey,
@@ -128,12 +132,14 @@ export async function POST(req: NextRequest) {
 
     const isOfflineOrArchive = Boolean(body.forceFallback) || category === 'real_old';
     let quotaExceededFallbackReason: string | undefined;
+    let quotaReasonCode: 'client_window_exhausted' | 'room_budget_exhausted' | undefined;
     if (!isOfflineOrArchive) {
       const rateLimit = checkApiRateLimit('cases_generate', clientKey, {
         maxRequests: 15,
         windowMs: 10 * 60 * 1000,
       });
       if (!rateLimit.allowed) {
+        quotaReasonCode = 'client_window_exhausted';
         quotaExceededFallbackReason =
           'تم تجاوز حد طلبات توليد القضايا بالذكاء الاصطناعي حالياً — تم التحويل تلقائياً لقضية احتياطية مكتوبة يدوياً.';
       }
@@ -146,6 +152,7 @@ export async function POST(req: NextRequest) {
       : 'random';
 
     const suspectCount = clampSuspectCount(Number(body.suspectCount ?? 5));
+    const budget = planCaseGenBudget(suspectCount);
 
     const clientExcluded = Array.isArray(body.excludeCaseIds)
       ? body.excludeCaseIds
@@ -156,6 +163,18 @@ export async function POST(req: NextRequest) {
     const storedEntry = await getStoredRoom(roomCode, routeStartedAt);
     const roomLedger: CaseLedger | null = storedEntry?.room.caseLedger ?? null;
     const { effectiveSeed, rotated } = resolveEffectiveSeed(seed, roomLedger);
+
+    if (!isOfflineOrArchive && !quotaReasonCode && storedEntry) {
+      const roomCheck = checkAndConsumeRoomAiBudget(
+        storedEntry.room.caseGenWindow,
+        routeStartedAt,
+      );
+      if (!roomCheck.allowed) {
+        quotaReasonCode = 'room_budget_exhausted';
+        quotaExceededFallbackReason =
+          'تم استهلاك حد التوليد الذكي لهذه الغرفة (6 قضايا كل 10 دقائق) — تم التحويل تلقائياً.';
+      }
+    }
 
     const excludedSet = new Set<string>([
       ...clientExcluded,
@@ -169,26 +188,40 @@ export async function POST(req: NextRequest) {
       cacheMs: 0,
       generationMs: 0,
       verificationMs: 0,
-      deadlineMs: 0,
+      deadlineMs: budget.deadlineMs,
+      ...(quotaReasonCode ? { fallbackReason: quotaReasonCode } : {}),
     };
     const engineStartedAt = Date.now();
     const queueMs = engineStartedAt - routeStartedAt;
-    const requestDeadlineAt = routeStartedAt + getCaseGenDeadlineMs(suspectCount);
-    const fullCase = await generateOrLoadCase({
-      seed: effectiveSeed,
-      category,
-      egyptianSetting,
-      suspectCount,
-      preferredHistoricalCaseId: body.preferredHistoricalCaseId,
-      excludeCaseIds: combinedExcluded,
-      forceFallback: Boolean(body.forceFallback) || Boolean(quotaExceededFallbackReason),
-      fallbackReasonOverride: quotaExceededFallbackReason,
-      bypassCache: Boolean(body.bypassCache),
-      diagnostics,
-      clientKey,
-      telemetry,
-      deadlineAt: requestDeadlineAt,
-    });
+    const requestDeadlineAt = routeStartedAt + budget.deadlineMs;
+
+    let fullCase =
+      quotaReasonCode
+        ? takeFromWarmPool({
+            category,
+            suspectCount,
+            excludeCaseIds: combinedExcluded,
+          })
+        : null;
+    if (fullCase) {
+      telemetry.servedFrom = 'warm_pool';
+    } else {
+      fullCase = await generateOrLoadCase({
+        seed: effectiveSeed,
+        category,
+        egyptianSetting,
+        suspectCount,
+        preferredHistoricalCaseId: body.preferredHistoricalCaseId,
+        excludeCaseIds: combinedExcluded,
+        forceFallback: Boolean(body.forceFallback) || Boolean(quotaReasonCode),
+        fallbackReasonOverride: quotaExceededFallbackReason,
+        bypassCache: Boolean(body.bypassCache),
+        diagnostics,
+        clientKey,
+        telemetry,
+        deadlineAt: requestDeadlineAt,
+      });
+    }
     if (diagnostics.length > 0) {
       console.info('[EBI CaseGen][diag]', JSON.stringify(diagnostics));
     }
@@ -198,15 +231,43 @@ export async function POST(req: NextRequest) {
       fullCase.historicalMeta?.sourceCaseId ?? fallbackMatch?.[1] ?? null;
     recordRoomUsedCaseTemplate(roomCode, usedTemplateId);
 
+    const postStartedAt = Date.now();
+    if (!isOfflineOrArchive && postStartedAt > requestDeadlineAt) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'deadline',
+          retryable: true,
+          error: 'انتهى وقت توليد القضية المسموح — جرّب تاني.',
+          requestId,
+        },
+        { status: 503 },
+      );
+    }
+
+    let lockWaitMs = 0;
     if (storedEntry) {
+      const lockStartedAt = Date.now();
       await withRoomLock(roomCode, async () => {
+        lockWaitMs = Date.now() - lockStartedAt;
         const now = Date.now();
+        if (!isOfflineOrArchive && now > requestDeadlineAt) {
+          return;
+        }
         const latest = await getStoredRoom(roomCode, now);
         if (!latest) return;
         const nextLedger = mergeLedger(latest.room.caseLedger, {
           caseId: fullCase.id,
           seed: effectiveSeed,
         });
+        const usedAiNow =
+          !isOfflineOrArchive &&
+          !quotaReasonCode &&
+          (telemetry.servedFrom === 'generated' ||
+            telemetry.servedFrom === 'unverified_ai');
+        const nextWindow = usedAiNow
+          ? checkAndConsumeRoomAiBudget(latest.room.caseGenWindow, now).nextWindow
+          : latest.room.caseGenWindow;
         await setStoredRoom(
           roomCode,
           {
@@ -214,6 +275,7 @@ export async function POST(req: NextRequest) {
             room: {
               ...latest.room,
               caseLedger: nextLedger,
+              ...(nextWindow ? { caseGenWindow: nextWindow } : {}),
               updatedAt: Math.max(latest.room.updatedAt, now),
             },
             lastTouched: now,
@@ -221,11 +283,24 @@ export async function POST(req: NextRequest) {
           now,
         );
       });
+      if (!isOfflineOrArchive && Date.now() > requestDeadlineAt) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'deadline',
+            retryable: true,
+            error: 'انتهى وقت توليد القضية المسموح — جرّب تاني.',
+            requestId,
+          },
+          { status: 503 },
+        );
+      }
     }
 
     // Store complete case on server only & seal ciphertext for stateless serverless hops
     const caseSeal = sealCaseForServer(fullCase, roomCode);
     const publicCase = sanitizeCaseForClient(fullCase);
+    const postMs = Math.max(0, Date.now() - postStartedAt - lockWaitMs);
 
     const roomMode =
       typeof body.mode === 'string' && VALID_MODES.has(body.mode)
@@ -233,8 +308,17 @@ export async function POST(req: NextRequest) {
         : undefined;
     const modeKey = resolveCaseGenModeKey({ mode: roomMode, suspectCount });
 
+    const servedFrom = telemetry.servedFrom ?? 'fallback';
+    const fallbackReason =
+      servedFrom === 'fallback'
+        ? telemetry.fallbackReason ?? quotaReasonCode ?? 'provider_error'
+        : telemetry.fallbackReason;
+    const verification =
+      telemetry.verification ??
+      (fullCase.generationMeta.verifiedByAi ? 'ai' : 'structural_only');
+
     const serverMeta: CaseServerMeta = {
-      servedFrom: telemetry.servedFrom ?? 'fallback',
+      servedFrom,
       ...(telemetry.cachedCaseKind ? { cachedCaseKind: telemetry.cachedCaseKind } : {}),
       ...(telemetry.quotaHard ? { quotaHard: true } : {}),
       requestId,
@@ -243,9 +327,16 @@ export async function POST(req: NextRequest) {
         cacheMs: telemetry.cacheMs,
         generationMs: telemetry.generationMs,
         verificationMs: telemetry.verificationMs,
+        lockWaitMs,
+        postMs,
         totalMs: Date.now() - routeStartedAt,
       },
-      deadlineMs: telemetry.deadlineMs,
+      deadlineMs: budget.deadlineMs,
+      targetMs: budget.targetMs,
+      budgetMs: budget.deadlineMs,
+      verifierRan: telemetry.verifierRan ?? false,
+      verification,
+      ...(fallbackReason ? { fallbackReason } : {}),
       ...(telemetry.infraRetries !== undefined
         ? { infraRetries: telemetry.infraRetries }
         : {}),
