@@ -172,12 +172,13 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
           model: 'gemini-test',
           data: {
             culpritId: 's1',
-            decisiveClueIds: ['c5'],
+            evidenceClueIds: ['c5'],
+            logicalHoles: [],
+            invalidContradictionIds: [],
+            equallyImplicatedInnocentIds: [],
             requiresInterrogation: false,
-            contradictionReachable: false,
-            innocentEquallyImplicatedIds: [],
-            hasContradiction: false,
-            multiplePossibleCulprits: false,
+            forensicNarrowsToSingleSuspect: false,
+            forensicConsistent: true,
             reasoning: 'الجاني هو s1 بناءً على الأدلة.',
           } as unknown as T,
         };
@@ -295,12 +296,13 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
           model: 'gemini-test',
           data: {
             culpritId: 's1',
-            decisiveClueIds: ['c5'],
+            evidenceClueIds: ['c5'],
+            logicalHoles: [],
+            invalidContradictionIds: [],
+            equallyImplicatedInnocentIds: [],
             requiresInterrogation: false,
-            contradictionReachable: false,
-            innocentEquallyImplicatedIds: [],
-            hasContradiction: false,
-            multiplePossibleCulprits: false,
+            forensicNarrowsToSingleSuspect: false,
+            forensicConsistent: true,
             reasoning: 'واضحة من الأدلة.',
           } as unknown as T,
         };
@@ -339,12 +341,16 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
           model: 'gemini-test',
           data: {
             culpritId: 's1',
-            decisiveClueIds: ['c5'],
+            evidenceClueIds: ['c5'],
+            logicalHoles:
+              verCalls === 1
+                ? [{ where: 'timeline', what: 'محتاج توضيح إضافي.' }]
+                : [],
+            invalidContradictionIds: [],
+            equallyImplicatedInnocentIds: [],
             requiresInterrogation: true,
-            contradictionReachable: true,
-            innocentEquallyImplicatedIds: [],
-            hasContradiction: false,
-            multiplePossibleCulprits: verCalls === 1,
+            forensicNarrowsToSingleSuspect: false,
+            forensicConsistent: true,
             reasoning: verCalls === 1 ? 'محتاج توضيح إضافي.' : 'متسقة تماماً.',
           } as unknown as T,
         };
@@ -382,12 +388,13 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
           model: 'gemini-test',
           data: {
             culpritId: 's1',
-            decisiveClueIds: ['c5'],
+            evidenceClueIds: ['c5'],
+            logicalHoles: [],
+            invalidContradictionIds: [],
+            equallyImplicatedInnocentIds: [],
             requiresInterrogation: true,
-            contradictionReachable: true,
-            innocentEquallyImplicatedIds: [],
-            hasContradiction: false,
-            multiplePossibleCulprits: false,
+            forensicNarrowsToSingleSuspect: false,
+            forensicConsistent: true,
             reasoning: 'متسقة تماماً.',
           } as unknown as T,
         };

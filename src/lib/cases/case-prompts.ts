@@ -282,19 +282,22 @@ export function buildHistoricalAdaptationPrompt(params: {
 }
 
 export const EBI_VERIFIER_SYSTEM_PROMPT = `أنت محقق منطقي مستقل (Logic Verifier) في لعبة EBI.
-ستصلك قضية بدون معرفة الجاني أو الحل. مهمتك تحل القضية من الأدلة وحجج الغياب المعطاة فقط، وتتحقق من صحة التناقضات البنيوية وهل القضية بتتطلب استجواب فعلاً ولا بتتحل من الكروت لوحدها.
-أعد JSON صافي فقط بهذا الشكل:
+ستصلك قضية بدون معرفة الجاني أو الحل. مهمتك تحل القضية من الأدلة وحجج الغياب المعطاة فقط، وتتحقق من وجود ثغرات منطقية حقيقية وصلاحية التناقضات البنيوية وهل القضية بتتطلب استجواب فعلاً.
+التناقضات البنيوية المدرجة في القضية هي آلية اللعب ومطلوبة، ومش عيب.
+logicalHoles معناها تعارض حقيقي في الوقائع نفسها: دليلين بيتناقضوا، أو timeline مستحيل، أو دليل بيشاور على شخصين في نفس اللحظة.
+أي تعارض بين كلام مشتبه والأدلة هو تناقض مصمم ومكانه invalidContradictionIds بس لو مش صامد.
+
+أعد JSON صافي فقط بهذا الشكل (بدون أي قيم افتراضية مضللة):
 {
-  "culpritId": "معرّف المشتبه فيه الوحيد اللي الأدلة بتدينه",
-  "decisiveClueIds": ["c5"],
+  "culpritId": "string | null",
+  "evidenceClueIds": ["string"],
+  "logicalHoles": [{ "where": "string", "what": "string" }],
+  "invalidContradictionIds": ["string"],
+  "equallyImplicatedInnocentIds": ["string"],
   "requiresInterrogation": true,
-  "contradictionReachable": true,
-  "innocentEquallyImplicatedIds": [],
-  "hasContradiction": false,
-  "multiplePossibleCulprits": false,
   "forensicNarrowsToSingleSuspect": false,
   "forensicConsistent": true,
-  "reasoning": "شرح مختصر بالعربي ليه الأدلة بتوصل للشخص ده وهل الاستجواب ضروري لكشف التناقض"
+  "reasoning": "شرح مختصر بالعربي ليه الأدلة بتوصل للشخص ده"
 }`;
 
 export function buildVerificationUserPrompt(candidate: GeneratedCase): string {
@@ -311,12 +314,18 @@ export function buildVerificationUserPrompt(candidate: GeneratedCase): string {
     round: c.round,
     title: c.title,
     description: c.description,
+    decisive: Boolean(c.decisive),
+    isRedHerring: Boolean(c.isRedHerring),
+    ...(c.misleadsSuspectId ? { misleadsSuspectId: c.misleadsSuspectId } : {}),
+    innocentExplanation: c.innocentExplanation,
   }));
 
   const sanitizedContradictions = (candidate.contradictions ?? []).map((x) => ({
     id: x.id,
     suspectId: x.suspectId,
     claimKey: x.claimKey,
+    claimA: x.claimA,
+    claimB: x.claimB,
     probeQuestionA: x.probeQuestionA,
     probeQuestionB: x.probeQuestionB,
     refutingClueId: x.refutingClueId,
@@ -331,6 +340,7 @@ export function buildVerificationUserPrompt(candidate: GeneratedCase): string {
           injuries: candidate.forensic.baseline.injuries,
           labNotes: candidate.forensic.baseline.labNotes,
           limitations: candidate.forensic.baseline.limitations,
+          findingMeta: candidate.forensic.baseline.findingMeta,
         },
         tests: candidate.forensic.tests.map((t) => ({
           id: t.id,
@@ -339,20 +349,25 @@ export function buildVerificationUserPrompt(candidate: GeneratedCase): string {
           descriptionAr: t.descriptionAr,
           questionCost: t.questionCost,
         })),
+        truth: {
+          trueCause: candidate.forensic.truth.trueCause,
+          trueTimeOfDeath: candidate.forensic.truth.trueTimeOfDeath,
+        },
       }
     : undefined;
 
-  return `حلّل القضية دي وحدد الجاني الوحيد والأدلة الحاسمة (decisiveClueIds):
+  return `حلّل القضية دي وحدد الجاني الوحيد والأدلة الداعمة (evidenceClueIds):
 العنوان: ${candidate.title}
 ملخص الحادثة: ${candidate.incidentSummary}
 المشتبه فيهم: ${JSON.stringify(sanitizedSuspects, null, 2)}
 الأدلة المتاحة للاعبين: ${JSON.stringify(sanitizedClues, null, 2)}
 التناقضات البنيوية (بدون كشف الحل): ${JSON.stringify(sanitizedContradictions, null, 2)}
-${sanitizedForensic ? `تقرير الطب الشرعي (بدون أسرار): ${JSON.stringify(sanitizedForensic, null, 2)}` : ''}
+${sanitizedForensic ? `تقرير الطب الشرعي (بدون أسماء الجاني): ${JSON.stringify(sanitizedForensic, null, 2)}` : ''}
 
 تحقق من الآتي:
-1. هل probeQuestionA بعدين probeQuestionB بيكشفوا تعارض حقيقي في كلام نفس الشخص ومع refutingClueId؟ (contradictionReachable)
-2. هل القضية محتاجة استجواب فعلاً (requiresInterrogation: true) ولا بتتحل من كروت الأدلة لوحدها؟
-3. هل في أي أبرياء مدانين بنفس القوة (innocentEquallyImplicatedIds) أو تناقض تواريخ/أدلة؟
-4. لو في تقرير طب شرعي: هل بيضيّق الدايرة لشخص واحد من البداية (forensicNarrowsToSingleSuspect) وهل متسق مع الوقائع (forensicConsistent)؟`;
+1. لكل تناقض مدرج: هل claimA و claimB بيتعارضوا فعلاً، وهل refutingClueId بيثبت claimB؟ اللي مش صامد حطّه في invalidContradictionIds.
+2. بعد كل الأدلة بما فيها round 3: هل فيه مشتبه بريء لسه بنفس قوة الجاني؟ اللي عنده إدانة قوية في round 1 بس وسقطت بعد كده، مش داخل هنا (equallyImplicatedInnocentIds).
+3. هل القضية محتاجة استجواب فعلاً (requiresInterrogation: true) ولا بتتحل من كروت الأدلة لوحدها؟
+4. هل في ثغرات منطقية حقيقية في الوقائع نفسها (logicalHoles)؟
+5. لو في تقرير طب شرعي: هل بيضيّق الدايرة لشخص واحد من البداية (forensicNarrowsToSingleSuspect) وهل متسق مع الوقائع (forensicConsistent)؟`;
 }

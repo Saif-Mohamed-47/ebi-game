@@ -268,15 +268,13 @@ export interface ClientCaseData extends Omit<PublicCaseData, 'suspects' | 'clues
 }
 
 export interface CaseVerificationResult {
-  passed: boolean;
-  predictedCulpritId: string | null;
-  decisiveClueIds: string[];
+  culpritId: string | null;
+  evidenceClueIds: string[];
+  logicalHoles: Array<{ where: string; what: string }>;
+  invalidContradictionIds: string[];
+  equallyImplicatedInnocentIds: string[];
   requiresInterrogation: boolean;
-  contradictionReachable: boolean;
-  innocentEquallyImplicatedIds: string[];
-  hasContradiction: boolean;
-  multiplePossibleCulprits: boolean;
-  forensicNarrowsToSingleSuspect?: boolean;
-  forensicConsistent?: boolean;
+  forensicNarrowsToSingleSuspect: boolean;
+  forensicConsistent: boolean;
   reasoning: string;
 }

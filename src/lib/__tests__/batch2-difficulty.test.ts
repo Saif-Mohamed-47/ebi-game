@@ -101,8 +101,8 @@ describe('Batch 2: Difficulty, Structured Contradictions, Sanitization & Pacing'
     expect(prompt).toContain('keyClueId');
 
     expect(EBI_VERIFIER_SYSTEM_PROMPT).toContain('requiresInterrogation');
-    expect(EBI_VERIFIER_SYSTEM_PROMPT).toContain('contradictionReachable');
-    expect(EBI_VERIFIER_SYSTEM_PROMPT).toContain('decisiveClueIds');
+    expect(EBI_VERIFIER_SYSTEM_PROMPT).toContain('logicalHoles');
+    expect(EBI_VERIFIER_SYSTEM_PROMPT).toContain('evidenceClueIds');
 
     const verifierUser = buildVerificationUserPrompt(makeStructuredCaseFixture());
     expect(verifierUser).toContain('probeQuestionA');
@@ -288,12 +288,13 @@ describe('Batch 2: Difficulty, Structured Contradictions, Sanitization & Pacing'
           provider: 'gemini' as const,
           data: {
             culpritId: valid.solution.culpritId,
-            decisiveClueIds: ['c5'],
+            evidenceClueIds: ['c5'],
+            logicalHoles: [],
+            invalidContradictionIds: [],
+            equallyImplicatedInnocentIds: [],
             requiresInterrogation: false,
-            contradictionReachable: true,
-            innocentEquallyImplicatedIds: [],
-            hasContradiction: false,
-            multiplePossibleCulprits: false,
+            forensicNarrowsToSingleSuspect: false,
+            forensicConsistent: true,
             reasoning: 'واضحة من الكروت.',
           } as never,
         };

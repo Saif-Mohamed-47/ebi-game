@@ -9,6 +9,10 @@ import {
 } from '@/lib/cache/case-cache';
 import { getEnabledRealOldCases, loadCasesDatabase } from '@/lib/cases-loader';
 import {
+  decideCaseAcceptance,
+  type CaseVerifierVerdict,
+} from '@/lib/cases/case-acceptance';
+import {
   buildFictionalCasePrompt,
   buildHistoricalAdaptationPrompt,
   buildInspiredCasePrompt,
@@ -39,7 +43,6 @@ import type {
   CaseContradiction,
   CaseForensic,
   CaseSuspect,
-  CaseVerificationResult,
   GeneratedCase,
   HistoricalCaseRecord,
 } from '@/types/cases';
@@ -94,13 +97,12 @@ interface RawAiCasePayload {
 }
 
 interface RawVerifierPayload {
-  culpritId?: string;
-  decisiveClueIds?: string[];
+  culpritId?: string | null;
+  evidenceClueIds?: string[];
+  logicalHoles?: Array<{ where?: string; what?: string }>;
+  invalidContradictionIds?: string[];
+  equallyImplicatedInnocentIds?: string[];
   requiresInterrogation?: boolean;
-  contradictionReachable?: boolean;
-  innocentEquallyImplicatedIds?: string[];
-  hasContradiction?: boolean;
-  multiplePossibleCulprits?: boolean;
   forensicNarrowsToSingleSuspect?: boolean;
   forensicConsistent?: boolean;
   reasoning?: string;
@@ -193,26 +195,37 @@ function normalizeSuspects(
 export async function verifyCaseWithAi(
   candidate: GeneratedCase,
   llmCaller: LlmCaller = callLlmJson,
-): Promise<CaseVerificationResult> {
+): Promise<CaseVerifierVerdict> {
   const { data } = await llmCaller<RawVerifierPayload>({
     systemPrompt: EBI_VERIFIER_SYSTEM_PROMPT,
     userPrompt: buildVerificationUserPrompt(candidate),
-    temperature: 0.1,
-    maxTokens: 1024,
+    temperature: 0,
+    maxTokens: 1600,
     timeoutMs: 10_000,
     maxRetries: 1,
   });
 
-  const predictedCulpritId = data.culpritId?.trim() || null;
-  const decisiveClueIds = Array.isArray(data.decisiveClueIds)
-    ? data.decisiveClueIds.map((id) => String(id).trim()).filter(Boolean)
+  const culpritId = data.culpritId?.trim() || null;
+  const evidenceClueIds = Array.isArray(data.evidenceClueIds)
+    ? data.evidenceClueIds.map((id) => String(id).trim()).filter(Boolean)
     : [];
-  const hasContradiction = Boolean(data.hasContradiction);
-  const multiplePossibleCulprits = Boolean(data.multiplePossibleCulprits);
-  const innocentEquallyImplicatedIds = Array.isArray(
-    data.innocentEquallyImplicatedIds,
+  const logicalHoles = Array.isArray(data.logicalHoles)
+    ? data.logicalHoles
+        .filter((h) => h && (h.where || h.what))
+        .map((h) => ({
+          where: String(h.where ?? '').trim(),
+          what: String(h.what ?? '').trim(),
+        }))
+    : [];
+  const invalidContradictionIds = Array.isArray(data.invalidContradictionIds)
+    ? data.invalidContradictionIds
+        .map((id) => String(id).trim())
+        .filter(Boolean)
+    : [];
+  const equallyImplicatedInnocentIds = Array.isArray(
+    data.equallyImplicatedInnocentIds,
   )
-    ? data.innocentEquallyImplicatedIds
+    ? data.equallyImplicatedInnocentIds
         .map((id) => String(id).trim())
         .filter(Boolean)
     : [];
@@ -220,39 +233,15 @@ export async function verifyCaseWithAi(
     typeof data.requiresInterrogation === 'boolean'
       ? data.requiresInterrogation
       : candidate.difficultyTag === 'clue_deducible';
-  const contradictionReachable =
-    typeof data.contradictionReachable === 'boolean'
-      ? data.contradictionReachable
-      : true;
   const reasoning = data.reasoning?.trim() || 'تم فحص التناسق المنطقي للأدلة.';
 
-  const keyClueId = candidate.keyClueId?.trim() ?? '';
-  const keyClueMatched =
-    (candidate.difficultyTag === 'clue_deducible' ||
-      Boolean(candidate.generationMeta.softWarnings?.length)) &&
-    decisiveClueIds.length === 0
-      ? true
-      : Boolean(keyClueId && decisiveClueIds.includes(keyClueId));
-
-  const passed =
-    Boolean(predictedCulpritId) &&
-    predictedCulpritId === candidate.solution.culpritId &&
-    keyClueMatched &&
-    !hasContradiction &&
-    !multiplePossibleCulprits &&
-    innocentEquallyImplicatedIds.length === 0 &&
-    (candidate.suspectCount < 5 || requiresInterrogation === true) &&
-    contradictionReachable !== false;
-
   return {
-    passed,
-    predictedCulpritId,
-    decisiveClueIds,
+    culpritId,
+    evidenceClueIds,
+    logicalHoles,
+    invalidContradictionIds,
+    equallyImplicatedInnocentIds,
     requiresInterrogation,
-    contradictionReachable,
-    innocentEquallyImplicatedIds,
-    hasContradiction,
-    multiplePossibleCulprits,
     forensicNarrowsToSingleSuspect: Boolean(data.forensicNarrowsToSingleSuspect),
     forensicConsistent:
       typeof data.forensicConsistent === 'boolean' ? data.forensicConsistent : true,
@@ -1217,52 +1206,36 @@ export async function generateOrLoadCase(
         candidate.forensic = buildOfflineForensic(candidate);
       }
 
-      // Step 2: Independent AI Logic Verification (Band 6) + Relaxation Ladder
-      const verification = await verifyCaseWithAi(candidate, llmCaller);
-      if (
-        candidate.forensic &&
-        (verification.forensicNarrowsToSingleSuspect ||
-          verification.forensicConsistent === false)
-      ) {
+      // Step 2: Independent AI Logic Verification + Pure Acceptance Gate
+      const verdict = await verifyCaseWithAi(candidate, llmCaller);
+      const acceptance = decideCaseAcceptance({
+        verdict,
+        candidate,
+        attempt,
+      });
+      if (acceptance.softWarnings.includes('forensic_flag')) {
         console.warn('[EBI CaseGen] replacing forensic per verifier check with offline builder');
         candidate.forensic = buildOfflineForensic(candidate);
       }
-      if (!verification.passed) {
-        const onlyInterrogationFailure =
-          verification.predictedCulpritId === candidate.solution.culpritId &&
-          !verification.hasContradiction &&
-          !verification.multiplePossibleCulprits &&
-          verification.innocentEquallyImplicatedIds.length === 0 &&
-          (!verification.requiresInterrogation || !verification.contradictionReachable);
-
-        if (attempt >= 1 && onlyInterrogationFailure) {
-          console.info(
-            `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=salvaged_clue_deducible reason=${verification.reasoning}`,
-          );
-          candidate.difficultyTag = 'clue_deducible';
-          candidate.generationMeta.verifiedByAi = true;
-          candidate.generationMeta.verifierConclusion = verification.reasoning;
-          addToWarmPool(candidate);
-          setCachedCase(cacheKey, candidate);
-          return candidate;
-        }
+      if (!acceptance.accepted) {
         if (bestSoftCandidate === candidate) {
           bestSoftCandidate = null;
         }
 
         lastFailureCode = 'verifier';
-        retryFeedback = `المراجع المنطقي استنتج الجاني (${verification.predictedCulpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). التناقض=${verification.hasContradiction}، تعدد الجناة=${verification.multiplePossibleCulprits}. السبب: ${verification.reasoning}`;
+        retryFeedback = `المراجع المنطقي رفض (${acceptance.hardFailures.join(', ')}): استنتج الجاني (${verdict.culpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). السبب: ${verdict.reasoning}`;
         console.warn(
-          `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=verifier_rejected reason=predicted:${verification.predictedCulpritId}_expected:${candidate.solution.culpritId}`,
+          `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=verifier_rejected reason=${acceptance.hardFailures.join(',')}|predicted:${verdict.culpritId}_expected:${candidate.solution.culpritId}`,
         );
         lastErrorReason = `لم تجتز القضية المولّدة (${suspectCount} مشتبه فيهم) اختبار الاتساق المنطقي.`;
         continue;
       }
 
+      candidate.difficultyTag = acceptance.difficultyTag;
       candidate.generationMeta.verifiedByAi = true;
-      candidate.generationMeta.verifierConclusion = verification.reasoning;
+      candidate.generationMeta.verifierConclusion = verdict.reasoning;
       console.info(
-        `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=passed reason=ok`,
+        `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=${acceptance.salvaged ? 'salvaged_clue_deducible' : 'passed'} reason=${acceptance.softWarnings.join(',') || 'ok'}`,
       );
       addToWarmPool(candidate);
       setCachedCase(cacheKey, candidate);

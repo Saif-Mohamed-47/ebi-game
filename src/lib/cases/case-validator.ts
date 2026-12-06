@@ -184,8 +184,7 @@ export function repairAiCandidate(candidate: GeneratedCase): GeneratedCase {
   let clues = candidate.clues.map((c) => ({ ...c }));
   const isLegacyOrFallback =
     candidate.category === 'real_old' ||
-    candidate.generationMeta?.mode === 'offline_fallback' ||
-    candidate.difficultyTag === 'clue_deducible';
+    candidate.generationMeta?.mode === 'offline_fallback';
 
   let keyClueId = candidate.keyClueId?.trim();
 
