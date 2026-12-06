@@ -50,6 +50,11 @@ export default function HomePage() {
   useEffect(() => {
     const loaded = loadLocalPlayerProfile();
     setProfile(loaded);
+    const joinParam = new URLSearchParams(window.location.search).get('join');
+    if (joinParam) {
+      const normalized = normalizeRoomCode(joinParam);
+      if (normalized) setJoinCode(normalized);
+    }
     setHydrated(true);
   }, []);
 

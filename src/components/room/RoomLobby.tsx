@@ -62,6 +62,7 @@ import {
   submitStartVotingToServer,
 } from '@/lib/realtime/room-sync';
 import {
+  clearRoomLocalState,
   connectRoomTransport,
   fetchRoomFromLocalServer,
   loadRoomSnapshotLocal,
@@ -70,6 +71,11 @@ import {
   type RoomWireMessage,
 } from '@/lib/realtime/room-transport';
 import { loadRoomTokenLocal, saveRoomTokenLocal } from '@/lib/security/client-session';
+import {
+  shouldRetryJoin,
+  toJoinFailureFromResponse,
+  type JoinFailure,
+} from '@/lib/security/join-retry';
 import {
   CURRENT_CASE_CACHE_PREFIX,
   purgeLegacyEbiStorage,
@@ -244,7 +250,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [offlinePlayerIds, setOfflinePlayerIds] = useState<string[]>([]);
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [, setPresenceClockTick] = useState<number>(0);
-  const [joinError, setJoinError] = useState('');
+  const [joinFailure, setJoinFailure] = useState<JoinFailure | null>(null);
+  const [joinPhase, setJoinPhase] = useState<'idle' | 'checking' | 'failed'>('idle');
+  const [copiedSupportInfo, setCopiedSupportInfo] = useState(false);
   const [bootstrapError, setBootstrapError] = useState('');
   const [bootstrapRetryNonce, setBootstrapRetryNonce] = useState(0);
   const [isSubmittingVote, setIsSubmittingVote] = useState(false);
@@ -420,16 +428,24 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         }
       } else {
         if (currentIsJoinFlow) {
-          // Join existing room via POST /api/rooms { action: 'join' }, retrying twice on transient 404/5xx
+          if (!cancelled) {
+            setJoinPhase('checking');
+            setJoinFailure(null);
+          }
+          // Join existing room via POST /api/rooms { action: 'join' } using shouldRetryJoin()
           let joinRes: Response | null = null;
           let joinPayload: {
             ok?: boolean;
             room?: RoomState | null;
             roomToken?: string;
             error?: string;
+            messageAr?: string;
+            code?: string;
+            requestId?: string;
+            retryable?: boolean;
           } | null = null;
 
-          const maxJoinAttempts = 3; // Initial try + 2 retries before showing error
+          const maxJoinAttempts = 2;
           for (let attempt = 0; attempt < maxJoinAttempts; attempt += 1) {
             if (cancelled) return;
             try {
@@ -456,26 +472,47 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 room?: RoomState | null;
                 roomToken?: string;
                 error?: string;
+                messageAr?: string;
+                code?: string;
+                requestId?: string;
+                retryable?: boolean;
               } | null;
 
               if (joinRes.ok && joinPayload?.ok && joinPayload.room) {
                 break;
               }
-              // Only retry on 404/5xx transient cold-start misses (never retry 400/403/429)
-              if (joinRes.status !== 404 && joinRes.status < 500) {
+              if (
+                !shouldRetryJoin({
+                  status: joinRes.status,
+                  retryable: joinPayload?.retryable,
+                  attempt,
+                  maxAttempts: maxJoinAttempts,
+                })
+              ) {
                 break;
               }
             } catch {
               joinRes = null;
               joinPayload = null;
+              if (
+                !shouldRetryJoin({
+                  status: null,
+                  attempt,
+                  maxAttempts: maxJoinAttempts,
+                })
+              ) {
+                break;
+              }
             }
-            if (attempt < maxJoinAttempts - 1) {
-              await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
-            }
+            await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
           }
 
           if (joinRes?.ok && joinPayload?.ok && joinPayload.room) {
             initialRoom = joinPayload.room;
+            if (!cancelled) {
+              setJoinPhase('idle');
+              setJoinFailure(null);
+            }
             if (joinPayload.roomToken && !cancelled) {
               saveRoomTokenLocal(code, currentProfile.id, joinPayload.roomToken);
               setRoomToken(joinPayload.roomToken);
@@ -483,33 +520,19 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             }
           } else {
             joinRejected = true;
-            if (!cancelled) {
-              setJoinError(
-                joinPayload?.error ||
-                  (joinRes
-                    ? 'الغرفة غير موجودة أو انتهت صلاحيتها — تأكد من الكود أو اطلب من المضيف إنشاء غرفة جديدة.'
-                    : 'تعذر الاتصال بالسيرفر للتحقق من الغرفة. جرّب تاني بعد ثواني.'),
-              );
-            }
-            const base = createInitialRoomState({
-              code,
-              mode: 'online',
-              hostPlayer: {
-                id: currentProfile.id,
-                name: currentProfile.name,
-                avatar: currentProfile.avatar,
-              },
+            const failure = toJoinFailureFromResponse({
+              status: joinRes?.status ?? null,
+              payload: joinPayload,
             });
-            initialRoom = {
-              ...base,
-              hostId: '__waiting_host__',
-              players: base.players.map((p) => ({
-                ...p,
-                isHost: false,
-                isReady: false,
-              })),
-              createdAt: Date.now() + 86_400_000,
-            };
+            if (failure.code === 'not_found') {
+              clearRoomLocalState(code, currentProfile.id);
+            }
+            if (!cancelled) {
+              setJoinPhase('failed');
+              setJoinFailure(failure);
+              setRoom(null);
+              roomRef.current = null;
+            }
           }
         } else {
           // Host opening or refreshing room
@@ -597,11 +620,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
       if (cancelled) return;
 
-      if (joinRejected) {
-        if (initialRoom) {
-          setRoom(initialRoom);
-          roomRef.current = initialRoom;
-        }
+      if (joinRejected || !initialRoom) {
         setConnectionStatus('offline');
         return;
       }
@@ -2640,6 +2659,95 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     );
   }
 
+  if (joinPhase === 'failed' && joinFailure) {
+    const supportLine = joinFailure.requestId
+      ? `code: ${joinFailure.code}  requestId: ${joinFailure.requestId}`
+      : `code: ${joinFailure.code}`;
+    return (
+      <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center px-4 text-center">
+        <div
+          role="alert"
+          className="w-full space-y-4 rounded-3xl border border-red-500/45 bg-slate-900/95 p-6 shadow-2xl"
+        >
+          <h1 className="text-lg font-black text-red-300">
+            مقدرناش ندخل الغرفة
+          </h1>
+          <p className="text-sm font-bold leading-relaxed text-white">
+            {joinFailure.messageAr}
+          </p>
+          {joinFailure.code === 'not_found' ? (
+            <p className="text-xs leading-relaxed text-slate-300">
+              الكود غلط أو الغرفة اتقفلت. عدّل الكود أو اطلب من المضيف كود جديد.
+            </p>
+          ) : joinFailure.code === 'network' || joinFailure.retryable ? (
+            <p className="text-xs leading-relaxed text-slate-300">
+              المشكلة مؤقتة، جرّب تاني.
+            </p>
+          ) : null}
+
+          <details className="rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-right text-[11px] text-slate-400">
+            <summary className="cursor-pointer select-none font-bold text-slate-300">
+              تفاصيل للدعم
+            </summary>
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <code
+                dir="ltr"
+                className="block flex-1 overflow-x-auto whitespace-nowrap text-left font-mono text-[11px] text-slate-300 select-all"
+              >
+                {supportLine}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    void navigator.clipboard?.writeText(supportLine);
+                    setCopiedSupportInfo(true);
+                    setTimeout(() => setCopiedSupportInfo(false), 1500);
+                  } catch {
+                    // Ignore clipboard fallback
+                  }
+                }}
+                className="shrink-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-200 hover:border-amber-400/50"
+              >
+                {copiedSupportInfo ? 'اتنسخ' : 'نسخ'}
+              </button>
+            </div>
+          </details>
+
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            {joinFailure.retryable ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setJoinFailure(null);
+                  setJoinPhase('checking');
+                  setBootstrapRetryNonce((n) => n + 1);
+                }}
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
+              >
+                إعادة المحاولة
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => router.push(`/?join=${encodeURIComponent(code)}`)}
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
+              >
+                تعديل الكود
+              </button>
+            )}
+            <Link
+              href="/"
+              className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+            >
+              الرجوع للرئيسية
+            </Link>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   if (!room || !profile) {
     const savedLocal =
       typeof window !== 'undefined' && validCode
@@ -2841,21 +2949,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             <span className="font-bold">موبايل واحد على الترابيزة</span>.
           </div>
         )}
-
-      {joinError && (
-        <div
-          role="alert"
-          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-500/45 bg-red-950/60 px-4 py-3 text-xs font-bold text-red-200"
-        >
-          <span>{joinError}</span>
-          <Link
-            href="/"
-            className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-black text-white hover:bg-red-500"
-          >
-            الرجوع للرئيسية
-          </Link>
-        </div>
-      )}
 
       <GameStageStepper phase={room.phase} />
 

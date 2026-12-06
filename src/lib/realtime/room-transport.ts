@@ -90,6 +90,29 @@ export function loadRoomSnapshotLocal(code: string): RoomState | null {
   }
 }
 
+export function clearRoomLocalState(code: string, playerId?: string): void {
+  if (typeof window === 'undefined' || !code) return;
+  const upper = code.trim().toUpperCase();
+  try {
+    window.localStorage.removeItem(`${LOCAL_ROOM_STORAGE_PREFIX}${upper}`);
+  } catch {
+    // Ignore storage errors
+  }
+  if (playerId) {
+    const tokenKey = `ebi_room_token_v1_${upper}_${playerId}`;
+    try {
+      window.sessionStorage.removeItem(tokenKey);
+    } catch {
+      // Ignore storage errors
+    }
+    try {
+      window.localStorage.removeItem(tokenKey);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
 export async function fetchRoomFromLocalServer(
   code: string,
   roomToken?: string | null,

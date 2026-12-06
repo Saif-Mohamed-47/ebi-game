@@ -62,5 +62,25 @@ describe('/api/rooms unified error contract { ok, code, messageAr, requestId, re
     expect(typeof j404.messageAr).toBe('string');
     expect(typeof j404.requestId).toBe('string');
     expect(j404.retryable).toBe(false);
+
+    // 404 on POST action=join with non-existent room code
+    const rJoin404 = await roomsPost(
+      new NextRequest('http://localhost/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'join',
+          code: 'NOPEAB',
+          player: { id: 'p-1', name: 'سيف' },
+        }),
+      }),
+    );
+    expect(rJoin404.status).toBe(404);
+    const jJoin404 = (await rJoin404.json()) as Record<string, unknown>;
+    expect(jJoin404.ok).toBe(false);
+    expect(jJoin404.code).toBe('not_found');
+    expect(jJoin404.retryable).toBe(false);
+    expect(typeof jJoin404.requestId).toBe('string');
+    expect(typeof jJoin404.messageAr).toBe('string');
   });
 });
