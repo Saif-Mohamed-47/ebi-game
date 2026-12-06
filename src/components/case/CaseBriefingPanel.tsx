@@ -239,34 +239,6 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                     <span>جرّب توليد تاني</span>
                   </button>
                 )}
-                {isHost &&
-                  caseData.generationMeta.diagnostics &&
-                  caseData.generationMeta.diagnostics.length > 0 && (
-                    <details className="pt-1 text-[11px] font-normal text-amber-200/80">
-                      <summary className="cursor-pointer select-none font-bold text-amber-300/90">
-                        {(() => {
-                          const diags = caseData.generationMeta.diagnostics!;
-                          const totalMs = diags.reduce(
-                            (sum, d) => sum + d.durationMs,
-                            0,
-                          );
-                          const last = diags[diags.length - 1]!;
-                          const lastReason =
-                            last.hardFailures[0] ??
-                            caseData.generationMeta.failureReason ??
-                            'ok';
-                          return `تشخيص التوليد: ${diags.length} محاولات • آخر سبب: ${lastReason} • ${(totalMs / 1000).toFixed(1)}s`;
-                        })()}
-                      </summary>
-                      <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-950/80 p-2 text-[10px] font-mono text-slate-300">
-                        {JSON.stringify(
-                          caseData.generationMeta.diagnostics,
-                          null,
-                          2,
-                        )}
-                      </pre>
-                    </details>
-                  )}
               </div>
             </div>
           )}

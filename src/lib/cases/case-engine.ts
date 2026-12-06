@@ -3,8 +3,8 @@ import {
   addToWarmPool,
   buildCaseCacheKey,
   checkAndConsumeAiQuota,
-  getCachedCase,
-  setCachedCase,
+  getSharedCachedCase,
+  setSharedCachedCase,
   takeFromWarmPool,
 } from '@/lib/cache/case-cache';
 import { getEnabledRealOldCases, loadCasesDatabase } from '@/lib/cases-loader';
@@ -899,18 +899,18 @@ export async function generateOrLoadCase(
   const suspectCount = clampSuspectCount(params.suspectCount);
   const difficulty = computeDifficultyProfile(suspectCount);
   const cleanSeed = params.seed.trim().toUpperCase() || 'EBI-DEFAULT';
-  const excludeKey = (params.excludeCaseIds ?? []).slice().sort().join(',');
-  const cacheKey = `${buildCaseCacheKey({
+  const cacheKey = buildCaseCacheKey({
     seed: cleanSeed,
     category: params.category,
     egyptianSetting: params.egyptianSetting,
     suspectCount,
-  })}:${params.preferredHistoricalCaseId ?? ''}:${excludeKey}`;
+    preferredHistoricalCaseId: params.preferredHistoricalCaseId,
+  });
 
   const telemetry = params.telemetry;
   if (!params.bypassCache && !params.forceFallback) {
     const cacheStart = Date.now();
-    const cached = getCachedCase(cacheKey);
+    const cached = await getSharedCachedCase(cacheKey, params.excludeCaseIds);
     if (telemetry) telemetry.cacheMs += Date.now() - cacheStart;
     if (cached) {
       if (telemetry) telemetry.servedFrom = 'cache';
@@ -957,7 +957,7 @@ export async function generateOrLoadCase(
           ? 'تم اختيار العرض المباشر من الملف.'
           : 'مفاتيح الذكاء الاصطناعي غير مضبوطة — تم عرض القضية التاريخية مباشرة من الأرشيف.',
       });
-      setCachedCase(cacheKey, adapted);
+      await setSharedCachedCase(cacheKey, adapted);
       return adapted;
     }
 
@@ -969,7 +969,7 @@ export async function generateOrLoadCase(
         suspectCount,
         fallbackReason: quota.reason,
       });
-      setCachedCase(cacheKey, adapted);
+      await setSharedCachedCase(cacheKey, adapted);
       return adapted;
     }
 
@@ -1074,7 +1074,7 @@ export async function generateOrLoadCase(
       const structural = validateGeneratedCaseStructure(adapted, suspectCount);
       if (structural.valid && validateCaseForensic(adapted, { requireForensic: true }).valid) {
         if (telemetry) telemetry.servedFrom = 'generated';
-        setCachedCase(cacheKey, adapted);
+        await setSharedCachedCase(cacheKey, adapted);
         return adapted;
       }
     } catch {
@@ -1089,7 +1089,7 @@ export async function generateOrLoadCase(
           fallbackReason: 'تم عرض القضية التاريخية مباشرة من الأرشيف الموثّق.',
         }),
       );
-    setCachedCase(cacheKey, offlineHist);
+    await setSharedCachedCase(cacheKey, offlineHist);
     return offlineHist;
   }
 
@@ -1108,7 +1108,7 @@ export async function generateOrLoadCase(
       excludeCaseIds: params.excludeCaseIds,
       fallbackReason,
     });
-    setCachedCase(cacheKey, fb);
+    await setSharedCachedCase(cacheKey, fb);
     return fb;
   }
 
@@ -1132,7 +1132,7 @@ export async function generateOrLoadCase(
       fallbackReason: quota.reason,
     });
     fb.generationMeta.failureReason = 'quota';
-    setCachedCase(cacheKey, fb);
+    await setSharedCachedCase(cacheKey, fb);
     return fb;
   }
 
@@ -1403,13 +1403,12 @@ export async function generateOrLoadCase(
       candidate.difficultyTag = acceptance.difficultyTag;
       candidate.generationMeta.verifiedByAi = true;
       candidate.generationMeta.verifierConclusion = verdict.reasoning;
-      candidate.generationMeta.diagnostics = diagnostics;
       console.info(
         `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=${acceptance.salvaged ? 'salvaged_clue_deducible' : 'passed'} reason=${acceptance.softWarnings.join(',') || 'ok'}`,
       );
       addToWarmPool(candidate);
       if (telemetry) telemetry.servedFrom = 'generated';
-      setCachedCase(cacheKey, candidate);
+      await setSharedCachedCase(cacheKey, candidate);
       return candidate;
     } catch (err) {
       const rawErr = err instanceof Error ? err.message : String(err);
@@ -1443,13 +1442,12 @@ export async function generateOrLoadCase(
     unverified.generationMeta.verifiedByAi = false;
     unverified.generationMeta.attempts = attemptsUsed;
     unverified.generationMeta.failureReason = bestCandidate.hardFailureCode;
-    unverified.generationMeta.diagnostics = diagnostics;
     unverified.generationMeta.fallbackReason = `قضية مولّدة بالذكاء الاصطناعي من غير تحقق منطقي كامل (المراجع رفضها: ${bestCandidate.hardFailureCode}). تقدر تلعبها، أو جرّب توليد تاني.`;
     console.info(
       `[EBI CaseGen] returning unverified_ai fallback category=${params.category} suspects=${suspectCount} attempts=${attemptsUsed} code=${bestCandidate.hardFailureCode}`,
     );
     if (telemetry) telemetry.servedFrom = 'unverified_ai';
-    setCachedCase(cacheKey, unverified);
+    await setSharedCachedCase(cacheKey, unverified);
     return unverified;
   }
 
@@ -1477,7 +1475,6 @@ export async function generateOrLoadCase(
   });
   fallback.generationMeta.attempts = attemptsUsed;
   fallback.generationMeta.failureReason = lastFailureCode;
-  fallback.generationMeta.diagnostics = diagnostics;
-  setCachedCase(cacheKey, fallback);
+  await setSharedCachedCase(cacheKey, fallback);
   return fallback;
 }

@@ -25,6 +25,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { EbiLogo } from '@/components/EbiLogo';
+import { buildCaseCacheKey } from '@/lib/cache/case-cache';
 import { GameStageStepper } from '@/components/GameStageStepper';
 import { AvatarBuilder } from '@/components/avatar/AvatarBuilder';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
@@ -1231,7 +1232,17 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       seed: targetSeed,
     };
 
-    const clientCacheKey = `${CURRENT_CASE_CACHE_PREFIX}${room.code}_${targetSeed}_${nextSettings.category}_${nextSettings.egyptianSetting}_${nextSettings.suspectCount}_${selectedHistoricalId || 'auto'}_${effectiveFallback ? 'fb' : 'ai'}`;
+    const sharedKey = buildCaseCacheKey({
+      seed: targetSeed,
+      category: nextSettings.category,
+      egyptianSetting: nextSettings.egyptianSetting,
+      suspectCount: nextSettings.suspectCount,
+      preferredHistoricalCaseId:
+        nextSettings.category === 'real_old' && selectedHistoricalId
+          ? selectedHistoricalId
+          : undefined,
+    });
+    const clientCacheKey = `${CURRENT_CASE_CACHE_PREFIX}${room.code}_${sharedKey}_${effectiveFallback ? 'fb' : 'ai'}`;
 
     // Peek local cache before pre-flight readiness check
     let cachedEntry: { caseData: ClientCaseData; caseSeal: string } | null = null;

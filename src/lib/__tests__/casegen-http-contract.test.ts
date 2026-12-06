@@ -111,4 +111,47 @@ describe('/api/cases/generate HTTP error contract', () => {
     expect(json.requestId).toBeTruthy();
     expect(json.error).toBeTruthy();
   });
+
+  it('never leaks diagnostics, model, or provider in successful /api/cases/generate client payload', async () => {
+    const hostToken = issueRoomSessionToken({
+      roomCode: 'ABCDEF',
+      playerId: 'host-1',
+      isHost: true,
+    });
+    const { buildFallbackCase } = await import('@/data/fallback-cases');
+    const fb = buildFallbackCase({
+      seed: 'NO-LEAK',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 3,
+    });
+    fb.generationMeta.mode = 'ai_gemini';
+    fb.generationMeta.verifiedByAi = true;
+    fb.generationMeta.diagnostics = [
+      {
+        attempt: 1,
+        provider: 'gemini',
+        model: 'gemini-3.5-flash-lite',
+        durationMs: 900,
+        hardFailures: [],
+        softWarnings: [],
+      },
+    ];
+    vi.spyOn(caseEngine, 'generateOrLoadCase').mockResolvedValueOnce(fb);
+
+    const res = await generateRoute(
+      makeGenReq({ roomCode: 'ABCDEF', roomToken: hostToken, seed: 'NO-LEAK' }),
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      ok: boolean;
+      caseData?: Record<string, unknown>;
+    };
+    expect(json.ok).toBe(true);
+    const serialized = JSON.stringify(json.caseData);
+    expect(serialized).not.toContain('diagnostics');
+    expect(serialized).not.toContain('gemini-3.5-flash-lite');
+    expect(serialized).not.toContain('"provider"');
+    expect(serialized).not.toContain('"model"');
+  });
 });

@@ -88,9 +88,6 @@ export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
       ...(fullCase.generationMeta.failureReason
         ? { failureReason: fullCase.generationMeta.failureReason }
         : {}),
-      ...(fullCase.generationMeta.diagnostics
-        ? { diagnostics: fullCase.generationMeta.diagnostics }
-        : {}),
       generatedAt: fullCase.generationMeta.generatedAt,
     },
   };

@@ -9,18 +9,49 @@ interface CacheEntry {
 }
 
 const DEFAULT_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+const DEFAULT_TTL_SECONDS = Math.floor(DEFAULT_TTL_MS / 1000);
 const MAX_CACHE_ENTRIES = 80;
+const UPSTASH_CACHE_TIMEOUT_MS = 1_500;
 
 const caseCache = new Map<string, CacheEntry>();
+
+function stripDiagnosticsFromCase(caseData: GeneratedCase): GeneratedCase {
+  const { diagnostics: _ignored, ...restMeta } = caseData.generationMeta;
+  void _ignored;
+  return {
+    ...caseData,
+    generationMeta: restMeta,
+  };
+}
 
 export function buildCaseCacheKey(params: {
   seed: string;
   category: CaseCategory;
   egyptianSetting: EgyptianSetting;
   suspectCount: number;
+  preferredHistoricalCaseId?: string;
 }): string {
-  const normalizedSeed = params.seed.trim().toUpperCase();
-  return `v${CASE_SCHEMA_VERSION}::${normalizedSeed}::${params.category}::${params.egyptianSetting}::${params.suspectCount}`;
+  const normalizedSeed = params.seed.trim().toUpperCase() || 'EBI-DEFAULT';
+  const histId = params.preferredHistoricalCaseId?.trim() ?? '';
+  const base = `v${CASE_SCHEMA_VERSION}::${normalizedSeed}::${params.category}::${params.egyptianSetting}::${params.suspectCount}`;
+  return histId ? `${base}::${histId}` : base;
+}
+
+export function isCaseExcluded(
+  caseData: GeneratedCase,
+  excludeCaseIds?: string[],
+): boolean {
+  if (!excludeCaseIds || excludeCaseIds.length === 0) return false;
+  const excluded = new Set(
+    excludeCaseIds.map((id) => id.trim()).filter(Boolean),
+  );
+  if (excluded.size === 0) return false;
+  if (excluded.has(caseData.id)) return true;
+  const sourceId = caseData.historicalMeta?.sourceCaseId?.trim();
+  if (sourceId && excluded.has(sourceId)) return true;
+  const fbMatch = caseData.id.match(/^(FB-[A-Z]+-\d+)/);
+  if (fbMatch?.[1] && excluded.has(fbMatch[1])) return true;
+  return false;
 }
 
 export function getCachedCase(key: string, now: number = Date.now()): GeneratedCase | null {
@@ -39,10 +70,11 @@ export function getCachedCase(key: string, now: number = Date.now()): GeneratedC
         ...entry.value,
         forensic: buildOfflineForensic(entry.value),
       };
+  const clean = stripDiagnosticsFromCase(value);
   return {
-    ...value,
+    ...clean,
     generationMeta: {
-      ...value.generationMeta,
+      ...clean.generationMeta,
       cached: true,
     },
   };
@@ -54,6 +86,7 @@ export function setCachedCase(
   now: number = Date.now(),
   ttlMs: number = DEFAULT_TTL_MS,
 ): void {
+  const sanitized = stripDiagnosticsFromCase(value);
   if (caseCache.has(key)) {
     caseCache.delete(key);
   } else if (caseCache.size >= MAX_CACHE_ENTRIES) {
@@ -63,9 +96,103 @@ export function setCachedCase(
     }
   }
   caseCache.set(key, {
-    value,
+    value: sanitized,
     expiresAt: now + ttlMs,
   });
+}
+
+function getUpstashCaseConfig(): { url: string; token: string } | null {
+  const url =
+    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+    process.env.KV_REST_API_URL?.trim();
+  const token =
+    process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ||
+    process.env.KV_REST_API_TOKEN?.trim();
+  if (!url || !token) return null;
+  return { url: url.replace(/\/+$/, ''), token };
+}
+
+function upstashCaseKey(key: string): string {
+  return `ebi:case:${key}`;
+}
+
+export async function getSharedCachedCase(
+  key: string,
+  excludeCaseIds?: string[],
+): Promise<GeneratedCase | null> {
+  const l1 = getCachedCase(key);
+  if (l1) {
+    return isCaseExcluded(l1, excludeCaseIds) ? null : l1;
+  }
+
+  const cfg = getUpstashCaseConfig();
+  if (!cfg) return null;
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), UPSTASH_CACHE_TIMEOUT_MS);
+  try {
+    const res = await fetch(
+      `${cfg.url}/get/${encodeURIComponent(upstashCaseKey(key))}`,
+      {
+        headers: { Authorization: `Bearer ${cfg.token}` },
+        signal: ac.signal,
+        cache: 'no-store',
+      },
+    );
+    if (!res.ok) return null;
+    const payload = (await res.json()) as { result?: string | null };
+    if (!payload.result) return null;
+    const parsed = JSON.parse(payload.result) as GeneratedCase;
+    if (!parsed || !parsed.id || !parsed.generationMeta) return null;
+    const clean = stripDiagnosticsFromCase(parsed);
+    setCachedCase(key, clean);
+    if (isCaseExcluded(clean, excludeCaseIds)) return null;
+    return {
+      ...clean,
+      generationMeta: {
+        ...clean.generationMeta,
+        cached: true,
+      },
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function setSharedCachedCase(
+  key: string,
+  value: GeneratedCase,
+  ttlSeconds: number = DEFAULT_TTL_SECONDS,
+): Promise<void> {
+  const sanitized = stripDiagnosticsFromCase(value);
+  setCachedCase(key, sanitized, Date.now(), ttlSeconds * 1000);
+
+  const cfg = getUpstashCaseConfig();
+  if (!cfg) return;
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), UPSTASH_CACHE_TIMEOUT_MS);
+  try {
+    await fetch(
+      `${cfg.url}/set/${encodeURIComponent(upstashCaseKey(key))}?EX=${ttlSeconds}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(sanitized),
+        signal: ac.signal,
+        cache: 'no-store',
+      },
+    );
+  } catch {
+    // Non-fatal L2 cache write failure
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function clearCaseCache(): void {
