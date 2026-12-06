@@ -9,6 +9,7 @@ import {
   alignTurnIndexToPlayer,
   appendPlayerTheory,
   autoSkipAbsentTurnHolder,
+  buildRoomStateRev,
   castPlayerVote,
   createInitialRoomState,
   extendInterrogationBudget,
@@ -709,6 +710,10 @@ async function handlePostRooms(
             phase: updated.phase,
             turnIndex: updated.interrogation?.turnIndex ?? 0,
             roundNumber: updated.interrogation?.roundNumber ?? 1,
+            usedQuestions:
+              updated.interrogation?.questionsUsed ??
+              updated.interrogation?.messages.length ??
+              0,
             votesCount: updated.voting?.votes.length ?? 0,
             closedAt: updated.voting?.closedAt ?? null,
             lastAutoSkipAt: updated.interrogation?.lastAutoSkip?.at ?? null,
@@ -1621,6 +1626,7 @@ async function handlePostRooms(
         {
           ok: true,
           serverNow: now,
+          stateRev: buildRoomStateRev(updated),
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
@@ -1700,6 +1706,7 @@ async function handlePostRooms(
         {
           ok: true,
           serverNow: now,
+          stateRev: buildRoomStateRev(updated),
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
@@ -1809,6 +1816,7 @@ async function handlePostRooms(
         {
           ok: true,
           serverNow: now,
+          stateRev: buildRoomStateRev(updated),
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
@@ -1888,6 +1896,7 @@ async function handlePostRooms(
         {
           ok: true,
           serverNow: now,
+          stateRev: buildRoomStateRev(updated),
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
@@ -2002,6 +2011,7 @@ async function handlePostRooms(
             code: 'stale_room',
             srvTurn,
             srvUsed,
+            stateRev: buildRoomStateRev(workingRoom),
             error: 'الغرفة غير متزامنة، جاري إعادة المزامنة.',
             messageAr: 'الغرفة غير متزامنة، جاري إعادة المزامنة.',
             room: scrubRoomActiveCaseIfNeeded(
@@ -2146,6 +2156,7 @@ async function handlePostRooms(
         {
           ok: true,
           serverNow: now,
+          stateRev: buildRoomStateRev(updated),
           room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
@@ -2588,6 +2599,7 @@ async function handlePostRooms(
         return NextResponse.json({
           ok: true,
           startedAt: now,
+          stateRev: buildRoomStateRev(nextRoom),
           room: scrubRoomActiveCaseIfNeeded(nextRoom, false),
         });
       }
@@ -2607,6 +2619,7 @@ async function handlePostRooms(
         return NextResponse.json({
           ok: true,
           startedAt: now,
+          stateRev: buildRoomStateRev(nextRoom),
           room: scrubRoomActiveCaseIfNeeded(nextRoom, false),
         });
       }
@@ -2710,6 +2723,7 @@ async function handlePostRooms(
         );
         return NextResponse.json({
           ok: true,
+          stateRev: buildRoomStateRev(updated),
           room: scrubRoomActiveCaseIfNeeded(updated, false),
         });
       }

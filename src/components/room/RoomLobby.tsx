@@ -59,6 +59,7 @@ import {
   BOOTSTRAP_TIMEOUT_MS,
   advancePhaseOnServer,
   bootstrapWithTimeout,
+  mutateRoomRequest,
   submitStartVotingToServer,
 } from '@/lib/realtime/room-sync';
 import {
@@ -83,7 +84,6 @@ import {
 } from '@/lib/security/storage-cleanup';
 import { generateCaseSeed, generateId, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
-  AUTO_SKIP_BANNER_WINDOW_MS,
   HEARTBEAT_INTERVAL_MS,
   INTERROGATION_HEARTBEAT_INTERVAL_MS,
   MAX_ROOM_PLAYERS,
@@ -104,6 +104,7 @@ import {
   getRawTurnSlotPlayer,
   handlePeerDisconnect,
   isAutoSkipSeen,
+  isIncomingStateRevOlder,
   isPlayerAbsent,
   markAutoSkipSeen,
   mergeServerSnapshot,
@@ -266,6 +267,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [voteError, setVoteError] = useState('');
   const [isClosingVoting, setIsClosingVoting] = useState(false);
   const [revealError, setRevealError] = useState('');
+  const [mutationNotice, setMutationNotice] = useState<{
+    code: string;
+    message: string;
+  } | null>(null);
 
   const transportRef = useRef<RoomTransportHandle | null>(null);
   const roomRef = useRef<RoomState | null>(null);
@@ -380,10 +385,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         }
       }
       const merged = prev
-        ? mergeServerSnapshot(prev, serverRoom, {
-            localSavedAt: savedAt,
-            now: nowEst,
-          })
+        ? isIncomingStateRevOlder(prev, serverRoom) &&
+          serverRoom.phase === prev.phase
+          ? prev
+          : mergeServerSnapshot(prev, serverRoom, {
+              localSavedAt: savedAt,
+              now: nowEst,
+            })
         : serverRoom;
       if (
         merged.activeCase?.id &&
@@ -406,6 +414,62 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       return merged;
     });
   }, []);
+
+  const mutateRoom = useCallback(
+    async (
+      action: string,
+      payload?: Record<string, unknown>,
+      options?: { timeoutMs?: number },
+    ): Promise<RoomState> => {
+      const current = roomRef.current;
+      const activeToken = roomTokenRef.current ?? '';
+      if (!current) {
+        throw Object.assign(new Error('الغرفة غير جاهزة حالياً.'), {
+          code: 'room_missing',
+        });
+      }
+
+      const res = await mutateRoomRequest({
+        action,
+        code: current.code,
+        token: activeToken,
+        room: current,
+        payload,
+        timeoutMs: options?.timeoutMs,
+        onApplyServerRoom: applyServerRoomState,
+        onSyncFromServer: async () => {
+          if (!activeToken) return null;
+          return fetchRoomFromLocalServer(current.code, activeToken);
+        },
+      });
+      syncServerClock(res.serverNow);
+
+      if (!res.ok || !res.room) {
+        const errMsg = res.errorMessage || 'تعذر تنفيذ الإجراء على السيرفر.';
+        setMutationNotice({ code: res.code, message: errMsg });
+        throw Object.assign(new Error(errMsg), { code: res.code });
+      }
+
+      setMutationNotice(null);
+      const activeProf = profileRef.current;
+      if (activeProf && res.room.settings.mode !== 'single_phone') {
+        if (res.room.hostId === activeProf.id) {
+          void transportRef.current?.send({
+            type: 'room:state',
+            room: res.room,
+            senderId: activeProf.id,
+          });
+        } else {
+          void transportRef.current?.send({
+            type: 'room:refresh_from_server',
+            senderId: activeProf.id,
+          });
+        }
+      }
+      return res.room;
+    },
+    [applyServerRoomState, syncServerClock],
+  );
 
   const activeProfileId = profile?.id ?? '';
   useEffect(() => {
@@ -1878,29 +1942,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     const current = roomRef.current;
     if (!current) return;
 
-    const activeToken = roomTokenRef.current;
-    const ac = new AbortController();
-    const timeoutId = setTimeout(() => ac.abort(), RECORD_EXCHANGE_TIMEOUT_MS);
-
-    let res: Response;
     try {
-      res = await fetch('/api/rooms', {
-        method: 'POST',
-        signal: ac.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
-        },
-        body: JSON.stringify({
-          action: 'record_exchange',
-          code: current.code,
-          roomToken: activeToken,
+      await mutateRoom(
+        'record_exchange',
+        {
           expectedTurnIndex: exchange.expectedTurnIndex,
           exchange,
-        }),
-      });
+        },
+        { timeoutMs: RECORD_EXCHANGE_TIMEOUT_MS },
+      );
     } catch (err) {
-      if (current.settings.mode === 'single_phone') {
+      const code = (err as { code?: string } | null)?.code;
+      if (
+        current.settings.mode === 'single_phone' &&
+        (code === 'network' || code === 'timeout')
+      ) {
         const localNext = recordInterrogationExchange(current, exchange);
         setRoom(localNext);
         roomRef.current = localNext;
@@ -1909,72 +1965,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         return;
       }
       throw err;
-    } finally {
-      clearTimeout(timeoutId);
-    }
-
-    const payload = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      error?: string;
-      messageAr?: string;
-      serverNow?: number;
-      room?: RoomState;
-    } | null;
-
-    syncServerClock(payload?.serverNow);
-
-    if (res.status === 409 || payload?.error === 'turn_changed') {
-      if (payload?.room) {
-        handleSyncServerRoom(payload.room);
-      }
-      throw new Error('الدور اتغير، سؤالك لسه محفوظ');
-    }
-
-    if (!res.ok || !payload?.ok || !payload.room) {
-      if (payload?.room) {
-        handleSyncServerRoom(payload.room);
-      }
-      if (res.status === 403) {
-        throw new Error(
-          payload?.error ||
-            'مش دورك دلوقتي لتسجيل السؤال — سؤالك لسه محفوظ.',
-        );
-      }
-      if (res.status === 404) {
-        throw new Error(
-          payload?.error ||
-            'الغرفة مش موجودة أو انتهت صلاحيتها — حدّث الصفحة وجرّب تاني.',
-        );
-      }
-      if (res.status === 429) {
-        throw new Error(
-          payload?.error ||
-            'طلبات كتير في وقت قصير — استنّى ثواني وسؤالك لسه محفوظ.',
-        );
-      }
-      throw new Error(
-        payload?.error ||
-          'تعذر تسجيل السؤال على السيرفر — سؤالك لسه محفوظ، جرّب تاني.',
-      );
-    }
-
-    const serverRoom = payload.room;
-    applyServerRoomState(serverRoom);
-
-    const activeProf = profileRef.current;
-    if (activeProf && serverRoom.settings.mode !== 'single_phone') {
-      if (serverRoom.hostId === activeProf.id) {
-        void transportRef.current?.send({
-          type: 'room:state',
-          room: serverRoom,
-          senderId: activeProf.id,
-        });
-      } else {
-        void transportRef.current?.send({
-          type: 'room:refresh_from_server',
-          senderId: activeProf.id,
-        });
-      }
     }
   };
 
@@ -1996,56 +1986,20 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     );
     if (!isHost && !holderAbsent) return;
 
-    const activeToken = roomTokenRef.current;
-    const res = await fetch('/api/rooms', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
-      },
-      body: JSON.stringify({
-        action: 'skip_turn',
-        code: current.code,
-        roomToken: activeToken,
-      }),
-    });
-    const payload = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      serverNow?: number;
-      room?: RoomState;
-    } | null;
-    syncServerClock(payload?.serverNow);
-    if (res.ok && payload?.ok && payload.room) {
-      const serverRoom = payload.room;
-      handleSyncServerRoom(serverRoom);
-      const activeProf = profileRef.current;
-      if (activeProf) {
-        if (serverRoom.interrogation?.lastAutoSkip) {
-          void transportRef.current?.send({
-            type: 'turn:skipped',
-            playerId: serverRoom.interrogation.lastAutoSkip.playerId,
-            playerName: serverRoom.interrogation.lastAutoSkip.playerName,
-            at: serverRoom.interrogation.lastAutoSkip.at,
-            turnIndex:
-              serverRoom.interrogation.lastAutoSkip.turnIndex ??
-              serverRoom.interrogation.turnIndex,
-            reason: 'manual',
-            senderId: activeProf.id,
-          });
-        }
-        if (serverRoom.hostId === activeProf.id) {
-          void transportRef.current?.send({
-            type: 'room:state',
-            room: serverRoom,
-            senderId: activeProf.id,
-          });
-        } else {
-          void transportRef.current?.send({
-            type: 'room:refresh_from_server',
-            senderId: activeProf.id,
-          });
-        }
-      }
+    const serverRoom = await mutateRoom('skip_turn', {});
+    const activeProf = profileRef.current;
+    if (activeProf && serverRoom.interrogation?.lastAutoSkip) {
+      void transportRef.current?.send({
+        type: 'turn:skipped',
+        playerId: serverRoom.interrogation.lastAutoSkip.playerId,
+        playerName: serverRoom.interrogation.lastAutoSkip.playerName,
+        at: serverRoom.interrogation.lastAutoSkip.at,
+        turnIndex:
+          serverRoom.interrogation.lastAutoSkip.turnIndex ??
+          serverRoom.interrogation.turnIndex,
+        reason: 'manual',
+        senderId: activeProf.id,
+      });
     }
   };
 
@@ -2058,180 +2012,32 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       return;
     }
 
-    const activeToken = roomTokenRef.current;
-    const res = await fetch('/api/rooms', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
-      },
-      body: JSON.stringify({
-        action: 'extend_interrogation',
-        code: current.code,
-        roomToken: activeToken,
-      }),
-    });
-    const payload = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      serverNow?: number;
-      room?: RoomState;
-    } | null;
-    syncServerClock(payload?.serverNow);
-    if (res.ok && payload?.ok && payload.room) {
-      const serverRoom = payload.room;
-      handleSyncServerRoom(serverRoom);
-      const activeProf = profileRef.current;
-      if (activeProf && serverRoom.hostId === activeProf.id) {
-        void transportRef.current?.send({
-          type: 'room:state',
-          room: serverRoom,
-          senderId: activeProf.id,
-        });
-      }
-    }
+    await mutateRoom('extend_interrogation', {});
   };
 
   const handleRequestForensic = async (
     testId: string,
-    isAutoResyncRetry: boolean = false,
   ): Promise<void> => {
     const current = roomRef.current;
     if (!current) return;
-    const activeToken = roomTokenRef.current;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15_000);
-    let res: Response;
-    try {
-      res = await fetch('/api/rooms', {
-        method: 'POST',
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
-        },
-        body: JSON.stringify({
-          action: 'forensic_request',
-          code: current.code,
-          roomToken: activeToken,
-          testId,
-          caseId: current.activeCase?.id,
-          caseSeal: current.caseSeal,
-          expectedTurnIndex: current.interrogation?.turnIndex ?? 0,
-          expectedQuestionsUsed:
-            current.interrogation?.questionsUsed ??
-            current.interrogation?.messages.length ??
-            0,
-          ...(current.settings.mode === 'single_phone' && isHost
-            ? { clientRoom: current }
-            : {}),
-        }),
-      });
-    } catch (fetchErr) {
-      if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-        throw Object.assign(new Error('الفحص اتأخر، جرّب تاني.'), {
-          code: 'timeout',
-        });
-      }
-      throw Object.assign(
-        new Error('تعذر الاتصال بالسيرفر لطلب الفحص الشرعي.'),
-        { code: 'network' },
-      );
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const contentType = res.headers.get('content-type') ?? '';
-    const isJson = contentType.toLowerCase().includes('application/json');
-    const payload = isJson
-      ? ((await res.json().catch(() => null)) as {
-          ok?: boolean;
-          code?: string;
-          messageAr?: string;
-          error?: string;
-          requestId?: string;
-          serverNow?: number;
-          room?: RoomState;
-        } | null)
-      : null;
-
-    if (res.status >= 400 && (!isJson || !payload)) {
-      const vercelId = res.headers.get('x-vercel-id');
-      const headerReqId = res.headers.get('x-request-id');
-      console.error('[EBI forensic_request] non-JSON error response', {
-        status: res.status,
-        contentType,
-        requestId: headerReqId,
-        vercelId,
-      });
-      throw Object.assign(
-        new Error(
-          `تعذر إتمام الفحص حالياً (internal${headerReqId ? ` #${headerReqId.slice(0, 8)}` : ''}).`,
-        ),
-        { code: 'internal', requestId: headerReqId ?? undefined },
-      );
-    }
-
-    syncServerClock(payload?.serverNow);
-    if (!res.ok || !payload?.ok || !payload.room) {
-      const errCode = payload?.code || `http_${res.status}`;
-      if (errCode === 'stale_room') {
-        if (!isAutoResyncRetry && activeToken) {
-          const syncRes = await fetch('/api/rooms', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-ebi-room-token': activeToken,
-            },
-            body: JSON.stringify({
-              action: 'sync',
-              code: current.code,
-              room: current,
-              roomToken: activeToken,
-            }),
-          }).catch(() => null);
-          const syncPayload = syncRes
-            ? ((await syncRes.json().catch(() => null)) as {
-                ok?: boolean;
-                room?: RoomState;
-              } | null)
-            : null;
-          if (syncRes?.ok && syncPayload?.room) {
-            applyServerRoomState(syncPayload.room);
-            return handleRequestForensic(testId, true);
-          }
-        }
-        throw Object.assign(
-          new Error('الغرفة كانت متأخرة، حدّث الصفحة وجرب الفحص تاني'),
-          { code: errCode, requestId: payload?.requestId },
-        );
-      }
-      if (errCode === 'phase_inactive' && !isAutoResyncRetry && activeToken) {
-        const freshRoom = await fetchRoomFromLocalServer(current.code, activeToken);
-        if (freshRoom) {
-          handleSyncServerRoom(freshRoom);
-          return handleRequestForensic(testId, true);
-        }
-      }
-      throw Object.assign(
-        new Error(
-          payload?.messageAr || payload?.error || 'تعذر طلب فحص الطب الشرعي.',
-        ),
-        { code: errCode, requestId: payload?.requestId },
-      );
-    }
-    handleSyncServerRoom(payload.room);
-    const activeProf = profileRef.current;
     if (
-      activeProf &&
-      payload.room.hostId === activeProf.id &&
-      payload.room.settings.mode !== 'single_phone'
+      current.settings.mode !== 'single_phone' &&
+      !roomTokenRef.current
     ) {
-      void transportRef.current?.send({
-        type: 'room:state',
-        room: payload.room,
-        senderId: activeProf.id,
-      });
+      throw Object.assign(
+        new Error('تعذر التحقق من جلسة اللاعب لطلب الفحص.'),
+        { code: 'unauthorized' },
+      );
     }
+
+    await mutateRoom('forensic_request', {
+      testId,
+      caseId: current.activeCase?.id,
+      caseSeal: current.caseSeal,
+      ...(current.settings.mode === 'single_phone' && isHost
+        ? { clientRoom: current }
+        : {}),
+    });
   };
 
   const handleViewBriefingFromInterrogation = () => {
@@ -2246,7 +2052,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   const handleUnlockNextClueRound = () => {
     if (!room || !isHost) return;
-    broadcastRoomUpdate(unlockNextClueRound(room));
+    const nextRoom = unlockNextClueRound(room);
+    if (room.settings.mode === 'single_phone') {
+      broadcastRoomUpdate(nextRoom);
+      return;
+    }
+    void mutateRoom('sync', { room: nextRoom }).catch(() => {
+      // mutationNotice is already set by mutateRoom
+    });
   };
 
   const handleHintConfirmed = (hint: HintRecord, serverRoom?: RoomState) => {
@@ -3117,6 +2930,25 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             <span className="font-bold">موبايل واحد على الترابيزة</span>.
           </div>
         )}
+
+      {mutationNotice && (
+        <div
+          role="alert"
+          data-testid="mutation-error-banner"
+          className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-red-500/40 bg-red-950/60 px-4 py-2.5 text-xs font-bold text-red-200"
+        >
+          <span>
+            {mutationNotice.message} ({mutationNotice.code})
+          </span>
+          <button
+            type="button"
+            onClick={() => setMutationNotice(null)}
+            className="text-red-300 hover:text-red-100 underline shrink-0"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
 
       <GameStageStepper phase={room.phase} />
 

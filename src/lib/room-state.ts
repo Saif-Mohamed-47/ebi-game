@@ -1415,10 +1415,53 @@ export interface HeartbeatSnapshotPayload {
     phase?: RoomPhase;
     turnIndex?: number;
     roundNumber?: number;
+    usedQuestions?: number;
     votesCount?: number;
     closedAt?: number | null;
     lastAutoSkipAt?: number | null;
   };
+}
+
+export interface RoomStateRev {
+  turnIndex: number;
+  roundNumber: number;
+  usedQuestions: number;
+  updatedAt: number;
+}
+
+export function buildRoomStateRev(room: RoomState): RoomStateRev {
+  return {
+    turnIndex: room.interrogation?.turnIndex ?? 0,
+    roundNumber: room.interrogation?.roundNumber ?? 1,
+    usedQuestions:
+      room.interrogation?.questionsUsed ??
+      room.interrogation?.messages.length ??
+      0,
+    updatedAt: room.updatedAt ?? 0,
+  };
+}
+
+export function isIncomingStateRevOlder(
+  localRoom: RoomState,
+  incomingRoom: RoomState,
+): boolean {
+  if (localRoom.code !== incomingRoom.code) return false;
+  if (
+    !localRoom.activeCase?.id ||
+    incomingRoom.activeCase?.id !== localRoom.activeCase.id
+  ) {
+    return false;
+  }
+  const localPhaseIdx = phaseOrderIndex(localRoom.phase);
+  const incomingPhaseIdx = phaseOrderIndex(incomingRoom.phase);
+  if (incomingPhaseIdx < localPhaseIdx) return true;
+  if (incomingPhaseIdx > localPhaseIdx) return false;
+  const localRev = buildRoomStateRev(localRoom);
+  const incomingRev = buildRoomStateRev(incomingRoom);
+  return (
+    incomingRev.turnIndex < localRev.turnIndex ||
+    incomingRev.usedQuestions < localRev.usedQuestions
+  );
 }
 
 /**
@@ -1495,6 +1538,10 @@ export function applyHeartbeatSnapshot(
   const phaseAhead = Boolean(
     rev?.phase && phaseOrderIndex(rev.phase) > phaseOrderIndex(room.phase),
   );
+  const currentUsedQuestions =
+    room.interrogation?.questionsUsed ??
+    room.interrogation?.messages.length ??
+    0;
   const needsFullFetch = Boolean(
     phaseAhead ||
       (typeof rev?.votesCount === 'number' &&
@@ -1502,6 +1549,8 @@ export function applyHeartbeatSnapshot(
       (rev?.closedAt && rev.closedAt !== (room.voting?.closedAt ?? null)) ||
       (typeof incomingTurnIndex === 'number' &&
         incomingTurnIndex > currentTurnIndex) ||
+      (typeof rev?.usedQuestions === 'number' &&
+        rev.usedQuestions > currentUsedQuestions) ||
       (typeof rev?.lastAutoSkipAt === 'number' &&
         rev.lastAutoSkipAt > (room.interrogation?.lastAutoSkip?.at ?? 0)) ||
       (typeof rev?.updatedAt === 'number' && rev.updatedAt > room.updatedAt + 1),
