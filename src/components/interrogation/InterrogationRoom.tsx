@@ -117,6 +117,24 @@ const EXPRESSION_LABELS: Record<
   },
 };
 
+export function resolveExtendButtonState(params: {
+  isHost: boolean;
+  canAskMore: boolean;
+  hasHandler: boolean;
+}): { visible: boolean; disabled: boolean; reason: string | null } {
+  if (!params.isHost || !params.hasHandler) {
+    return { visible: false, disabled: true, reason: null };
+  }
+  if (params.canAskMore) {
+    return {
+      visible: true,
+      disabled: true,
+      reason: 'متاح لما الميزانية تخلص',
+    };
+  }
+  return { visible: true, disabled: false, reason: null };
+}
+
 export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   room,
   caseData,
@@ -158,6 +176,8 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'forensic' | 'summary'>('clues');
   const [dismissedSkipKey, setDismissedSkipKey] = useState<string | null>(null);
+  const [isExtending, setIsExtending] = useState(false);
+  const [extendNotice, setExtendNotice] = useState<string | null>(null);
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
@@ -176,6 +196,30 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   );
 
   const budgetStatus = getInterrogationBudgetStatus(room);
+  const prevBudgetRef = useRef<number>(budgetStatus.budget);
+  useEffect(() => {
+    if (budgetStatus.budget > prevBudgetRef.current) {
+      setExtendNotice('تم تمديد الاستجواب دورين إضافيين');
+    }
+    prevBudgetRef.current = budgetStatus.budget;
+  }, [budgetStatus.budget]);
+
+  const extendButtonState = resolveExtendButtonState({
+    isHost,
+    canAskMore: budgetStatus.canAskMore,
+    hasHandler: Boolean(onExtendInterrogation),
+  });
+
+  const handleTriggerExtend = async () => {
+    if (!onExtendInterrogation || extendButtonState.disabled || isExtending) return;
+    setIsExtending(true);
+    try {
+      await onExtendInterrogation();
+      setExtendNotice('تم تمديد الاستجواب دورين إضافيين');
+    } finally {
+      setIsExtending(false);
+    }
+  };
   const foundContradictionMessages = useMemo(
     () => messages.filter((m) => Boolean(m.contradictionId)),
     [messages],
@@ -502,10 +546,46 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                   <ArrowRight className="h-3.5 w-3.5" />
                   <span>الملف</span>
                 </button>
+                {extendButtonState.visible && (
+                  <div className="flex flex-col items-start gap-0.5">
+                    <button
+                      type="button"
+                      data-testid="extend-interrogation-btn"
+                      disabled={extendButtonState.disabled || isExtending}
+                      onClick={() => void handleTriggerExtend()}
+                      className="inline-flex items-center gap-1 rounded-xl border border-amber-400/50 bg-slate-900 px-3 py-1.5 text-xs font-black text-amber-200 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <span>
+                        {isExtending ? 'جاري التمديد...' : 'تمديد دورين (-2 نقطة)'}
+                      </span>
+                    </button>
+                    {extendButtonState.reason && (
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        {extendButtonState.reason}
+                      </span>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>
         </div>
+        {extendNotice && (
+          <div
+            role="status"
+            data-testid="extend-interrogation-notice"
+            className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/40 px-3 py-1.5 text-xs font-bold text-emerald-200"
+          >
+            <span>{extendNotice}</span>
+            <button
+              type="button"
+              onClick={() => setExtendNotice(null)}
+              className="text-emerald-300 hover:text-emerald-100 underline shrink-0"
+            >
+              إغلاق
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Main Interrogation Table Layout */}
