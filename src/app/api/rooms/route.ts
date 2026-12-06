@@ -509,6 +509,16 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           presence: updated.presence ?? {},
           hostId: updated.hostId,
           turnIndex: updated.interrogation?.turnIndex ?? 0,
+          lastAutoSkip: updated.interrogation?.lastAutoSkip ?? null,
+          stateRev: {
+            updatedAt: updated.updatedAt,
+            phase: updated.phase,
+            turnIndex: updated.interrogation?.turnIndex ?? 0,
+            roundNumber: updated.interrogation?.roundNumber ?? 1,
+            votesCount: updated.voting?.votes.length ?? 0,
+            closedAt: updated.voting?.closedAt ?? null,
+            lastAutoSkipAt: updated.interrogation?.lastAutoSkip?.at ?? null,
+          },
         },
         { headers: NO_STORE_HEADERS },
       );

@@ -7,10 +7,12 @@ import { DEFAULT_AVATAR_CONFIG, generatePlayerUuid } from '@/lib/avatar';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import {
   PRESENCE_ABSENT_MS,
+  applyHeartbeatSnapshot,
   autoSkipAbsentTurnHolder,
   createInitialInterrogationState,
   createInitialRoomState,
   getCurrentTurnPlayer,
+  shouldAnnounceAutoSkip,
 } from '@/lib/room-state';
 import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
 import { clearMemoryRoomStoreForTests } from '@/lib/security/room-store';
@@ -155,13 +157,28 @@ describe('Post-Playtest Batch B: Auto-Skip Absent Turn Holder', () => {
 
       // Advance time past PRESENCE_ABSENT_MS; p2 & p3 heartbeat while p1 goes dark
       dateSpy.mockReturnValue(t0 + PRESENCE_ABSENT_MS + 5_000);
-      await roomsRoute(
+      const hb2Res = await roomsRoute(
         makeJsonReq('http://localhost/api/rooms', {
           action: 'heartbeat',
           code,
           roomToken: t2,
         }),
       );
+      expect(hb2Res.status).toBe(200);
+      const hb2Payload = (await hb2Res.json()) as {
+        activeCase?: unknown;
+        lastAutoSkip?: { playerId: string; playerName: string; at: number } | null;
+        stateRev?: {
+          turnIndex: number;
+          roundNumber: number;
+          lastAutoSkipAt: number | null;
+        };
+      };
+      expect(hb2Payload.activeCase).toBeUndefined();
+      expect(hb2Payload.stateRev?.turnIndex).toBe(1);
+      expect(hb2Payload.lastAutoSkip?.playerName).toBe('أحمد');
+      expect(hb2Payload.stateRev?.lastAutoSkipAt).toBe(t0 + PRESENCE_ABSENT_MS + 5_000);
+
       await roomsRoute(
         makeJsonReq('http://localhost/api/rooms', {
           action: 'heartbeat',
@@ -203,5 +220,58 @@ describe('Post-Playtest Batch B: Auto-Skip Absent Turn Holder', () => {
     } finally {
       dateSpy.mockRestore();
     }
+  });
+
+  it('applyHeartbeatSnapshot applies monotonic turnIndex/roundNumber, ignores stale turnIndex, preserves presence/turnOrder, and shouldAnnounceAutoSkip deduplicates', () => {
+    const t0 = 1_000_000;
+    const base = createInitialRoomState({
+      code: 'HBSNAP',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'أحمد', avatar: DEFAULT_AVATAR_CONFIG },
+      now: t0,
+    });
+    const room: RoomState = {
+      ...base,
+      phase: 'interrogation',
+      players: [
+        base.players[0]!,
+        { id: 'p2', name: 'باسم', avatar: DEFAULT_AVATAR_CONFIG, isHost: false, isReady: true, joinedAt: t0 + 10, expression: 'neutral' },
+      ],
+      presence: { p1: t0, p2: t0 },
+      interrogation: {
+        ...createInitialInterrogationState(['s1', 's2', 's3'], ['p1', 'p2']),
+        turnIndex: 1,
+        roundNumber: 1,
+      },
+    };
+
+    const forward = applyHeartbeatSnapshot(room, {
+      presence: { p2: t0 + 10_000 },
+      lastAutoSkip: { playerId: 'p1', playerName: 'أحمد', at: t0 + 10_000 },
+      stateRev: {
+        turnIndex: 2,
+        roundNumber: 2,
+        lastAutoSkipAt: t0 + 10_000,
+      },
+    });
+    expect(forward.needsFullFetch).toBe(true);
+    expect(forward.room.interrogation?.turnIndex).toBe(2);
+    expect(forward.room.interrogation?.roundNumber).toBe(2);
+    expect(forward.room.interrogation?.turnOrder).toEqual(['p1', 'p2']);
+    expect(forward.room.presence?.p1).toBe(t0);
+    expect(forward.room.presence?.p2).toBe(t0 + 10_000);
+
+    // Stale lower turnIndex must be ignored
+    const stale = applyHeartbeatSnapshot(forward.room, {
+      stateRev: { turnIndex: 0, roundNumber: 1 },
+    });
+    expect(stale.room.interrogation?.turnIndex).toBe(2);
+    expect(stale.room.interrogation?.roundNumber).toBe(2);
+
+    // shouldAnnounceAutoSkip
+    expect(shouldAnnounceAutoSkip(0, t0 + 10_000, 'p1')).toBe(true);
+    expect(shouldAnnounceAutoSkip(t0 + 10_000, t0 + 10_000, 'p1')).toBe(false);
+    expect(shouldAnnounceAutoSkip(t0 + 12_000, t0 + 10_000, 'p2')).toBe(false);
+    expect(shouldAnnounceAutoSkip(0, null, 'p1')).toBe(false);
   });
 });

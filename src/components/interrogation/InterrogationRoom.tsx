@@ -26,6 +26,7 @@ import {
   getInterrogationBudgetStatus,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
+  shouldAnnounceAutoSkip,
 } from '@/lib/room-state';
 import type { ClientCaseData } from '@/types/cases';
 import type {
@@ -152,26 +153,82 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [askError, setAskError] = useState('');
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'forensic' | 'summary'>('clues');
-  const [autoSkipToast, setAutoSkipToast] = useState<string | null>(null);
+  const [autoSkipToast, setAutoSkipToast] = useState<{
+    text: string;
+    persistent: boolean;
+  } | null>(null);
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
-  const lastAutoSkipAtRef = useRef<number>(interrogation?.lastAutoSkip?.at ?? 0);
-
-  useEffect(() => {
-    const lastSkip = interrogation?.lastAutoSkip;
-    if (!lastSkip || lastSkip.at <= lastAutoSkipAtRef.current) return;
-    lastAutoSkipAtRef.current = lastSkip.at;
-    setAutoSkipToast(`اتخطى دور ${lastSkip.playerName} لأنه غايب`);
-    const timer = setTimeout(() => {
-      setAutoSkipToast(null);
-    }, 5000);
-    return () => clearTimeout(timer);
-  }, [interrogation?.lastAutoSkip]);
+  const seenAutoSkipKey = `ebi_seen_autoskip_${room.code}_${localPlayerId}`;
+  const lastAutoSkipAtRef = useRef<number>(0);
 
   const nowForTurns = estimatedServerNow ?? Date.now();
   const currentTurnPlayer = getCurrentTurnPlayer(room, nowForTurns);
   const rawTurnSlotPlayer = getRawTurnSlotPlayer(room);
+  const displayedTurnPlayer =
+    room.settings.mode === 'single_phone'
+      ? currentTurnPlayer
+      : (rawTurnSlotPlayer ?? currentTurnPlayer);
+
+  useEffect(() => {
+    const lastSkip = interrogation?.lastAutoSkip;
+    if (!lastSkip) return;
+    let storedSeen = lastAutoSkipAtRef.current;
+    try {
+      const raw = window.localStorage.getItem(seenAutoSkipKey);
+      if (raw) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed > storedSeen) {
+          storedSeen = parsed;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    if (!shouldAnnounceAutoSkip(storedSeen, lastSkip.at, localPlayerId)) {
+      return;
+    }
+    lastAutoSkipAtRef.current = lastSkip.at;
+    try {
+      window.localStorage.setItem(seenAutoSkipKey, String(lastSkip.at));
+    } catch {
+      // Ignore storage errors
+    }
+
+    const nextName = displayedTurnPlayer?.name ?? 'المحقق التالي';
+    if (lastSkip.playerId === localPlayerId) {
+      setAutoSkipToast({
+        text: `دورك اتخطى وانت غايب، الدور بقى على ${nextName}`,
+        persistent: true,
+      });
+      return;
+    }
+
+    setAutoSkipToast({
+      text: `اتخطى دور ${lastSkip.playerName} لأنه غايب، الدور دلوقتي على ${nextName}`,
+      persistent: false,
+    });
+    const timer = setTimeout(() => {
+      setAutoSkipToast(null);
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [
+    interrogation?.lastAutoSkip,
+    localPlayerId,
+    displayedTurnPlayer?.name,
+    seenAutoSkipKey,
+  ]);
+
+  useEffect(() => {
+    if (
+      autoSkipToast?.persistent &&
+      displayedTurnPlayer?.id === localPlayerId
+    ) {
+      setAutoSkipToast(null);
+    }
+  }, [autoSkipToast?.persistent, displayedTurnPlayer?.id, localPlayerId]);
+
   const budgetStatus = getInterrogationBudgetStatus(room);
   const foundContradictionMessages = useMemo(
     () => messages.filter((m) => Boolean(m.contradictionId)),
@@ -180,7 +237,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const isSinglePhone = room.settings.mode === 'single_phone';
   const isMyTurn =
     isSinglePhone ||
-    (Boolean(currentTurnPlayer) && currentTurnPlayer?.id === localPlayerId);
+    (Boolean(displayedTurnPlayer) && displayedTurnPlayer?.id === localPlayerId);
   const isTurnHolderAbsent = Boolean(
     !isSinglePhone &&
       rawTurnSlotPlayer &&
@@ -188,9 +245,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   );
   const isCurrentTurnPlayerOfflineUi = Boolean(
     !isSinglePhone &&
-      currentTurnPlayer &&
-      (offlinePlayerIds.includes(currentTurnPlayer.id) ||
-        isPlayerAbsent(room, currentTurnPlayer.id, nowForTurns)),
+      displayedTurnPlayer &&
+      (offlinePlayerIds.includes(displayedTurnPlayer.id) ||
+        isPlayerAbsent(room, displayedTurnPlayer.id, nowForTurns)),
   );
 
   const selectedSuspect = useMemo(
@@ -215,7 +272,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
     if (
       submittingRef.current ||
       !selectedSuspect ||
-      !currentTurnPlayer ||
+      !displayedTurnPlayer ||
       !isMyTurn ||
       isAsking
     ) {
@@ -255,7 +312,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             caseId: caseData.id,
             caseSeal: room.caseSeal,
             suspectId: selectedSuspect.id,
-            playerName: currentTurnPlayer.name,
+            playerName: displayedTurnPlayer.name,
             question: clean,
             expectedTurnIndex,
             unlockedClueRound: investigation.unlockedClueRound,
@@ -330,9 +387,9 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
       }
 
       await onRecordExchange({
-        playerId: currentTurnPlayer.id,
-        playerName: currentTurnPlayer.name,
-        playerAvatar: currentTurnPlayer.avatar,
+        playerId: displayedTurnPlayer.id,
+        playerName: displayedTurnPlayer.name,
+        playerAvatar: displayedTurnPlayer.avatar,
         suspectId: selectedSuspect.id,
         suspectName: selectedSuspect.name,
         question: clean,
@@ -372,10 +429,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
     ? 'ميزانية الأسئلة خلصت — انزلوا للنقاش أو اطلبوا تمديد من المضيف.'
     : !selectedSuspect
       ? 'اختار مشتبه فيه من القائمة عشان تسأله.'
-      : !currentTurnPlayer
+      : !displayedTurnPlayer
         ? 'مفيش محقق متاح في الغرفة حالياً.'
         : !isMyTurn
-          ? `الدور دلوقتي على ${currentTurnPlayer.name} — استنّى دورك.`
+          ? `الدور دلوقتي على ${displayedTurnPlayer.name} — استنّى دورك.`
           : '';
 
   const activeExpression: AvatarExpression =
@@ -389,7 +446,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           role="status"
           className="rounded-2xl border border-amber-400/45 bg-amber-950/50 px-4 py-2.5 text-xs font-bold text-amber-100 flex items-center justify-between gap-3"
         >
-          <span>{autoSkipToast}</span>
+          <span>{autoSkipToast.text}</span>
           <button
             type="button"
             onClick={() => setAutoSkipToast(null)}
@@ -408,11 +465,11 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
       {/* Turn Spotlight & Room Navigation Bar */}
       <section className="ebi-card rounded-3xl border border-amber-500/30 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {currentTurnPlayer && (
+          {displayedTurnPlayer && (
             <div className="flex items-center gap-3">
               <PlayerAvatar
-                config={currentTurnPlayer.avatar}
-                expression={currentTurnPlayer.expression}
+                config={displayedTurnPlayer.avatar}
+                expression={displayedTurnPlayer.expression}
                 size={48}
               />
               <div>
@@ -434,10 +491,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-sm font-black text-white sm:text-base">
                   <span>
                     {isSinglePhone
-                      ? `دور ${currentTurnPlayer.name} — اسأل سؤال واحد`
+                      ? `دور ${displayedTurnPlayer.name} — اسأل سؤال واحد`
                       : isMyTurn
-                        ? `دورك تسأل دلوقتي يا ${currentTurnPlayer.name}!`
-                        : `في انتظار سؤال المحقق: ${currentTurnPlayer.name}`}
+                        ? `دورك تسأل دلوقتي يا ${displayedTurnPlayer.name}!`
+                        : `في انتظار سؤال المحقق: ${displayedTurnPlayer.name}`}
                   </span>
                   {isCurrentTurnPlayerOfflineUi && (
                     <span className="rounded-full border border-red-500/40 bg-red-950/70 px-2 py-0.5 text-[10px] font-bold text-red-300">
@@ -786,7 +843,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                     placeholder={
                       isMyTurn
                         ? `واجه ${selectedSuspect.name} بسؤال مباشر...`
-                        : `استنى دور ${currentTurnPlayer?.name ?? 'المحقق'}...`
+                        : `استنى دور ${displayedTurnPlayer?.name ?? 'المحقق'}...`
                     }
                     className="flex-1 rounded-2xl border-2 border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none disabled:opacity-50"
                   />

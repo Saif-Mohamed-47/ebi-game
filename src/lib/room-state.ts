@@ -16,6 +16,7 @@ import type {
   PlayerVote,
   RevealStep,
   RoomMode,
+  RoomPhase,
   RoomSettings,
   RoomState,
 } from '@/types/game';
@@ -1177,4 +1178,127 @@ export function getVoteConfirmationState(
     allVoted,
     canClose,
   };
+}
+
+export interface HeartbeatSnapshotPayload {
+  hostId?: string;
+  presence?: Record<string, number>;
+  turnIndex?: number;
+  lastAutoSkip?: {
+    playerId: string;
+    playerName: string;
+    at: number;
+  } | null;
+  stateRev?: {
+    updatedAt?: number;
+    phase?: RoomPhase;
+    turnIndex?: number;
+    roundNumber?: number;
+    votesCount?: number;
+    closedAt?: number | null;
+    lastAutoSkipAt?: number | null;
+  };
+}
+
+/**
+ * Pure helper applying lightweight heartbeat metadata (`presence`, `hostId`,
+ * monotonic `turnIndex`/`roundNumber`/`lastAutoSkip`) and signaling whether a
+ * full `GET /api/rooms` refresh is needed.
+ */
+export function applyHeartbeatSnapshot(
+  room: RoomState,
+  payload: HeartbeatSnapshotPayload,
+): { room: RoomState; needsFullFetch: boolean } {
+  const nextHostId = payload.hostId ?? room.hostId;
+  const nextPlayers =
+    nextHostId !== room.hostId
+      ? room.players.map((p) => ({
+          ...p,
+          isHost: p.id === nextHostId,
+        }))
+      : room.players;
+
+  const mergedPresence: Record<string, number> = { ...(room.presence ?? {}) };
+  if (payload.presence) {
+    for (const [id, ts] of Object.entries(payload.presence)) {
+      if (typeof ts === 'number' && Number.isFinite(ts)) {
+        mergedPresence[id] = Math.max(mergedPresence[id] ?? 0, ts);
+      }
+    }
+  }
+  const incomingTurnIndex = payload.stateRev?.turnIndex ?? payload.turnIndex;
+  const currentTurnIndex = room.interrogation?.turnIndex ?? 0;
+
+  let nextInterrogation = room.interrogation ?? null;
+  if (
+    nextInterrogation &&
+    typeof incomingTurnIndex === 'number' &&
+    Number.isFinite(incomingTurnIndex) &&
+    incomingTurnIndex >= currentTurnIndex
+  ) {
+    const orderCount = Math.max(
+      1,
+      nextInterrogation.turnOrder?.length || room.players.length || 1,
+    );
+    const nextRound =
+      typeof payload.stateRev?.roundNumber === 'number' &&
+      Number.isFinite(payload.stateRev.roundNumber)
+        ? payload.stateRev.roundNumber
+        : Math.floor(incomingTurnIndex / orderCount) + 1;
+
+    const incomingSkip = payload.lastAutoSkip ?? undefined;
+    const prevSkipAt = nextInterrogation.lastAutoSkip?.at ?? 0;
+    const nextAutoSkip =
+      incomingSkip && incomingSkip.at > prevSkipAt
+        ? incomingSkip
+        : nextInterrogation.lastAutoSkip;
+
+    nextInterrogation = {
+      ...nextInterrogation,
+      turnIndex: incomingTurnIndex,
+      roundNumber: Math.max(nextInterrogation.roundNumber ?? 1, nextRound),
+      ...(nextAutoSkip ? { lastAutoSkip: nextAutoSkip } : {}),
+    };
+  }
+
+  const rev = payload.stateRev;
+  const needsFullFetch = Boolean(
+    (rev?.phase && rev.phase !== room.phase) ||
+      (typeof rev?.votesCount === 'number' &&
+        rev.votesCount !== (room.voting?.votes.length ?? 0)) ||
+      (rev?.closedAt && rev.closedAt !== (room.voting?.closedAt ?? null)) ||
+      (typeof incomingTurnIndex === 'number' &&
+        incomingTurnIndex > currentTurnIndex) ||
+      (typeof rev?.lastAutoSkipAt === 'number' &&
+        rev.lastAutoSkipAt > (room.interrogation?.lastAutoSkip?.at ?? 0)) ||
+      (typeof rev?.updatedAt === 'number' && rev.updatedAt > room.updatedAt),
+  );
+
+  return {
+    room: {
+      ...room,
+      hostId: nextHostId,
+      players: nextPlayers,
+      presence: mergedPresence,
+      ...(room.interrogation !== undefined
+        ? { interrogation: nextInterrogation }
+        : {}),
+    },
+    needsFullFetch,
+  };
+}
+
+/**
+ * Determines whether an auto-skip event timestamp should be announced to the player.
+ */
+export function shouldAnnounceAutoSkip(
+  prevSeenAt: number | null | undefined,
+  nextAt: number | null | undefined,
+  _playerId?: string,
+): boolean {
+  void _playerId;
+  if (typeof nextAt !== 'number' || !Number.isFinite(nextAt) || nextAt <= 0) {
+    return false;
+  }
+  return !prevSeenAt || nextAt > prevSeenAt;
 }

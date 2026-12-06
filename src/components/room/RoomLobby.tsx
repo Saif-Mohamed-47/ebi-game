@@ -76,6 +76,7 @@ import {
   adjustDiscussionDuration,
   appendPlayerTheory,
   applyConfirmedHintToRoom,
+  applyHeartbeatSnapshot,
   castPlayerVote,
   closeVotingAndStartReveal,
   createInitialInterrogationState,
@@ -98,6 +99,7 @@ import {
   unlockNextClueRound,
   updateRoomSettings,
   upsertPlayerInRoom,
+  type HeartbeatSnapshotPayload,
 } from '@/lib/room-state';
 import type {
   CaseRevealPayload,
@@ -569,9 +571,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         return;
       }
 
-      setRoom(initialRoom);
-      roomRef.current = initialRoom;
-      saveRoomSnapshotLocal(initialRoom);
+      applyServerRoomState(initialRoom);
 
       const handleMessage = (msg: RoomWireMessage) => {
         const activeProf = profileRef.current ?? currentProfile;
@@ -834,7 +834,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
       transportRef.current = null;
     };
-  }, [activeProfileId, code, needsOnboarding, validCode]);
+  }, [activeProfileId, applyServerRoomState, code, needsOnboarding, validCode]);
 
   const broadcastRoomUpdate = useCallback(
     (nextRoom: RoomState) => {
@@ -892,6 +892,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   // 1.A.3: 10s online heartbeat + 5s local presence re-evaluation tick
   const roomMode = room?.settings.mode;
   const activeRoomCode = room?.code ?? '';
+  const lastHeartbeatFetchAtRef = useRef<number>(0);
+
   useEffect(() => {
     if (
       !activeRoomCode ||
@@ -921,12 +923,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           }),
         });
         if (!res.ok || disposed) return;
-        const payload = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          serverNow?: number;
-          presence?: Record<string, number>;
-          hostId?: string;
-        } | null;
+        const payload = (await res.json().catch(() => null)) as
+          | (HeartbeatSnapshotPayload & {
+              ok?: boolean;
+              serverNow?: number;
+            })
+          | null;
         if (!payload?.ok || disposed) return;
 
         syncServerClock(payload.serverNow);
@@ -942,23 +944,28 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           );
         }
 
-        setRoom((prev) => {
-          if (!prev) return prev;
-          const nextHostId = payload.hostId ?? prev.hostId;
-          const nextPlayers =
-            nextHostId !== prev.hostId
-              ? prev.players.map((p) => ({
-                  ...p,
-                  isHost: p.id === nextHostId,
-                }))
-              : prev.players;
-          return {
-            ...prev,
-            hostId: nextHostId,
-            players: nextPlayers,
-            presence: mergePresenceMaps(prev.presence, payload.presence),
-          };
-        });
+        const currentSnap = roomRef.current;
+        if (currentSnap) {
+          const applied = applyHeartbeatSnapshot(currentSnap, payload);
+          setRoom(applied.room);
+          roomRef.current = applied.room;
+          saveRoomSnapshotLocal(applied.room);
+
+          const nowWall = Date.now();
+          if (
+            applied.needsFullFetch &&
+            nowWall - lastHeartbeatFetchAtRef.current >= 4_000
+          ) {
+            lastHeartbeatFetchAtRef.current = nowWall;
+            const freshRoom = await fetchRoomFromLocalServer(
+              activeRoomCode,
+              tok,
+            );
+            if (freshRoom && !disposed) {
+              applyServerRoomState(freshRoom);
+            }
+          }
+        }
       } catch {
         // Ignore transient network errors
       }
@@ -977,7 +984,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       window.clearInterval(hbTimer);
       window.clearInterval(uiTickTimer);
     };
-  }, [activeRoomCode, profile?.id, roomMode, roomToken, syncServerClock]);
+  }, [activeRoomCode, applyServerRoomState, profile?.id, roomMode, roomToken, syncServerClock]);
 
   // 1.B.2: Automatic host token upgrade when old host leaves and local player becomes room.hostId
   useEffect(() => {
