@@ -104,6 +104,7 @@ import {
 } from '@/lib/room-state';
 import type {
   CaseRevealPayload,
+  CaseServerMeta,
   ClientCaseData,
   GeneratedCase,
 } from '@/types/cases';
@@ -218,6 +219,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     code?: string;
     requestId?: string;
   } | null>(null);
+  const [lastServerMeta, setLastServerMeta] = useState<CaseServerMeta | null>(
+    null,
+  );
   const syncPendingRef = useRef<boolean>(false);
   const [forceFallbackMode, setForceFallbackMode] = useState(false);
   const [selectedHistoricalId, setSelectedHistoricalId] = useState('');
@@ -1217,6 +1221,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     if (!room || !isHost) return;
     setGenerationIssue(null);
     setAiUnavailablePrompt(null);
+    setLastServerMeta(null);
 
     const effectiveFallback =
       options?.forceFallbackOverride ?? forceFallbackMode;
@@ -1352,6 +1357,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           ok?: boolean;
           caseData?: ClientCaseData;
           caseSeal?: string;
+          serverMeta?: CaseServerMeta;
           code?: string;
           requestId?: string;
           error?: string;
@@ -1386,6 +1392,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
         caseData = payload.caseData;
         caseSeal = payload.caseSeal;
+        setLastServerMeta(payload.serverMeta ?? null);
 
         const tplMatch = caseData.id.match(/^(FB-[A-Z]+-\d+)/);
         const tplId =
@@ -2573,6 +2580,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           isRegenerating={isGeneratingCase}
           hasActiveInterrogation={Boolean(room.interrogation?.messages.length)}
           issue={generationIssue}
+          serverMeta={isHost ? lastServerMeta : null}
           onRetry={handleRegenerateNewSeed}
           onUseFallback={() => setGenerationIssue(null)}
           onStartInterrogation={handleStartInterrogation}

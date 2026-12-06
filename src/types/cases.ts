@@ -168,6 +168,39 @@ export interface CaseGenDiagnostic {
   };
 }
 
+/** Where a case served by `/api/cases/generate` actually came from. */
+export type CaseServedFrom =
+  | 'cache'
+  | 'warm_pool'
+  | 'generated'
+  | 'unverified_ai'
+  | 'fallback';
+
+export interface CaseServerTimings {
+  queueMs: number;
+  cacheMs: number;
+  generationMs: number;
+  verificationMs: number;
+  totalMs: number;
+}
+
+/** Non-secret measurement metadata returned alongside a generated case. */
+export interface CaseServerMeta {
+  servedFrom: CaseServedFrom;
+  requestId: string;
+  serverTimings: CaseServerTimings;
+  deadlineMs: number;
+}
+
+/** Mutable telemetry sink filled by `generateOrLoadCase` (server only). */
+export interface CaseGenTelemetry {
+  servedFrom?: CaseServedFrom;
+  cacheMs: number;
+  generationMs: number;
+  verificationMs: number;
+  deadlineMs: number;
+}
+
 export interface CaseGenerationMeta {
   mode: CaseGenerationMode;
   verifiedByAi: boolean;

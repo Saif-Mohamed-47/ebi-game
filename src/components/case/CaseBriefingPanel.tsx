@@ -22,7 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
-import type { ClientCaseData } from '@/types/cases';
+import type { CaseServerMeta, ClientCaseData } from '@/types/cases';
 import type { Player } from '@/types/game';
 
 const ENABLE_DEV_SPOILER =
@@ -36,6 +36,8 @@ interface CaseBriefingPanelProps {
   isRegenerating: boolean;
   hasActiveInterrogation?: boolean;
   issue?: { message: string; code?: string; requestId?: string } | null;
+  /** Host-only measurement metadata from `/api/cases/generate`. */
+  serverMeta?: CaseServerMeta | null;
   onRetry?: () => void;
   onUseFallback?: () => void;
   onStartInterrogation: () => void;
@@ -50,6 +52,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
   isRegenerating,
   hasActiveInterrogation = false,
   issue = null,
+  serverMeta = null,
   onRetry,
   onUseFallback,
   onStartInterrogation,
@@ -116,6 +119,17 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                 <span className="inline-flex items-center gap-1 rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-1 text-[11px] font-bold text-purple-200">
                   <Database className="h-3 w-3" />
                   <span>من الكاش</span>
+                </span>
+              )}
+              {isHost && serverMeta && (
+                <span
+                  dir="ltr"
+                  data-testid="casegen-served-from"
+                  title={`requestId: ${serverMeta.requestId}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-600 bg-slate-900/80 px-2.5 py-1 font-mono text-[10px] font-bold text-slate-300"
+                >
+                  {serverMeta.servedFrom} •{' '}
+                  {(serverMeta.serverTimings.totalMs / 1000).toFixed(1)}s
                 </span>
               )}
             </div>

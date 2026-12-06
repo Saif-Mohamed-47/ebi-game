@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { generateOrLoadCase } from '@/lib/cases/case-engine';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
-import type { CaseGenDiagnostic } from '@/types/cases';
+import type {
+  CaseGenDiagnostic,
+  CaseGenTelemetry,
+  CaseServerMeta,
+} from '@/types/cases';
 import { clampSuspectCount } from '@/lib/difficulty';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
@@ -42,6 +46,7 @@ const VALID_SETTINGS = new Set<EgyptianSetting>([
 ]);
 
 export async function POST(req: NextRequest) {
+  const routeStartedAt = Date.now();
   const clientKey = getClientIpKey(req);
 
   try {
@@ -132,6 +137,14 @@ export async function POST(req: NextRequest) {
       clientExcluded.length >= serverUsed.length ? clientExcluded : serverUsed;
 
     const diagnostics: CaseGenDiagnostic[] = [];
+    const telemetry: CaseGenTelemetry = {
+      cacheMs: 0,
+      generationMs: 0,
+      verificationMs: 0,
+      deadlineMs: 0,
+    };
+    const engineStartedAt = Date.now();
+    const queueMs = engineStartedAt - routeStartedAt;
     const fullCase = await generateOrLoadCase({
       seed,
       category,
@@ -144,6 +157,7 @@ export async function POST(req: NextRequest) {
       bypassCache: Boolean(body.bypassCache),
       diagnostics,
       clientKey,
+      telemetry,
     });
     if (diagnostics.length > 0) {
       console.info('[EBI CaseGen][diag]', JSON.stringify(diagnostics));
@@ -158,10 +172,25 @@ export async function POST(req: NextRequest) {
     const caseSeal = sealCaseForServer(fullCase, roomCode);
     const publicCase = sanitizeCaseForClient(fullCase);
 
+    const serverMeta: CaseServerMeta = {
+      servedFrom: telemetry.servedFrom ?? 'fallback',
+      requestId,
+      serverTimings: {
+        queueMs,
+        cacheMs: telemetry.cacheMs,
+        generationMs: telemetry.generationMs,
+        verificationMs: telemetry.verificationMs,
+        totalMs: Date.now() - routeStartedAt,
+      },
+      deadlineMs: telemetry.deadlineMs,
+    };
+    console.info('[EBI CaseGen][served]', JSON.stringify(serverMeta));
+
     return NextResponse.json({
       ok: true,
       caseData: publicCase,
       caseSeal,
+      serverMeta,
     });
   } catch (err) {
     const requestId = crypto.randomUUID();

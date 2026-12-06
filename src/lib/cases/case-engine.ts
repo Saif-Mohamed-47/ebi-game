@@ -43,6 +43,7 @@ import type {
   CaseContradiction,
   CaseForensic,
   CaseGenDiagnostic,
+  CaseGenTelemetry,
   CaseSuspect,
   GeneratedCase,
   HistoricalCaseRecord,
@@ -837,6 +838,8 @@ export interface GenerateCaseParams {
   bypassCache?: boolean;
   diagnostics?: CaseGenDiagnostic[];
   llmCaller?: LlmCaller;
+  /** Optional measurement sink (servedFrom + timings). Never affects behavior. */
+  telemetry?: CaseGenTelemetry;
 }
 
 /**
@@ -860,12 +863,17 @@ export async function generateOrLoadCase(
     suspectCount,
   })}:${params.preferredHistoricalCaseId ?? ''}:${excludeKey}`;
 
+  const telemetry = params.telemetry;
   if (!params.bypassCache && !params.forceFallback) {
+    const cacheStart = Date.now();
     const cached = getCachedCase(cacheKey);
+    if (telemetry) telemetry.cacheMs += Date.now() - cacheStart;
     if (cached) {
+      if (telemetry) telemetry.servedFrom = 'cache';
       return cached;
     }
   }
+  if (telemetry) telemetry.servedFrom = 'fallback';
 
   const db = loadCasesDatabase();
   const rng = createSeededRng(cleanSeed);
@@ -922,6 +930,7 @@ export async function generateOrLoadCase(
     }
 
     try {
+      const histGenStart = Date.now();
       const { data, provider } = await llmCaller<RawAiCasePayload>({
         systemPrompt: EBI_CASE_SYSTEM_PROMPT,
         userPrompt: buildHistoricalAdaptationPrompt({
@@ -931,6 +940,7 @@ export async function generateOrLoadCase(
         }),
         temperature: 0.5,
       });
+      if (telemetry) telemetry.generationMs += Date.now() - histGenStart;
 
       const suspects = normalizeSuspects(data.suspects, cleanSeed);
       const culprit = suspects.find((s) => s.isCulprit) ?? suspects[0];
@@ -1006,6 +1016,7 @@ export async function generateOrLoadCase(
 
       const structural = validateGeneratedCaseStructure(adapted, suspectCount);
       if (structural.valid && validateCaseForensic(adapted, { requireForensic: true }).valid) {
+        if (telemetry) telemetry.servedFrom = 'generated';
         setCachedCase(cacheKey, adapted);
         return adapted;
       }
@@ -1052,6 +1063,7 @@ export async function generateOrLoadCase(
       excludeCaseIds: params.excludeCaseIds,
     });
     if (warm) {
+      if (telemetry) telemetry.servedFrom = 'warm_pool';
       return ensureForensic(warm);
     }
     const fb = buildFallbackCase({
@@ -1086,6 +1098,7 @@ export async function generateOrLoadCase(
   const generationStartedAt = Date.now();
   const deadlineAt = generationStartedAt + CASE_GEN_DEADLINE_MS;
   const remaining = () => deadlineAt - Date.now();
+  if (telemetry) telemetry.deadlineMs = CASE_GEN_DEADLINE_MS;
 
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
     const remBeforeGen = remaining();
@@ -1140,6 +1153,7 @@ export async function generateOrLoadCase(
         maxModelFallbacks: 1,
       });
       generationMs = Date.now() - genStart;
+      if (telemetry) telemetry.generationMs += generationMs;
       attemptProvider = provider;
       attemptModel = model;
       outputChars = JSON.stringify(data).length;
@@ -1271,6 +1285,7 @@ export async function generateOrLoadCase(
       const verStart = Date.now();
       const verdict = await verifyCaseWithAi(candidate, llmCaller, verTimeoutMs);
       verificationMs = Date.now() - verStart;
+      if (telemetry) telemetry.verificationMs += verificationMs;
       const acceptance = decideCaseAcceptance({
         verdict,
         candidate,
@@ -1320,6 +1335,7 @@ export async function generateOrLoadCase(
         `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=${acceptance.salvaged ? 'salvaged_clue_deducible' : 'passed'} reason=${acceptance.softWarnings.join(',') || 'ok'}`,
       );
       addToWarmPool(candidate);
+      if (telemetry) telemetry.servedFrom = 'generated';
       setCachedCase(cacheKey, candidate);
       return candidate;
     } catch (err) {
@@ -1356,6 +1372,7 @@ export async function generateOrLoadCase(
     console.info(
       `[EBI CaseGen] returning unverified_ai fallback category=${params.category} suspects=${suspectCount} attempts=${attemptsUsed} code=${bestCandidate.hardFailureCode}`,
     );
+    if (telemetry) telemetry.servedFrom = 'unverified_ai';
     setCachedCase(cacheKey, unverified);
     return unverified;
   }
@@ -1369,6 +1386,7 @@ export async function generateOrLoadCase(
     console.info(
       `[EBI CaseGen] serving warm-pool AI case category=${params.category} suspects=${suspectCount}`,
     );
+    if (telemetry) telemetry.servedFrom = 'warm_pool';
     return ensureForensic(warmFallback);
   }
 
