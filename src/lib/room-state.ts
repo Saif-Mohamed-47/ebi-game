@@ -1140,3 +1140,41 @@ export function setRevealStep(
     updatedAt: now,
   };
 }
+
+export interface VoteConfirmationState {
+  eligibleIds: string[];
+  confirmedIds: string[];
+  allVoted: boolean;
+  canClose: boolean;
+}
+
+/**
+ * Pure selector computing voting confirmation state from `room.voting.votes`
+ * and `room.investigation.blockedVoterIds`.
+ */
+export function getVoteConfirmationState(
+  room: RoomState,
+): VoteConfirmationState {
+  const blocked = room.investigation?.blockedVoterIds ?? [];
+  const eligibleIds = room.players
+    .filter((p) => !blocked.includes(p.id))
+    .map((p) => p.id);
+  const eligibleSet = new Set(eligibleIds);
+  const confirmedIds = Array.from(
+    new Set(
+      (room.voting?.votes ?? [])
+        .map((v) => v.playerId)
+        .filter((id) => eligibleSet.has(id)),
+    ),
+  );
+  const allVoted =
+    eligibleIds.length > 0 &&
+    eligibleIds.every((id) => confirmedIds.includes(id));
+  const canClose = eligibleIds.length === 0 || confirmedIds.length > 0;
+  return {
+    eligibleIds,
+    confirmedIds,
+    allVoted,
+    canClose,
+  };
+}

@@ -191,9 +191,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   );
 
   const [room, setRoom] = useState<RoomState | null>(null);
-  const [serverConfirmedVoterIds, setServerConfirmedVoterIds] = useState<
-    string[]
-  >([]);
   const [transportMode, setTransportMode] = useState<TransportMode>(
     initialMode === 'single_phone' ? 'single_device' : 'local_broadcast',
   );
@@ -1409,21 +1406,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     broadcastRoomUpdate(next);
   };
 
-  const handleSyncServerRoom = useCallback(
-    (serverRoom: RoomState) => {
-      setServerConfirmedVoterIds(
-        (serverRoom.voting?.votes ?? []).map((v) => v.playerId),
-      );
-      setRoom((prev) => {
-        if (!prev) return serverRoom;
-        return {
-          ...serverRoom,
-          presence: mergePresenceMaps(prev.presence, serverRoom.presence),
-        };
-      });
-    },
-    [],
-  );
+  const applyServerRoomState = useCallback((serverRoom: RoomState) => {
+    setRoom((prev) => {
+      const merged: RoomState = prev
+        ? {
+            ...serverRoom,
+            presence: mergePresenceMaps(prev.presence, serverRoom.presence),
+          }
+        : serverRoom;
+      roomRef.current = merged;
+      saveRoomSnapshotLocal(merged);
+      return merged;
+    });
+  }, []);
+
+  const handleSyncServerRoom = applyServerRoomState;
 
   const handleRecordExchange = async (exchange: {
     playerId: string;
@@ -1974,13 +1971,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       const latestRoom = roomRef.current ?? room;
       const localVoted = castPlayerVote(latestRoom, payload);
       const serverVotes = data.room?.voting?.votes ?? [];
-      if (serverVotes.length > 0) {
-        setServerConfirmedVoterIds(serverVotes.map((v) => v.playerId));
-      } else {
-        setServerConfirmedVoterIds((prev) =>
-          prev.includes(payload.playerId) ? prev : [...prev, payload.playerId],
-        );
-      }
 
       const confirmedRoom: RoomState = {
         ...localVoted,
@@ -1997,9 +1987,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         },
         updatedAt: Date.now(),
       };
-      setRoom(confirmedRoom);
-      roomRef.current = confirmedRoom;
-      saveRoomSnapshotLocal(confirmedRoom);
+      applyServerRoomState(confirmedRoom);
       if (profile && confirmedRoom.settings.mode === 'online') {
         void transportRef.current?.send({
           type: 'room:state',
@@ -2439,9 +2427,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           voteError={voteError}
           isClosingVoting={isClosingVoting}
           revealError={revealError}
-          serverConfirmedVoterIds={
-            room.settings.mode === 'online' ? serverConfirmedVoterIds : undefined
-          }
+          votesAreServerConfirmed={room.settings.mode !== 'single_phone'}
           onCastVote={handleCastVote}
           onCloseVotingAndReveal={() => void handleCloseVotingAndReveal()}
         />

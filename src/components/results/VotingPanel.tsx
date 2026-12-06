@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { getVoteConfirmationState } from '@/lib/room-state';
 import type { ClientCaseData } from '@/types/cases';
 import type { RoomState } from '@/types/game';
 
@@ -25,7 +26,7 @@ interface VotingPanelProps {
   voteError?: string;
   isClosingVoting?: boolean;
   revealError?: string;
-  serverConfirmedVoterIds?: string[];
+  votesAreServerConfirmed?: boolean;
   onCastVote: (payload: {
     playerId: string;
     playerName: string;
@@ -45,7 +46,7 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
   voteError = '',
   isClosingVoting = false,
   revealError = '',
-  serverConfirmedVoterIds,
+  votesAreServerConfirmed = true,
   onCastVote,
   onCloseVotingAndReveal,
 }) => {
@@ -64,15 +65,13 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
     [blockedIds, room.players],
   );
 
-  const allEligibleVoted =
-    eligiblePlayers.length > 0 &&
-    eligiblePlayers.every((p) =>
-      votes.some((v) => v.playerId === p.id) &&
-      (!serverConfirmedVoterIds || serverConfirmedVoterIds.includes(p.id)),
-    );
-  const confirmedVotesCount = serverConfirmedVoterIds
-    ? votes.filter((v) => serverConfirmedVoterIds.includes(v.playerId)).length
-    : votes.length;
+  const voteConfirmation = useMemo(
+    () => getVoteConfirmationState(room),
+    [room],
+  );
+  const allEligibleVoted = voteConfirmation.allVoted;
+  const confirmedVotesCount = voteConfirmation.confirmedIds.length;
+  const canCloseVoting = voteConfirmation.canClose;
 
   // Online mode local selection & last failed payload for retry
   const [selectedSuspectId, setSelectedSuspectId] = useState<string>('');
@@ -295,9 +294,8 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
               {room.players.map((p) => {
                 const blocked = blockedIds.includes(p.id);
                 const voted = votes.some((v) => v.playerId === p.id);
-                const confirmedOnServer =
-                  !serverConfirmedVoterIds ||
-                  serverConfirmedVoterIds.includes(p.id);
+                const isPendingLocal =
+                  !voted && isSubmittingVote && p.id === localPlayerId;
                 return (
                   <div
                     key={p.id}
@@ -309,7 +307,7 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
                         expression={
                           blocked
                             ? 'shocked'
-                            : voted && confirmedOnServer
+                            : voted
                               ? 'confident'
                               : 'nervous'
                         }
@@ -323,16 +321,16 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
                       className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
                         blocked
                           ? 'bg-red-500/15 text-red-300'
-                          : voted && confirmedOnServer
+                          : voted
                             ? 'bg-emerald-500/15 text-emerald-300'
                             : 'bg-amber-500/15 text-amber-300'
                       }`}
                     >
                       {blocked
                         ? 'محروم'
-                        : voted && confirmedOnServer
+                        : voted
                           ? 'صوّت ✓'
-                          : voted
+                          : isPendingLocal
                             ? 'قيد التأكيد'
                             : 'بيفكر...'}
                     </span>
@@ -342,21 +340,27 @@ export const VotingPanel: React.FC<VotingPanelProps> = ({
             </div>
 
             {isHost && !allEligibleVoted && (
-              <button
-                type="button"
-                disabled={
-                  isClosingVoting ||
-                  (eligiblePlayers.length > 0 && confirmedVotesCount === 0)
-                }
-                onClick={onCloseVotingAndReveal}
-                className="mt-4 w-full rounded-xl border border-amber-500/40 bg-amber-500/15 py-2.5 text-xs font-black text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {eligiblePlayers.length > 0 && confirmedVotesCount === 0
-                  ? 'لازم يتسجل صوت واحد على الأقل قبل الكشف'
-                  : isClosingVoting
-                    ? 'جاري فتح ملف الحقيقة...'
-                    : 'قفل التصويت دلوقتي وكشف الحقيقة'}
-              </button>
+              <div className="mt-4 space-y-2">
+                {canCloseVoting && (
+                  <p className="text-center text-[11px] text-amber-300/90">
+                    في انتظار باقي المحققين ({confirmedVotesCount}/{eligiblePlayers.length})
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={isClosingVoting || !canCloseVoting}
+                  onClick={onCloseVotingAndReveal}
+                  className="w-full rounded-xl border border-amber-500/40 bg-amber-500/15 py-2.5 text-xs font-black text-amber-200 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {!canCloseVoting
+                    ? votesAreServerConfirmed && !isSinglePhone
+                      ? 'لسه مفيش صوت مسجل على السيرفر'
+                      : 'لازم يتسجل صوت واحد على الأقل قبل الكشف'
+                    : isClosingVoting
+                      ? 'جاري فتح ملف الحقيقة...'
+                      : 'قفل التصويت دلوقتي وكشف الحقيقة'}
+                </button>
+              </div>
             )}
 
             {isHost && allEligibleVoted && !isSinglePhone && (
