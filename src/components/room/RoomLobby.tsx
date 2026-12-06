@@ -1883,7 +1883,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     const effectiveFallback =
       options?.forceFallbackOverride ?? forceFallbackMode;
-    const targetSeed = options?.overrideSeed ?? room.settings.seed;
+    const baseSeed =
+      !options?.overrideSeed && room.activeCase
+        ? generateCaseSeed()
+        : room.settings.seed;
+    const targetSeed = options?.overrideSeed ?? baseSeed;
+    let nextNonce =
+      (room.caseNonce ?? 0) +
+      (options?.overrideSeed || room.activeCase ? 1 : 0);
     const nextSettings: RoomSettings = {
       ...room.settings,
       seed: targetSeed,
@@ -1898,6 +1905,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         nextSettings.category === 'real_old' && selectedHistoricalId
           ? selectedHistoricalId
           : undefined,
+      caseNonce: nextNonce,
     });
     const clientCacheKey = `${CURRENT_CASE_CACHE_PREFIX}${room.code}_${sharedKey}_${effectiveFallback ? 'fb' : 'ai'}`;
 
@@ -2046,6 +2054,20 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         caseData = payload.caseData;
         caseSeal = payload.caseSeal;
         setLastServerMeta(payload.serverMeta ?? null);
+        if (payload.serverMeta?.rotated && payload.serverMeta.effectiveSeed) {
+          nextSettings.seed = payload.serverMeta.effectiveSeed;
+          nextNonce += 1;
+        }
+        if (typeof window !== 'undefined' && payload.serverMeta) {
+          try {
+            window.sessionStorage.setItem(
+              `ebi_casegen_meta_${room.code}_${caseData.id}`,
+              JSON.stringify(payload.serverMeta),
+            );
+          } catch {
+            // Ignore storage limits
+          }
+        }
 
         const tplMatch = caseData.id.match(/^(FB-[A-Z]+-\d+)/);
         const tplId =
@@ -2085,6 +2107,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       const nextRoom: RoomState = {
         ...setAllPlayersExpression(room, 'confident'),
         settings: nextSettings,
+        caseNonce: nextNonce,
         phase: 'case_briefing',
         activeCase: caseData,
         caseSeal,
@@ -2117,7 +2140,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   const handleRegenerateNewSeed = () => {
     const freshSeed = generateCaseSeed();
-    void requestAndStartCase({ overrideSeed: freshSeed });
+    void requestAndStartCase({ overrideSeed: freshSeed, bypassCache: true });
   };
 
   const handleStartInterrogation = async () => {
@@ -2824,6 +2847,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         ...room.settings,
         seed: generateCaseSeed(),
       },
+      caseNonce: (room.caseNonce ?? 0) + 1,
       phase: 'lobby',
       activeCase: null,
       caseSeal: null,
@@ -3376,6 +3400,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           roomToken={roomToken}
           localPlayerId={profile.id}
           isHost={isHost}
+          caseGenMeta={isHost ? lastServerMeta : null}
           offlinePlayerIds={effectiveOfflinePlayerIds}
           estimatedServerNow={estimatedServerNow}
           isHydrating={syncState === 'hydrating'}

@@ -123,4 +123,24 @@ describe('case-cache diagnostics stripping, shared key, and Upstash L2', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(l1Hit?.id).toBe('AI-FICTIONAL-L2');
   });
+
+  it('includes caseNonce in buildCaseCacheKey when provided and separates nonces', () => {
+    const k0 = buildCaseCacheKey({
+      seed: 'SAME-SEED',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      caseNonce: 0,
+    });
+    const k1 = buildCaseCacheKey({
+      seed: 'SAME-SEED',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      caseNonce: 1,
+    });
+    expect(k0).toContain('::n0');
+    expect(k1).toContain('::n1');
+    expect(k0).not.toBe(k1);
+  });
 });

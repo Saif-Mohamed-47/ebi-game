@@ -305,6 +305,8 @@ export interface RoomState {
   investigation?: InvestigationProgress | null;
   voting?: VotingState | null;
   revealStep?: RevealStep;
+  caseNonce?: number;
+  caseLedger?: { caseIds: string[]; seeds: string[] };
   createdAt: number;
   updatedAt: number;
 }

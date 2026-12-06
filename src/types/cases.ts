@@ -196,6 +196,8 @@ export interface CaseServerMeta {
   deadlineMs: number;
   infraRetries?: number;
   attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
+  effectiveSeed?: string;
+  rotated?: boolean;
 }
 
 /** Mutable telemetry sink filled by `generateOrLoadCase` (server only). */
@@ -209,6 +211,8 @@ export interface CaseGenTelemetry {
   deadlineMs: number;
   infraRetries?: number;
   attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
+  effectiveSeed?: string;
+  rotated?: boolean;
 }
 
 export interface CaseGenerationMeta {

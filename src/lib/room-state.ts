@@ -1863,6 +1863,16 @@ export function mergeServerSnapshot(
       options.localSavedAt <= 0 ||
       now - options.localSavedAt > MERGE_SNAPSHOT_MAX_AGE_MS);
 
+  const resolvedSettings =
+    !isLocalSnapshotStale && local.updatedAt > server.updatedAt
+      ? { ...local.settings, mode: server.settings.mode }
+      : server.settings;
+
+  const resolvedNonce =
+    local.caseNonce !== undefined || server.caseNonce !== undefined
+      ? Math.max(local.caseNonce ?? 0, server.caseNonce ?? 0)
+      : undefined;
+
   // If local already has an active case and server is behind without one, keep local case & phase
   // unless the local snapshot is stale (> 90s old or legacy without savedAt).
   if (
@@ -1875,7 +1885,8 @@ export function mergeServerSnapshot(
       ...local,
       hostId: server.hostId,
       players: server.players,
-      settings: server.settings,
+      settings: resolvedSettings,
+      ...(resolvedNonce !== undefined ? { caseNonce: resolvedNonce } : {}),
       presence: mergedPresence,
     };
   }
@@ -1891,6 +1902,8 @@ export function mergeServerSnapshot(
         : server.phase;
     return {
       ...server,
+      settings: resolvedSettings,
+      ...(resolvedNonce !== undefined ? { caseNonce: resolvedNonce } : {}),
       phase: safePhase,
       interrogation: mergeInterrogationProgress(
         local.interrogation,
@@ -1906,6 +1919,8 @@ export function mergeServerSnapshot(
 
   return {
     ...server,
+    settings: resolvedSettings,
+    ...(resolvedNonce !== undefined ? { caseNonce: resolvedNonce } : {}),
     interrogation: normalizeInterrogationAutoSkip(server.interrogation) ?? null,
     presence: mergedPresence,
   };

@@ -218,4 +218,35 @@ describe('mergeServerSnapshot & monotonic heartbeat', () => {
     expect(merged.phase).toBe('interrogation');
     expect(merged.activeCase?.id).toBe(c.id);
   });
+
+  it('resolves settings by updatedAt and preserves higher caseNonce', () => {
+    const local: RoomState = {
+      ...makeBaseRoom(10_000),
+      settings: {
+        ...makeBaseRoom(10_000).settings,
+        seed: 'NEW-SEED-LOCAL',
+        suspectCount: 7,
+      },
+      caseNonce: 3,
+      updatedAt: 50_000,
+    };
+    const server: RoomState = {
+      ...makeBaseRoom(10_000),
+      settings: {
+        ...makeBaseRoom(10_000).settings,
+        seed: 'OLD-SEED-SERVER',
+        suspectCount: 5,
+      },
+      caseNonce: 1,
+      updatedAt: 30_000,
+    };
+
+    const merged = mergeServerSnapshot(local, server, {
+      localSavedAt: 99_000,
+      now: 100_000,
+    });
+    expect(merged.settings.seed).toBe('NEW-SEED-LOCAL');
+    expect(merged.settings.suspectCount).toBe(7);
+    expect(merged.caseNonce).toBe(3);
+  });
 });

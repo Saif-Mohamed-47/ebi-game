@@ -9,6 +9,16 @@ import {
   resolveCaseGenModeKey,
 } from '@/lib/cases/casegen-tally';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
+import {
+  mergeLedger,
+  resolveEffectiveSeed,
+  type CaseLedger,
+} from '@/lib/cache/case-ledger';
+import {
+  getStoredRoom,
+  setStoredRoom,
+} from '@/lib/security/room-store';
+import { withRoomLock } from '@/lib/security/room-lock';
 import type {
   CaseGenDiagnostic,
   CaseGenTelemetry,
@@ -143,8 +153,16 @@ export async function POST(req: NextRequest) {
           .slice(-120)
       : [];
     const serverUsed = getRoomUsedCaseTemplates(roomCode);
-    const combinedExcluded =
-      clientExcluded.length >= serverUsed.length ? clientExcluded : serverUsed;
+    const storedEntry = await getStoredRoom(roomCode, routeStartedAt);
+    const roomLedger: CaseLedger | null = storedEntry?.room.caseLedger ?? null;
+    const { effectiveSeed, rotated } = resolveEffectiveSeed(seed, roomLedger);
+
+    const excludedSet = new Set<string>([
+      ...clientExcluded,
+      ...serverUsed,
+      ...(roomLedger?.caseIds ?? []),
+    ]);
+    const combinedExcluded = Array.from(excludedSet).slice(-120);
 
     const diagnostics: CaseGenDiagnostic[] = [];
     const telemetry: CaseGenTelemetry = {
@@ -157,7 +175,7 @@ export async function POST(req: NextRequest) {
     const queueMs = engineStartedAt - routeStartedAt;
     const requestDeadlineAt = routeStartedAt + getCaseGenDeadlineMs(suspectCount);
     const fullCase = await generateOrLoadCase({
-      seed,
+      seed: effectiveSeed,
       category,
       egyptianSetting,
       suspectCount,
@@ -179,6 +197,31 @@ export async function POST(req: NextRequest) {
     const usedTemplateId =
       fullCase.historicalMeta?.sourceCaseId ?? fallbackMatch?.[1] ?? null;
     recordRoomUsedCaseTemplate(roomCode, usedTemplateId);
+
+    if (storedEntry) {
+      await withRoomLock(roomCode, async () => {
+        const now = Date.now();
+        const latest = await getStoredRoom(roomCode, now);
+        if (!latest) return;
+        const nextLedger = mergeLedger(latest.room.caseLedger, {
+          caseId: fullCase.id,
+          seed: effectiveSeed,
+        });
+        await setStoredRoom(
+          roomCode,
+          {
+            ...latest,
+            room: {
+              ...latest.room,
+              caseLedger: nextLedger,
+              updatedAt: Math.max(latest.room.updatedAt, now),
+            },
+            lastTouched: now,
+          },
+          now,
+        );
+      });
+    }
 
     // Store complete case on server only & seal ciphertext for stateless serverless hops
     const caseSeal = sealCaseForServer(fullCase, roomCode);
@@ -207,6 +250,8 @@ export async function POST(req: NextRequest) {
         ? { infraRetries: telemetry.infraRetries }
         : {}),
       ...(telemetry.attemptKinds ? { attemptKinds: telemetry.attemptKinds } : {}),
+      effectiveSeed,
+      rotated,
     };
     const lastKind =
       telemetry.attemptKinds && telemetry.attemptKinds.length > 0

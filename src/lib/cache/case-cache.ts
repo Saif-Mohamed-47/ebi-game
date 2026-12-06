@@ -30,11 +30,16 @@ export function buildCaseCacheKey(params: {
   egyptianSetting: EgyptianSetting;
   suspectCount: number;
   preferredHistoricalCaseId?: string;
+  caseNonce?: number;
 }): string {
   const normalizedSeed = params.seed.trim().toUpperCase() || 'EBI-DEFAULT';
   const histId = params.preferredHistoricalCaseId?.trim() ?? '';
+  const noncePart =
+    typeof params.caseNonce === 'number' && Number.isFinite(params.caseNonce)
+      ? `::n${params.caseNonce}`
+      : '';
   const base = `v${CASE_SCHEMA_VERSION}::${normalizedSeed}::${params.category}::${params.egyptianSetting}::${params.suspectCount}`;
-  return histId ? `${base}::${histId}` : base;
+  return histId ? `${base}::${histId}${noncePart}` : `${base}${noncePart}`;
 }
 
 export function isCaseExcluded(

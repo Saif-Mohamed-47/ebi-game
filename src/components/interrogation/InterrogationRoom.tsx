@@ -16,6 +16,7 @@ import {
   Video,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import type { CaseServerMeta } from '@/types/cases';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { ForensicPanel } from '@/components/investigation/ForensicPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
@@ -46,6 +47,7 @@ interface InterrogationRoomProps {
   roomToken?: string | null;
   localPlayerId: string;
   isHost: boolean;
+  caseGenMeta?: CaseServerMeta | null;
   offlinePlayerIds?: string[];
   estimatedServerNow?: number;
   isHydrating?: boolean;
@@ -94,6 +96,66 @@ function getReplySourceBadge(mode?: InterrogationReplyMode): {
     label: 'رد احتياطي (الوضع المبسط)',
     className: 'border border-amber-500/35 bg-amber-950/90 text-amber-300',
   };
+}
+
+const SERVED_FROM_LABELS: Record<CaseServerMeta['servedFrom'], string> = {
+  generated: 'مولدة بالذكاء',
+  unverified_ai: 'ذكية (غير محققة)',
+  cache: 'من الذاكرة',
+  warm_pool: 'جاهزة مسبقاً',
+  fallback: 'احتياطية',
+};
+
+function CaseGenTelemetryBadge({
+  roomCode,
+  caseId,
+  isHost,
+  caseGenMeta,
+}: {
+  roomCode: string;
+  caseId: string;
+  isHost: boolean;
+  caseGenMeta?: CaseServerMeta | null;
+}) {
+  const [storedMeta, setStoredMeta] = useState<CaseServerMeta | null>(null);
+  const [isDebug, setIsDebug] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      setIsDebug(params.get('debug') === '1');
+      if (!caseGenMeta) {
+        const raw = window.sessionStorage.getItem(
+          `ebi_casegen_meta_${roomCode}_${caseId}`,
+        );
+        if (raw) {
+          setStoredMeta(JSON.parse(raw) as CaseServerMeta);
+        }
+      }
+    } catch {
+      // Ignore storage or URL parse errors
+    }
+  }, [roomCode, caseId, caseGenMeta]);
+
+  const effectiveMeta = caseGenMeta ?? storedMeta;
+  if ((!isHost && !isDebug) || !effectiveMeta) {
+    return null;
+  }
+
+  const label = SERVED_FROM_LABELS[effectiveMeta.servedFrom] ?? effectiveMeta.servedFrom;
+  const timings = effectiveMeta.serverTimings;
+  const tooltip = `gen=${timings.generationMs}ms • verify=${timings.verificationMs}ms • queue=${timings.queueMs}ms`;
+
+  return (
+    <span
+      data-testid="casegen-served-from"
+      title={tooltip}
+      className="rounded-full border border-slate-700 bg-slate-900/90 px-2.5 py-1 text-[10px] font-bold text-slate-300"
+    >
+      {label}
+    </span>
+  );
 }
 
 const EXPRESSION_LABELS: Record<
@@ -152,6 +214,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   roomToken,
   localPlayerId,
   isHost,
+  caseGenMeta,
   offlinePlayerIds = [],
   estimatedServerNow,
   isHydrating = false,
@@ -559,6 +622,12 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           )}
 
           <div className="flex flex-wrap items-center gap-2">
+            <CaseGenTelemetryBadge
+              roomCode={room.code}
+              caseId={caseData.id}
+              isHost={isHost}
+              caseGenMeta={caseGenMeta}
+            />
             {onSyncServerRoom && !isSinglePhone && (
               <button
                 type="button"
