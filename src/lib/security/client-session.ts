@@ -39,3 +39,37 @@ export function loadRoomTokenLocal(
     return null;
   }
 }
+
+export function findAnyRoomTokenForCode(
+  code: string,
+): { playerId: string; token: string } | null {
+  if (typeof window === 'undefined' || !code) return null;
+  const prefix = `${ROOM_TOKEN_PREFIX}${code.trim().toUpperCase()}_`;
+  const storages: Storage[] = [];
+  try {
+    if (window.sessionStorage) storages.push(window.sessionStorage);
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    if (window.localStorage) storages.push(window.localStorage);
+  } catch {
+    // Ignore storage errors
+  }
+  for (const store of storages) {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const key = store.key(i);
+        if (!key || !key.startsWith(prefix)) continue;
+        const token = store.getItem(key);
+        const playerId = key.slice(prefix.length);
+        if (token && playerId) {
+          return { playerId, token };
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return null;
+}

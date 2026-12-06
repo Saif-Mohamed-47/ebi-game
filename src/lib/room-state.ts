@@ -50,6 +50,22 @@ export function resolveActivePhase(room: RoomState): RoomPhase {
   return room.phase;
 }
 
+/**
+ * Tolerant client render-phase resolver: if an activeCase + interrogation state
+ * already exist while `room.phase` lagged at `lobby` or `case_briefing`,
+ * renders `'interrogation'` immediately.
+ */
+export function resolveRenderPhase(room: RoomState): RoomPhase {
+  if (
+    room.activeCase &&
+    room.interrogation &&
+    (room.phase === 'lobby' || room.phase === 'case_briefing')
+  ) {
+    return 'interrogation';
+  }
+  return resolveActivePhase(room);
+}
+
 export function recordPlayerPresence(
   room: RoomState,
   playerId: string,
@@ -1805,4 +1821,30 @@ export function mergeServerSnapshot(
     interrogation: normalizeInterrogationAutoSkip(server.interrogation) ?? null,
     presence: mergedPresence,
   };
+}
+
+/**
+ * Pure monotonic merge for incoming `room:state` peer broadcasts.
+ * Never moves `phase` backwards for the same activeCase.
+ */
+export function mergeBroadcastRoom(
+  local: RoomState,
+  incoming: RoomState,
+  now: number = Date.now(),
+): RoomState {
+  if (incoming.code !== local.code) {
+    return incoming;
+  }
+  if (
+    local.activeCase?.id &&
+    incoming.activeCase?.id === local.activeCase.id &&
+    phaseOrderIndex(incoming.phase) < phaseOrderIndex(local.phase)
+  ) {
+    console.warn('[EBI broadcast] ignored backward phase broadcast', {
+      localPhase: local.phase,
+      incomingPhase: incoming.phase,
+      caseId: local.activeCase.id,
+    });
+  }
+  return mergeServerSnapshot(local, incoming, { now });
 }

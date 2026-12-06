@@ -188,4 +188,34 @@ describe('mergeServerSnapshot & monotonic heartbeat', () => {
     expect(merged.phase).toBe('lobby');
     expect(merged.activeCase).toBeNull();
   });
+
+  it('adopts server interrogation when local snapshot is older than 90s and server is in interrogation', () => {
+    const c = sanitizeCaseForClient(
+      buildFallbackCase({
+        seed: 'MERGE-OLD-INT',
+        category: 'fictional',
+        egyptianSetting: 'ahwa',
+        suspectCount: 5,
+      }),
+    );
+    const local: RoomState = {
+      ...makeBaseRoom(10_000),
+      phase: 'case_briefing',
+      activeCase: c,
+      updatedAt: 20_000,
+    };
+    const server: RoomState = {
+      ...makeBaseRoom(10_000),
+      phase: 'interrogation',
+      activeCase: c,
+      updatedAt: 50_000,
+    };
+
+    const merged = mergeServerSnapshot(local, server, {
+      localSavedAt: 100_000,
+      now: 100_000 + 180_000, // 3 minutes old
+    });
+    expect(merged.phase).toBe('interrogation');
+    expect(merged.activeCase?.id).toBe(c.id);
+  });
 });

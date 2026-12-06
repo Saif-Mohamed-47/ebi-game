@@ -56,6 +56,10 @@ import {
   sanitizeCaseForClient,
 } from '@/lib/cases/case-sanitizer';
 import {
+  BOOTSTRAP_RETRY_BACKOFFS_MS,
+  resolveBootstrapSource,
+} from '@/lib/realtime/bootstrap';
+import {
   BOOTSTRAP_TIMEOUT_MS,
   advancePhaseOnServer,
   bootstrapWithTimeout,
@@ -72,7 +76,11 @@ import {
   type RoomTransportHandle,
   type RoomWireMessage,
 } from '@/lib/realtime/room-transport';
-import { loadRoomTokenLocal, saveRoomTokenLocal } from '@/lib/security/client-session';
+import {
+  findAnyRoomTokenForCode,
+  loadRoomTokenLocal,
+  saveRoomTokenLocal,
+} from '@/lib/security/client-session';
 import {
   shouldRetryJoin,
   toJoinFailureFromResponse,
@@ -107,11 +115,13 @@ import {
   isIncomingStateRevOlder,
   isPlayerAbsent,
   markAutoSkipSeen,
+  mergeBroadcastRoom,
   mergeServerSnapshot,
   mergeTheoriesById,
   recordInterrogationExchange,
   removePlayerFromRoom,
   resolveAutoSkipAnnouncement,
+  resolveRenderPhase,
   resolveTurnState,
   setAllPlayersExpression,
   type AutoSkipAnnouncement,
@@ -275,6 +285,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const transportRef = useRef<RoomTransportHandle | null>(null);
   const roomRef = useRef<RoomState | null>(null);
   const localSnapshotSavedAtRef = useRef<number | undefined>(undefined);
+  const bootstrapAutoRetryCountRef = useRef<number>(0);
   const roomTokenRef = useRef<string | null>(null);
   const offlineIdsRef = useRef<string[]>([]);
   const serverClockOffsetRef = useRef<number>(0);
@@ -482,6 +493,19 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     let cancelled = false;
     let activeHandle: RoomTransportHandle | null = null;
+    let autoRetryTimer: number | null = null;
+
+    const scheduleAutoRetry = () => {
+      const idx = bootstrapAutoRetryCountRef.current;
+      if (idx >= BOOTSTRAP_RETRY_BACKOFFS_MS.length || cancelled) return;
+      const delayMs = BOOTSTRAP_RETRY_BACKOFFS_MS[idx]!;
+      bootstrapAutoRetryCountRef.current = idx + 1;
+      autoRetryTimer = window.setTimeout(() => {
+        if (!cancelled) {
+          setBootstrapRetryNonce((n) => n + 1);
+        }
+      }, delayMs);
+    };
 
     const bootstrap = async () => {
       setBootstrapError('');
@@ -489,13 +513,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       const localEnvelope = loadRoomSnapshotEnvelopeLocal(code);
       const estNow = Date.now() + serverClockOffsetRef.current;
       const localSnapshot =
-        localEnvelope &&
-        localEnvelope.room.code === code &&
-        isSnapshotTrustworthy({
-          savedAt: localEnvelope.savedAt,
-          phase: localEnvelope.room.phase,
-          now: estNow,
-        })
+        localEnvelope && localEnvelope.room.code === code
           ? localEnvelope.room
           : null;
       if (localSnapshot && !roomRef.current && !cancelled) {
@@ -503,7 +521,37 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         setRoom(localSnapshot);
         roomRef.current = localSnapshot;
       }
-      const savedToken = loadRoomTokenLocal(code, currentProfile.id);
+      let savedToken = loadRoomTokenLocal(code, currentProfile.id);
+      if (!savedToken) {
+        const anyTok = findAnyRoomTokenForCode(code);
+        if (anyTok) {
+          try {
+            const reJoinRes = await fetch('/api/rooms', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'join',
+                code,
+                player: {
+                  id: currentProfile.id,
+                  name: currentProfile.name,
+                  avatar: currentProfile.avatar,
+                },
+              }),
+            });
+            const reJoinJson = (await reJoinRes.json().catch(() => null)) as {
+              ok?: boolean;
+              roomToken?: string;
+            } | null;
+            if (reJoinRes.ok && reJoinJson?.ok && reJoinJson.roomToken) {
+              savedToken = reJoinJson.roomToken;
+              saveRoomTokenLocal(code, currentProfile.id, savedToken);
+            }
+          } catch {
+            // Ignore transient token recovery error
+          }
+        }
+      }
       if (savedToken && !cancelled) {
         setRoomToken(savedToken);
         roomTokenRef.current = savedToken;
@@ -680,58 +728,47 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           const serverRoom = await fetchRoomFromLocalServer(code, savedToken);
           if (cancelled) return;
 
-          if (serverRoom && serverRoom.code === code) {
-            initialRoom = upsertPlayerInRoom(serverRoom, {
-              id: currentProfile.id,
-              name: currentProfile.name,
-              avatar: currentProfile.avatar,
-              isReady: serverRoom.hostId === currentProfile.id,
-            });
-          } else if (localSnapshot && localSnapshot.code === code) {
-            initialRoom = upsertPlayerInRoom(localSnapshot, {
-              id: currentProfile.id,
-              name: currentProfile.name,
-              avatar: currentProfile.avatar,
-              isReady: localSnapshot.hostId === currentProfile.id,
-            });
-          } else {
-            initialRoom = createInitialRoomState({
-              code,
-              mode: 'online',
-              hostPlayer: {
-                id: currentProfile.id,
-                name: currentProfile.name,
-                avatar: currentProfile.avatar,
-              },
-            });
+          const resolved = resolveBootstrapSource({
+            serverRoom,
+            localEnvelope:
+              localEnvelope && localEnvelope.room.code === code
+                ? localEnvelope
+                : null,
+            hasToken: Boolean(savedToken),
+            now: estNow,
+          });
+
+          if (resolved.source === 'blocked' || !resolved.room) {
+            if (!cancelled) {
+              setSyncState('hydrating');
+              setBootstrapError('تعذر الاتصال بالغرفة حالياً — جاري إعادة المحاولة تلقائياً...');
+              scheduleAutoRetry();
+            }
+            return;
           }
 
-          if (initialRoom.hostId === currentProfile.id) {
+          initialRoom = upsertPlayerInRoom(resolved.room, {
+            id: currentProfile.id,
+            name: currentProfile.name,
+            avatar: currentProfile.avatar,
+            isReady: resolved.room.hostId === currentProfile.id,
+          });
+
+          if (resolved.source === 'server' && initialRoom.hostId === currentProfile.id && savedToken) {
             try {
-              let authRes = await fetch('/api/rooms', {
+              const authRes = await fetch('/api/rooms', {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
-                  ...(savedToken ? { 'x-ebi-room-token': savedToken } : {}),
+                  'x-ebi-room-token': savedToken,
                 },
                 body: JSON.stringify({
-                  action: savedToken ? 'sync' : 'create',
+                  action: 'sync',
                   code,
                   room: initialRoom,
-                  roomToken: savedToken ?? undefined,
+                  roomToken: savedToken,
                 }),
               });
-              if (!authRes.ok && savedToken) {
-                authRes = await fetch('/api/rooms', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    action: 'create',
-                    code,
-                    room: initialRoom,
-                  }),
-                });
-              }
               if (authRes.ok) {
                 const authPayload = (await authRes.json()) as { roomToken?: string };
                 if (authPayload.roomToken && !cancelled) {
@@ -745,18 +782,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             }
           }
         }
-
-        if (!initialRoom) {
-          initialRoom = createInitialRoomState({
-            code,
-            mode: 'online',
-            hostPlayer: {
-              id: currentProfile.id,
-              name: currentProfile.name,
-              avatar: currentProfile.avatar,
-            },
-          });
-        }
       }
 
       if (cancelled) return;
@@ -766,6 +791,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         return;
       }
 
+      bootstrapAutoRetryCountRef.current = 0;
       applyServerRoomState(initialRoom);
 
       const handleMessage = (msg: RoomWireMessage) => {
@@ -929,16 +955,33 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   mergedVotes.push(cv);
                 }
               }
-              setRoom({
+              const votedRoom: RoomState = {
                 ...withSelf,
                 voting: {
                   startedAt: withSelf.voting?.startedAt ?? current.voting?.startedAt ?? Date.now(),
                   votes: mergedVotes,
                   closedAt: withSelf.voting?.closedAt ?? null,
                 },
-              });
+              };
+              setRoom((prev) =>
+                prev
+                  ? mergeBroadcastRoom(
+                      prev,
+                      votedRoom,
+                      Date.now() + serverClockOffsetRef.current,
+                    )
+                  : votedRoom,
+              );
             } else {
-              setRoom(withSelf);
+              setRoom((prev) =>
+                prev
+                  ? mergeBroadcastRoom(
+                      prev,
+                      withSelf,
+                      Date.now() + serverClockOffsetRef.current,
+                    )
+                  : withSelf,
+              );
             }
           }
           return;
@@ -1043,15 +1086,19 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     void bootstrapWithTimeout(bootstrap(), BOOTSTRAP_TIMEOUT_MS).catch((err) => {
       if (cancelled) return;
       if (!roomRef.current) {
-        setSyncState('error');
+        setSyncState('hydrating');
         setBootstrapError(
           err instanceof Error ? err.message : 'تعذر المزامنة حالياً.',
         );
+        scheduleAutoRetry();
       }
     });
 
     return () => {
       cancelled = true;
+      if (autoRetryTimer !== null) {
+        window.clearTimeout(autoRetryTimer);
+      }
       if (activeHandle) {
         void activeHandle.disconnect();
       }
@@ -1238,8 +1285,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     if (
       !activeRoomCode ||
       !profile?.id ||
-      roomMode === 'single_phone' ||
-      !roomToken
+      roomMode === 'single_phone'
     ) {
       return;
     }
@@ -1247,8 +1293,45 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     let disposed = false;
 
     const sendHeartbeat = async () => {
-      const tok = roomTokenRef.current;
-      if (!tok || disposed) return;
+      if (disposed) return;
+      let tok = roomTokenRef.current;
+      if (!tok) {
+        const anyTok = findAnyRoomTokenForCode(activeRoomCode);
+        if (anyTok) {
+          try {
+            const reJoinRes = await fetch('/api/rooms', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'join',
+                code: activeRoomCode,
+                player: {
+                  id: profile.id,
+                  name: profile.name,
+                  avatar: profile.avatar,
+                },
+              }),
+            });
+            const reJoinJson = (await reJoinRes.json().catch(() => null)) as {
+              ok?: boolean;
+              roomToken?: string;
+              room?: RoomState;
+            } | null;
+            if (reJoinRes.ok && reJoinJson?.ok && reJoinJson.roomToken && !disposed) {
+              tok = reJoinJson.roomToken;
+              saveRoomTokenLocal(activeRoomCode, profile.id, tok);
+              setRoomToken(tok);
+              roomTokenRef.current = tok;
+              if (reJoinJson.room) {
+                applyServerRoomState(reJoinJson.room);
+              }
+            }
+          } catch {
+            // Ignore transient token recovery error
+          }
+        }
+        if (!tok) return;
+      }
       try {
         const hiddenDurationMs =
           hiddenSinceRef.current !== null
@@ -1367,9 +1450,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     };
 
     const hbIntervalMs =
-      roomPhase === 'interrogation'
-        ? INTERROGATION_HEARTBEAT_INTERVAL_MS
-        : HEARTBEAT_INTERVAL_MS;
+      syncState !== 'synced'
+        ? 5_000
+        : roomPhase === 'interrogation'
+          ? INTERROGATION_HEARTBEAT_INTERVAL_MS
+          : HEARTBEAT_INTERVAL_MS;
     const hbTimer = window.setInterval(() => {
       void sendHeartbeat();
     }, hbIntervalMs);
@@ -1434,7 +1519,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       window.clearInterval(hbTimer);
       window.clearInterval(uiTickTimer);
     };
-  }, [activeRoomCode, applyServerRoomState, profile?.id, roomMode, roomPhase, roomToken, syncServerClock]);
+  }, [activeRoomCode, applyServerRoomState, profile?.avatar, profile?.id, profile?.name, roomMode, roomPhase, roomToken, syncServerClock, syncState]);
 
   // 1.B.2: Automatic host token upgrade when old host leaves and local player becomes room.hostId
   useEffect(() => {
@@ -2778,6 +2863,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     (c) => c.id === room.settings.category,
   );
 
+  const renderPhase = resolveRenderPhase(room);
+
   return (
     <main className="mx-auto min-h-screen max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
       {/* Top Bar */}
@@ -2950,10 +3037,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         </div>
       )}
 
-      <GameStageStepper phase={room.phase} />
+      <GameStageStepper phase={renderPhase} />
 
       {/* Phase 5 Reveal & Leaderboard View */}
-      {room.phase === 'reveal' &&
+      {renderPhase === 'reveal' &&
       room.activeCase &&
       room.activeCase.solution ? (
         <StagedRevealPanel
@@ -2964,7 +3051,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onPlayNewCase={handlePlayNewCase}
           onReplaySameSeed={handleReplaySameSeed}
         />
-      ) : room.phase === 'voting' && room.activeCase ? (
+      ) : renderPhase === 'voting' && room.activeCase ? (
         <VotingPanel
           room={room}
           caseData={room.activeCase}
@@ -2978,7 +3065,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onCastVote={handleCastVote}
           onCloseVotingAndReveal={() => void handleCloseVotingAndReveal()}
         />
-      ) : room.phase === 'discussion' && room.activeCase ? (
+      ) : renderPhase === 'discussion' && room.activeCase ? (
         <DiscussionRoom
           room={room}
           caseData={room.activeCase}
@@ -2996,7 +3083,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onBackToInterrogation={handleReturnToInterrogation}
           onStartVoting={handleStartVoting}
         />
-      ) : room.phase === 'duel' && room.activeCase ? (
+      ) : renderPhase === 'duel' && room.activeCase ? (
         <DuelRoom
           room={room}
           caseData={room.activeCase}
@@ -3008,7 +3095,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             }
           }}
         />
-      ) : room.phase === 'interrogation' && room.activeCase ? (
+      ) : renderPhase === 'interrogation' && room.activeCase ? (
         <InterrogationRoom
           room={room}
           caseData={room.activeCase}
@@ -3030,7 +3117,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onEnterDiscussion={handleEnterDiscussion}
           onStartVoting={handleStartVoting}
         />
-      ) : room.phase === 'case_briefing' && room.activeCase ? (
+      ) : renderPhase === 'case_briefing' && room.activeCase ? (
         <CaseBriefingPanel
           caseData={room.activeCase}
           players={room.players}
@@ -3045,7 +3132,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onRegenerateNewSeed={handleRegenerateNewSeed}
           onBackToLobby={handleBackToLobby}
         />
-      ) : room.phase === 'briefing_preview' ? (
+      ) : renderPhase === 'briefing_preview' ? (
         <section className="space-y-6 rounded-3xl border border-amber-500/30 bg-slate-900/85 p-6 shadow-2xl sm:p-8">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>

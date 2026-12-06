@@ -178,6 +178,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [dismissedSkipKey, setDismissedSkipKey] = useState<string | null>(null);
   const [isExtending, setIsExtending] = useState(false);
   const [extendNotice, setExtendNotice] = useState<string | null>(null);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
@@ -218,6 +219,29 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
       setExtendNotice('تم تمديد الاستجواب دورين إضافيين');
     } finally {
       setIsExtending(false);
+    }
+  };
+
+  const handleManualResync = async () => {
+    if (!onSyncServerRoom || isSyncingNow) return;
+    setIsSyncingNow(true);
+    try {
+      const qs = new URLSearchParams({ code: room.code });
+      const res = await fetch(`/api/rooms?${qs.toString()}`, {
+        cache: 'no-store',
+        headers: roomToken ? { 'x-ebi-room-token': roomToken } : undefined,
+      });
+      const json = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        room?: RoomState;
+      } | null;
+      if (res.ok && json?.ok && json.room) {
+        onSyncServerRoom(json.room);
+      }
+    } catch {
+      // Ignore transient network errors on manual resync
+    } finally {
+      setIsSyncingNow(false);
     }
   };
   const foundContradictionMessages = useMemo(
@@ -507,6 +531,18 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           )}
 
           <div className="flex flex-wrap items-center gap-2">
+            {onSyncServerRoom && !isSinglePhone && (
+              <button
+                type="button"
+                data-testid="interrogation-resync-btn"
+                disabled={isSyncingNow}
+                onClick={() => void handleManualResync()}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-slate-300 hover:border-amber-400/40 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isSyncingNow ? 'animate-spin' : ''}`} />
+                <span>{isSyncingNow ? 'جاري المزامنة...' : 'إعادة مزامنة'}</span>
+              </button>
+            )}
             {room.players.length > 1 && (isHost || isTurnHolderAbsent) && (
               <button
                 type="button"
