@@ -1069,7 +1069,12 @@ export async function generateOrLoadCase(
   let lastFailureCode: 'provider_error' | 'structural' | 'verifier' | 'quota' =
     'verifier';
   let attemptsUsed = 0;
-  let bestSoftCandidate: GeneratedCase | null = null;
+  let bestCandidate: {
+    candidate: GeneratedCase;
+    softCount: number;
+    hardFailureCode: string;
+    attempt: number;
+  } | null = null;
   const generationStartedAt = Date.now();
 
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
@@ -1187,10 +1192,23 @@ export async function generateOrLoadCase(
       }
       if (tiered.soft.length > 0) {
         candidate.generationMeta.softWarnings = tiered.soft;
-        bestSoftCandidate ??= candidate;
         console.info(
           `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=soft_warnings reason=${tiered.soft.join(' | ')}`,
         );
+      }
+
+      if (
+        !bestCandidate ||
+        tiered.soft.length < bestCandidate.softCount ||
+        (tiered.soft.length === bestCandidate.softCount &&
+          attempt > bestCandidate.attempt)
+      ) {
+        bestCandidate = {
+          candidate,
+          softCount: tiered.soft.length,
+          hardFailureCode: 'verifier',
+          attempt,
+        };
       }
 
       // Ensure valid forensic report before verification
@@ -1218,12 +1236,13 @@ export async function generateOrLoadCase(
         candidate.forensic = buildOfflineForensic(candidate);
       }
       if (!acceptance.accepted) {
-        if (bestSoftCandidate === candidate) {
-          bestSoftCandidate = null;
+        const primaryFailureCode = acceptance.hardFailures[0] ?? 'verifier';
+        if (bestCandidate && bestCandidate.candidate === candidate) {
+          bestCandidate.hardFailureCode = primaryFailureCode;
         }
 
         lastFailureCode = 'verifier';
-        retryFeedback = `المراجع المنطقي رفض (${acceptance.hardFailures.join(', ')}): استنتج الجاني (${verdict.culpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). السبب: ${verdict.reasoning}`;
+        retryFeedback = `فشل التحقق (${acceptance.hardFailures.join(', ')}): المراجع استنتج (${verdict.culpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). السبب: ${verdict.reasoning}. غيّر بنية الأدلة والتناقضات، مش الأسماء. الأسماء المكررة هتترفض.`;
         console.warn(
           `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=verifier_rejected reason=${acceptance.hardFailures.join(',')}|predicted:${verdict.culpritId}_expected:${candidate.solution.culpritId}`,
         );
@@ -1251,16 +1270,19 @@ export async function generateOrLoadCase(
     }
   }
 
-  if (bestSoftCandidate) {
-    const salvaged = ensureForensic(bestSoftCandidate);
-    salvaged.difficultyTag = 'clue_deducible';
-    salvaged.generationMeta.verifiedByAi = false;
-    salvaged.generationMeta.attempts = attemptsUsed;
+  const allowUnverifiedFallback =
+    process.env.EBI_UNVERIFIED_AI_FALLBACK !== 'off';
+  if (allowUnverifiedFallback && bestCandidate) {
+    const unverified = ensureForensic(bestCandidate.candidate);
+    unverified.generationMeta.verifiedByAi = false;
+    unverified.generationMeta.attempts = attemptsUsed;
+    unverified.generationMeta.failureReason = bestCandidate.hardFailureCode;
+    unverified.generationMeta.fallbackReason = `قضية مولّدة بالذكاء الاصطناعي من غير تحقق منطقي كامل (المراجع رفضها: ${bestCandidate.hardFailureCode}). تقدر تلعبها، أو جرّب توليد تاني.`;
     console.info(
-      `[EBI CaseGen] salvaging hard-valid soft candidate after retry exhaustion/budget category=${params.category} suspects=${suspectCount} attempts=${attemptsUsed}`,
+      `[EBI CaseGen] returning unverified_ai fallback category=${params.category} suspects=${suspectCount} attempts=${attemptsUsed} code=${bestCandidate.hardFailureCode}`,
     );
-    setCachedCase(cacheKey, salvaged);
-    return salvaged;
+    setCachedCase(cacheKey, unverified);
+    return unverified;
   }
 
   const warmFallback = takeFromWarmPool({
