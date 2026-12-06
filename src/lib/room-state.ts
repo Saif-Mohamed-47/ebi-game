@@ -108,13 +108,30 @@ export function isPlayerAbsent(
   if (!room.presence) return false;
 
   const absentThresholdMs = getPresenceAbsentMs(resolveActivePhase(room));
+  const phaseStartedAt =
+    typeof room.phaseStartedAt === 'number' &&
+    Number.isFinite(room.phaseStartedAt)
+      ? room.phaseStartedAt
+      : 0;
+  const graceMs = INTERROGATION_HEARTBEAT_INTERVAL_MS + 10_000;
   const lastSeen = room.presence[playerId];
   if (typeof lastSeen === 'number' && Number.isFinite(lastSeen)) {
-    return now - lastSeen > absentThresholdMs;
+    if (
+      phaseStartedAt > 0 &&
+      lastSeen < phaseStartedAt &&
+      now - phaseStartedAt <= graceMs
+    ) {
+      return false;
+    }
+    const effectiveLastSeen = Math.max(lastSeen, phaseStartedAt);
+    return now - effectiveLastSeen > absentThresholdMs;
   }
 
+  if (phaseStartedAt > 0 && now - phaseStartedAt <= graceMs) {
+    return false;
+  }
   const player = room.players.find((p) => p.id === playerId);
-  const baseline = player?.joinedAt ?? room.createdAt;
+  const baseline = Math.max(phaseStartedAt, player?.joinedAt ?? room.createdAt);
   return now - baseline > absentThresholdMs;
 }
 
@@ -554,6 +571,12 @@ export function extendInterrogationBudget(
 
 export function getRawTurnSlotPlayer(room: RoomState): Player | null {
   if (room.players.length === 0) return null;
+  if (room.interrogation?.activeMakeupPlayerId) {
+    const makeupPlayer = room.players.find(
+      (p) => p.id === room.interrogation!.activeMakeupPlayerId,
+    );
+    if (makeupPlayer) return makeupPlayer;
+  }
   const order =
     room.interrogation?.turnOrder && room.interrogation.turnOrder.length > 0
       ? room.interrogation.turnOrder
@@ -733,8 +756,25 @@ export function recordInterrogationExchange(
       ? current.turnOrder
       : (room.players.length > 0 ? room.players.map((p) => p.id) : [exchange.playerId]);
   const orderCount = Math.max(1, order.length);
-  const nextTurnIndex = current.turnIndex + 1;
-  const nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
+  let nextTurnIndex = current.turnIndex + 1;
+  let nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
+  const nextMakeupQueue = [...(current.makeupQueue ?? [])];
+  let nextActiveMakeup: string | null = null;
+
+  if (current.activeMakeupPlayerId) {
+    if (nextMakeupQueue.length > 0) {
+      nextActiveMakeup = nextMakeupQueue.shift() ?? null;
+      nextTurnIndex = current.turnIndex;
+      nextRound = current.roundNumber;
+    }
+  } else if (
+    (current.turnIndex + 1) % orderCount === 0 &&
+    nextMakeupQueue.length > 0
+  ) {
+    nextActiveMakeup = nextMakeupQueue.shift() ?? null;
+    nextTurnIndex = current.turnIndex;
+    nextRound = current.roundNumber;
+  }
 
   const entry: InterrogationMessage = {
     ...exchange,
@@ -780,6 +820,8 @@ export function recordInterrogationExchange(
       turnOrder: current.turnOrder && current.turnOrder.length > 0 ? current.turnOrder : order,
       turnIndex: nextTurnIndex,
       roundNumber: nextRound,
+      makeupQueue: nextMakeupQueue,
+      activeMakeupPlayerId: nextActiveMakeup,
       questionBudget: budget,
       questionsUsed: nextQuestionsUsed,
       foundContradictionIds: nextFoundIds,
@@ -842,8 +884,20 @@ export function skipInterrogationTurn(
     }
   }
 
-  const nextTurnIndex = current.turnIndex + stepToTake;
-  const nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
+  let nextTurnIndex = current.turnIndex + stepToTake;
+  let nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
+  const nextMakeupQueue = [...(current.makeupQueue ?? [])];
+  let nextActiveMakeup: string | null = null;
+  if (current.activeMakeupPlayerId) {
+    if (nextMakeupQueue.length > 0) {
+      nextActiveMakeup = nextMakeupQueue.shift() ?? null;
+      nextTurnIndex = current.turnIndex;
+      nextRound = current.roundNumber;
+    } else {
+      nextTurnIndex = current.turnIndex + 1;
+      nextRound = Math.floor(nextTurnIndex / orderCount) + 1;
+    }
+  }
 
   return {
     ...room,
@@ -852,6 +906,8 @@ export function skipInterrogationTurn(
       turnOrder: current.turnOrder && current.turnOrder.length > 0 ? current.turnOrder : order,
       turnIndex: nextTurnIndex,
       roundNumber: nextRound,
+      makeupQueue: nextMakeupQueue,
+      activeMakeupPlayerId: nextActiveMakeup,
       refusingSuspectIds: [],
     },
     updatedAt: now,
@@ -926,6 +982,14 @@ export function autoSkipAbsentTurnHolder(
     return { room, skipped: false };
   }
 
+  const currentRound = room.interrogation.roundNumber;
+  const alreadySkippedThisRound = (room.interrogation.skippedSlots ?? []).some(
+    (s) => s.playerId === slotPlayer.id && s.roundNumber === currentRound,
+  );
+  if (alreadySkippedThisRound) {
+    return { room, skipped: false };
+  }
+
   const connected = getConnectedPlayers(room, now);
   if (connected.length === 0) {
     return { room, skipped: false };
@@ -939,21 +1003,116 @@ export function autoSkipAbsentTurnHolder(
     return { room, skipped: false };
   }
 
+  const nextSkippedSlots = [
+    ...(next.interrogation.skippedSlots ?? []),
+    { playerId: slotPlayer.id, roundNumber: currentRound },
+  ];
+
   return {
     room: {
       ...next,
       interrogation: {
         ...next.interrogation,
+        skippedSlots: nextSkippedSlots,
         lastAutoSkip: {
           playerId: slotPlayer.id,
           playerName: slotPlayer.name,
           at: now,
           turnIndex: next.interrogation.turnIndex,
+          roundNumber: currentRound,
         },
       },
     },
     skipped: true,
     skippedPlayer: slotPlayer,
+  };
+}
+
+/**
+ * Seeds `phaseStartedAt` and presence for every player in `turnOrder` at phase start.
+ */
+export function seedInterrogationPhasePresence(
+  room: RoomState,
+  now: number = Date.now(),
+): RoomState {
+  const order =
+    room.interrogation?.turnOrder && room.interrogation.turnOrder.length > 0
+      ? room.interrogation.turnOrder
+      : room.players.map((p) => p.id);
+  let seeded: RoomState = {
+    ...room,
+    phaseStartedAt: now,
+  };
+  for (const pid of order) {
+    seeded = recordPlayerPresence(seeded, pid, now);
+  }
+  return seeded;
+}
+
+/**
+ * Grants a makeup slot at the end of the current round when a previously skipped
+ * player sends an authenticated request while the room is still in the same round.
+ */
+export function restoreSkippedTurnIfEligible(
+  room: RoomState,
+  playerId: string,
+  now: number = Date.now(),
+): { room: RoomState; restored: boolean } {
+  if (resolveActivePhase(room) !== 'interrogation' || !room.interrogation) {
+    return { room, restored: false };
+  }
+  if (room.settings.mode === 'single_phone') {
+    return { room, restored: false };
+  }
+  const currentRound = room.interrogation.roundNumber;
+  const skippedSlots = room.interrogation.skippedSlots ?? [];
+  const targetIdx = skippedSlots.findIndex(
+    (s) =>
+      s.playerId === playerId &&
+      s.roundNumber === currentRound &&
+      s.restoredAt === undefined,
+  );
+  if (targetIdx === -1) {
+    return { room, restored: false };
+  }
+
+  const orderCount = Math.max(1, room.interrogation.turnOrder.length || room.players.length);
+  const restoredTurnIndex = currentRound * orderCount - 1;
+  const nextSkippedSlots = skippedSlots.map((s, idx) =>
+    idx === targetIdx
+      ? { ...s, restoredAt: now, restoredTurnIndex }
+      : s,
+  );
+  const existingQueue = room.interrogation.makeupQueue ?? [];
+  const nextMakeupQueue =
+    existingQueue.includes(playerId) ||
+    room.interrogation.activeMakeupPlayerId === playerId
+      ? existingQueue
+      : [...existingQueue, playerId];
+
+  const prevSkip = room.interrogation.lastAutoSkip;
+  const nextLastAutoSkip =
+    prevSkip &&
+    prevSkip.playerId === playerId &&
+    (prevSkip.roundNumber === undefined || prevSkip.roundNumber === currentRound)
+      ? {
+          ...prevSkip,
+          restoredAt: now,
+          restoredTurnIndex,
+        }
+      : prevSkip;
+
+  return {
+    room: {
+      ...room,
+      interrogation: {
+        ...room.interrogation,
+        skippedSlots: nextSkippedSlots,
+        makeupQueue: nextMakeupQueue,
+        ...(nextLastAutoSkip ? { lastAutoSkip: nextLastAutoSkip } : {}),
+      },
+    },
+    restored: true,
   };
 }
 

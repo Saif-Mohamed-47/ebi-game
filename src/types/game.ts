@@ -249,8 +249,19 @@ export interface InterrogationState {
     playerName: string;
     at: number;
     turnIndex: number;
+    roundNumber?: number;
+    restoredAt?: number;
+    restoredTurnIndex?: number;
     reason?: 'absent' | 'manual';
   };
+  skippedSlots?: Array<{
+    playerId: string;
+    roundNumber: number;
+    restoredAt?: number;
+    restoredTurnIndex?: number;
+  }>;
+  makeupQueue?: string[];
+  activeMakeupPlayerId?: string | null;
 }
 
 export type DuelFinishReason =
@@ -309,6 +320,7 @@ export interface RoomState {
   caseLedger?: { caseIds: string[]; seeds: string[] };
   caseGenWindow?: { startedAt: number; count: number };
   consecutiveStructuralCount?: number;
+  phaseStartedAt?: number;
   createdAt: number;
   updatedAt: number;
 }

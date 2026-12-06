@@ -130,7 +130,6 @@ import {
   removePlayerFromRoom,
   resolveAutoSkipAnnouncement,
   resolveRenderPhase,
-  resolveTurnState,
   setAllPlayersExpression,
   type AutoSkipAnnouncement,
   setRevealStep,
@@ -1352,7 +1351,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const activeRoomCode = room?.code ?? '';
   const lastHeartbeatFetchAtRef = useRef<number>(0);
   const hiddenSinceRef = useRef<number | null>(null);
-  const stuckSlotRef = useRef<{ playerId: string; since: number } | null>(null);
   const seenSkipKeysRef = useRef<Set<string>>(new Set());
   const dismissedSkipKeysRef = useRef<Set<string>>(new Set());
   const [autoSkipBanner, setAutoSkipBanner] =
@@ -1591,57 +1589,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     const uiTickTimer = window.setInterval(() => {
       setPresenceClockTick((t) => t + 1);
-      const snap = roomRef.current;
-      const tok = roomTokenRef.current;
-      if (
-        !disposed &&
-        snap &&
-        tok &&
-        snap.hostId === profile?.id &&
-        snap.phase === 'interrogation' &&
-        snap.settings.mode !== 'single_phone'
-      ) {
-        const estNow = Date.now() + serverClockOffsetRef.current;
-        const turnState = resolveTurnState(snap, estNow);
-        if (turnState.canAutoSkip && turnState.slotPlayerId) {
-          if (
-            !stuckSlotRef.current ||
-            stuckSlotRef.current.playerId !== turnState.slotPlayerId
-          ) {
-            stuckSlotRef.current = {
-              playerId: turnState.slotPlayerId,
-              since: Date.now(),
-            };
-          } else if (Date.now() - stuckSlotRef.current.since >= 20_000) {
-            stuckSlotRef.current = null;
-            void fetch('/api/rooms', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-ebi-room-token': tok,
-              },
-              body: JSON.stringify({
-                action: 'skip_turn',
-                code: snap.code,
-                roomToken: tok,
-              }),
-            })
-              .then(async (r) => {
-                if (!r.ok) return;
-                const d = (await r.json().catch(() => null)) as {
-                  ok?: boolean;
-                  room?: RoomState;
-                } | null;
-                if (d?.ok && d.room) {
-                  applyServerRoomState(d.room);
-                }
-              })
-              .catch(() => {});
-          }
-        } else {
-          stuckSlotRef.current = null;
-        }
-      }
     }, 5_000);
 
     return () => {
@@ -3524,6 +3471,36 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           </button>
         </div>
       )}
+
+      {!isSinglePhone &&
+        sessionState !== 'host' &&
+        sessionState !== 'guest' && (
+          <div
+            role="status"
+            data-testid="disconnected-session-banner"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-500/40 bg-red-950/70 px-4 py-2.5 text-xs font-bold text-red-200"
+          >
+            <span>جلستك مش متصلة، اضغط للاسترجاع</span>
+            <button
+              type="button"
+              onClick={() => setBootstrapRetryNonce((n) => n + 1)}
+              className="rounded-lg border border-red-400/50 bg-red-500/20 px-3 py-1 text-[11px] font-black text-red-100 hover:bg-red-500/30"
+            >
+              استرجاع الجلسة
+            </button>
+          </div>
+        )}
+
+      {room.interrogation?.lastAutoSkip?.playerId === profile.id &&
+        room.interrogation?.lastAutoSkip?.restoredAt && (
+          <div
+            role="status"
+            data-testid="restored-turn-banner"
+            className="mb-3 rounded-2xl border border-emerald-500/40 bg-emerald-950/70 px-4 py-2 text-xs font-bold text-emerald-200"
+          >
+            رجعلك دورك
+          </div>
+        )}
 
       {isStaleSnapshot && (
         <div

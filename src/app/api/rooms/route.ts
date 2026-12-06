@@ -31,6 +31,8 @@ import {
   removePlayerFromRoom,
   resolveActivePhase,
   resolveTurnState,
+  restoreSkippedTurnIfEligible,
+  seedInterrogationPhasePresence,
   skipInterrogationTurn,
   startVotingPhase,
   updateRoomSettings,
@@ -100,6 +102,7 @@ export type RoomErrorCode =
   | 'duplicate_request'
   | 'phase_changed'
   | 'phase_not_allowed'
+  | 'holder_present'
   | 'host_token_required'
   | 'session_required'
   | 'store_write_failed'
@@ -413,9 +416,12 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
 
     const prevSeen = entry.room.presence?.[verified.playerId] ?? 0;
     const roomWithPresence = recordPlayerPresence(entry.room, verified.playerId, now);
-    const autoSkipped = autoSkipAbsentTurnHolder(roomWithPresence, now);
-    const finalRoom = autoSkipped.room;
-    if (autoSkipped.skipped || now - prevSeen >= 5_000) {
+    const { room: finalRoom, restored } = restoreSkippedTurnIfEligible(
+      roomWithPresence,
+      verified.playerId,
+      now,
+    );
+    if (restored || now - prevSeen >= 5_000) {
       await setStoredRoom(
         code,
         {
@@ -436,6 +442,7 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
       ok: true,
       serverNow: now,
       revealAvailable,
+      ...(restored ? { restored: true } : {}),
       room: scrubRoomActiveCaseIfNeeded(finalRoom, allowSolution),
     });
   });
@@ -804,8 +811,13 @@ async function handlePostRooms(
         now,
         hbState,
       );
-      const { room: updated, skipped, skippedPlayer } = autoSkipAbsentTurnHolder(
+      const { room: withRestored, restored } = restoreSkippedTurnIfEligible(
         withPresence,
+        verified.playerId,
+        now,
+      );
+      const { room: updated, skipped, skippedPlayer } = autoSkipAbsentTurnHolder(
+        withRestored,
         now,
       );
       await setStoredRoom(
@@ -827,6 +839,7 @@ async function handlePostRooms(
           hostId: updated.hostId,
           turnIndex: updated.interrogation?.turnIndex ?? 0,
           skipped,
+          ...(restored ? { restored: true } : {}),
           ...(skippedPlayer
             ? { skippedPlayer: { id: skippedPlayer.id, name: skippedPlayer.name } }
             : {}),
@@ -872,11 +885,16 @@ async function handlePostRooms(
         now,
         'active',
       );
-      const { room: updated, skipped, skippedPlayer } = autoSkipAbsentTurnHolder(
+      const { room: withRestored, restored } = restoreSkippedTurnIfEligible(
         withPresence,
+        verified.playerId,
         now,
       );
-      if (skipped || now - (latestEntry.room.presence?.[verified.playerId] ?? 0) >= 4_000) {
+      const { room: updated, skipped, skippedPlayer } = autoSkipAbsentTurnHolder(
+        withRestored,
+        now,
+      );
+      if (skipped || restored || now - (latestEntry.room.presence?.[verified.playerId] ?? 0) >= 4_000) {
         await setStoredRoom(
           code,
           {
@@ -892,6 +910,7 @@ async function handlePostRooms(
           ok: true,
           serverNow: now,
           skipped,
+          ...(restored ? { restored: true } : {}),
           ...(skippedPlayer
             ? { skippedPlayer: { id: skippedPlayer.id, name: skippedPlayer.name } }
             : {}),
@@ -1244,9 +1263,8 @@ async function handlePostRooms(
               : null,
           updatedAt: Math.max(incomingUpdatedAt, freshExisting.updatedAt),
         };
-        const { room: skippedMerged } = autoSkipAbsentTurnHolder(merged, now);
         const { room: finalMerged } = reconcileInterrogationRoster(
-          skippedMerged,
+          merged,
           now,
         );
 
@@ -1397,12 +1415,13 @@ async function handlePostRooms(
       body.room?.interrogation ?? existing.interrogation;
     const nextInvestigation =
       body.room?.investigation ?? existing.investigation;
-    const updated: RoomState = scrubRoomActiveCaseIfNeeded(
+    const baseAdvanced: RoomState = scrubRoomActiveCaseIfNeeded(
       reconcileInterrogationRoster(
         recordPlayerPresence(
           {
             ...existing,
             phase: body.phase,
+            phaseStartedAt: now,
             ...(nextActiveCase ? { activeCase: nextActiveCase } : {}),
             ...(nextCaseSeal ? { caseSeal: nextCaseSeal } : {}),
             ...(nextInterrogation ? { interrogation: nextInterrogation } : {}),
@@ -1416,6 +1435,10 @@ async function handlePostRooms(
       ).room,
       false,
     );
+    const updated: RoomState =
+      body.phase === 'interrogation'
+        ? seedInterrogationPhasePresence(baseAdvanced, now)
+        : baseAdvanced;
     await setStoredRoom(
       code,
       {
@@ -1578,8 +1601,9 @@ async function handlePostRooms(
         verified.playerId,
         now,
       );
-      const { room: roomWithPresence } = autoSkipAbsentTurnHolder(
+      const { room: roomWithPresence } = restoreSkippedTurnIfEligible(
         withPresence,
+        verified.playerId,
         now,
       );
       if (
@@ -1932,6 +1956,7 @@ async function handlePostRooms(
           return NextResponse.json(
             {
               ok: false,
+              code: 'holder_present',
               error: 'المضيف فقط يقدر يتخطى الدور طالما صاحب الدور متصل.',
             },
             { status: 403, headers: NO_STORE_HEADERS },
@@ -2093,13 +2118,9 @@ async function handlePostRooms(
         );
       }
 
-      const withPresence = recordPlayerPresence(
+      const roomWithPresence = recordPlayerPresence(
         latestEntry.room,
         verified.playerId,
-        now,
-      );
-      const { room: roomWithPresence } = autoSkipAbsentTurnHolder(
-        withPresence,
         now,
       );
       if (resolveActivePhase(roomWithPresence) !== 'interrogation') {

@@ -71,11 +71,12 @@ describe('Post-Playtest Batch B: Auto-Skip Absent Turn Holder', () => {
     expect(res.skipped).toBe(true);
     expect(res.skippedPlayer?.id).toBe('p1');
     expect(res.room.interrogation?.turnIndex).toBe(1);
-    expect(res.room.interrogation?.lastAutoSkip).toEqual({
+    expect(res.room.interrogation?.lastAutoSkip).toMatchObject({
       playerId: 'p1',
       playerName: 'أحمد',
       at: t0 + PRESENCE_ABSENT_MS + 1000,
       turnIndex: 1,
+      roundNumber: 1,
     });
     expect(getCurrentTurnPlayer(res.room, t0 + PRESENCE_ABSENT_MS + 1000)?.id).toBe('p2');
 
