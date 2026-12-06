@@ -73,7 +73,7 @@ export function buildOfflineForensic(caseData: Pick<
       titleAr: 'تشريح تفصيلي لزوايا الإصابة',
       descriptionAr:
         'فحص دقيق لزاوية الضربة وقوة التأثير لتحديد موضع الجاني النسبي أثناء الحادث.',
-      questionCost: 1,
+      questionCost: 2,
       resultAr: `أظهر التشريح الدقيق أن الإصابة وقعت في مواجهة قريبة وأن الجاني استخدم يده المهيمنة بسرعة عالية، وهو ما يتسق مع حركة ${culpritName} المذكورة في التحقيق.`,
       consistentSuspectIds: [
         culpritId,
@@ -88,7 +88,7 @@ export function buildOfflineForensic(caseData: Pick<
       titleAr: 'تحليل السموم والعينات الكيميائية',
       descriptionAr:
         'فحص شامل للدم والأنسجة للتحقق من وجود مواد مهدئة أو منومة قبل الحادث.',
-      questionCost: 1,
+      questionCost: 2,
       resultAr:
         'نتائج السموم سلبية تماماً ولم يُعثر على أي أثر لمواد مخدرة أو منومة؛ مما يستبعد فرضية التسميم المسبق.',
       consistentSuspectIds: innocents.slice(0, 2).map((s) => s.id),
@@ -100,7 +100,7 @@ export function buildOfflineForensic(caseData: Pick<
       titleAr: 'فحص الآثار الدقيقة والألياف',
       descriptionAr:
         'مطابقة الألياف وبقايا الغبار المجهري العالقة في مسرح الحادث تحت المجهر.',
-      questionCost: 1,
+      questionCost: 2,
       resultAr: `كشف الفحص المجهري عن ألياف دقيقة وبصمة احتكاك حديثة في نقطة الاقتراب المباشر تتطابق زمنياً ومكانياً مع ${culpritName}.`,
       consistentSuspectIds: [culpritId],
       ...(clueIds[1] ? { supportsClueIds: [clueIds[1]] } : {}),
@@ -112,7 +112,7 @@ export function buildOfflineForensic(caseData: Pick<
       titleAr: 'تضييق النافذة الزمنية للوفاة',
       descriptionAr:
         'قياس مؤشرات ما بعد الوفاة بدقة لتقليص هامش التوقيت المبدئي.',
-      questionCost: 1,
+      questionCost: 2,
       resultAr:
         'تم تضييق وقت الحادث الحقيقي إلى حوالي 21:20 (±10 دقائق)، مما يسقط حجج الغياب المعتمدة على توقيت أبكر أو متأخر.',
       consistentSuspectIds: [
@@ -130,7 +130,7 @@ export function buildOfflineForensic(caseData: Pick<
       titleAr: 'مطابقة أثر الأداة المستخدمة',
       descriptionAr:
         'مقارنة علامات الأداة أو السطح الصلب مع الأدوات المتاحة في محيط الواقعة.',
-      questionCost: 1,
+      questionCost: 2,
       resultAr: `أثبتت المطابقة الميكانيكية استخدام أداة صلبة ذات حافة مميزة يمكن الوصول إليها من نطاق حركة ${culpritName} فقط.`,
       consistentSuspectIds: [culpritId],
       ...(clueIds[2] ? { supportsClueIds: [clueIds[2]] } : {}),

@@ -915,19 +915,17 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             </span>
           </button>
 
-          {caseData.forensic && (
-            <button
-              type="button"
-              onClick={() => setDockTab('forensic')}
-              className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-black transition ${
-                dockTab === 'forensic'
-                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                  : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:text-white'
-              }`}
-            >
-              <span>الطب الشرعي ({interrogation?.forensicRequests?.length ?? 0})</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setDockTab('forensic')}
+            className={`inline-flex items-center gap-1.5 rounded-2xl border px-4 py-2 text-xs font-black transition ${
+              dockTab === 'forensic'
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                : 'border-slate-800 bg-slate-950/75 text-slate-400 hover:text-white'
+            }`}
+          >
+            <span>الطب الشرعي ({interrogation?.forensicRequests?.length ?? 0})</span>
+          </button>
 
           <button
             type="button"
@@ -996,16 +994,21 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           />
         )}
 
-        {dockTab === 'forensic' && caseData.forensic && (
-          <ForensicPanel
-            forensic={caseData.forensic}
-            suspectCount={caseData.suspectCount}
-            requests={interrogation?.forensicRequests ?? []}
-            remainingBudget={budgetStatus.remaining}
-            canRequest={isMyTurn}
-            onRequestTest={onRequestForensic}
-          />
-        )}
+        {dockTab === 'forensic' &&
+          (caseData.forensic ? (
+            <ForensicPanel
+              forensic={caseData.forensic}
+              suspectCount={caseData.suspectCount}
+              requests={interrogation?.forensicRequests ?? []}
+              remainingBudget={budgetStatus.remaining}
+              canRequest={isMyTurn}
+              onRequestTest={onRequestForensic}
+            />
+          ) : (
+            <div className="ebi-card rounded-3xl border border-slate-800 p-5 text-center text-xs font-bold text-slate-400">
+              التقرير مش متاح للقضية دي
+            </div>
+          ))}
 
         {dockTab === 'summary' && (
           <div className="ebi-card rounded-3xl border border-slate-800 p-5 text-sm leading-relaxed text-slate-200">

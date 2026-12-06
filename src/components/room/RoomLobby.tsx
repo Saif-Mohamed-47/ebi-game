@@ -305,6 +305,20 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   }, [code, validCode]);
 
   // Initialize room & transport once profile id is ready and onboarded
+  const applyServerRoomState = useCallback((serverRoom: RoomState) => {
+    setRoom((prev) => {
+      const merged: RoomState = prev
+        ? {
+            ...serverRoom,
+            presence: mergePresenceMaps(prev.presence, serverRoom.presence),
+          }
+        : serverRoom;
+      roomRef.current = merged;
+      saveRoomSnapshotLocal(merged);
+      return merged;
+    });
+  }, []);
+
   const activeProfileId = profile?.id ?? '';
   useEffect(() => {
     const activeProfile = profileRef.current;
@@ -1412,20 +1426,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     };
     broadcastRoomUpdate(next);
   };
-
-  const applyServerRoomState = useCallback((serverRoom: RoomState) => {
-    setRoom((prev) => {
-      const merged: RoomState = prev
-        ? {
-            ...serverRoom,
-            presence: mergePresenceMaps(prev.presence, serverRoom.presence),
-          }
-        : serverRoom;
-      roomRef.current = merged;
-      saveRoomSnapshotLocal(merged);
-      return merged;
-    });
-  }, []);
 
   const handleSyncServerRoom = applyServerRoomState;
 

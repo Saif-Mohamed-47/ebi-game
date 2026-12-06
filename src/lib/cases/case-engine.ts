@@ -807,6 +807,23 @@ export function adaptHistoricalCaseOffline(params: {
   });
 }
 
+/**
+ * Ensures any generated or adapted case has a valid forensic report,
+ * preserving valid existing reports and building deterministic offline forensic otherwise.
+ */
+export function ensureForensic(caseData: GeneratedCase): GeneratedCase {
+  if (
+    caseData.forensic &&
+    validateCaseForensic(caseData, { requireForensic: true }).valid
+  ) {
+    return caseData;
+  }
+  return {
+    ...caseData,
+    forensic: buildOfflineForensic(caseData),
+  };
+}
+
 export interface GenerateCaseParams {
   seed: string;
   category: CaseCategory;
@@ -939,7 +956,7 @@ export async function generateOrLoadCase(
         }
       }
 
-      const adapted = normalizeCaseShape({
+      const adaptedRaw = normalizeCaseShape({
         id: `HIST-${chosenRecord.id}-${cleanSeed}`,
         seed: cleanSeed,
         category: 'real_old',
@@ -984,9 +1001,10 @@ export async function generateOrLoadCase(
           generatedAt: Date.now(),
         },
       });
+      const adapted = ensureForensic(adaptedRaw);
 
       const structural = validateGeneratedCaseStructure(adapted, suspectCount);
-      if (structural.valid) {
+      if (structural.valid && validateCaseForensic(adapted, { requireForensic: true }).valid) {
         setCachedCase(cacheKey, adapted);
         return adapted;
       }
@@ -994,12 +1012,14 @@ export async function generateOrLoadCase(
       // Fall through cleanly to offline historical adapter
     }
 
-      const offlineHist = adaptHistoricalCaseOffline({
-        record: chosenRecord,
-        seed: cleanSeed,
-        suspectCount,
-        fallbackReason: 'تم عرض القضية التاريخية مباشرة من الأرشيف الموثّق.',
-      });
+      const offlineHist = ensureForensic(
+        adaptHistoricalCaseOffline({
+          record: chosenRecord,
+          seed: cleanSeed,
+          suspectCount,
+          fallbackReason: 'تم عرض القضية التاريخية مباشرة من الأرشيف الموثّق.',
+        }),
+      );
     setCachedCase(cacheKey, offlineHist);
     return offlineHist;
   }

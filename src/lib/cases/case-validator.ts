@@ -576,9 +576,16 @@ function parseHhMmMinutes(hhmm: string): number | null {
 /**
  * Validates forensic report & tests. If invalid, callers strip `forensic` instead of failing the whole case.
  */
-export function validateCaseForensic(candidate: GeneratedCase): CaseValidationReport {
+export function validateCaseForensic(
+  candidate: GeneratedCase,
+  options?: { requireForensic?: boolean },
+): CaseValidationReport {
   const f = candidate.forensic;
-  if (!f) return { valid: true, errors: [] };
+  if (!f) {
+    return options?.requireForensic
+      ? { valid: false, errors: ['Forensic report is required.'] }
+      : { valid: true, errors: [] };
+  }
 
   const errors: string[] = [];
   const suspectIds = new Set(candidate.suspects.map((s) => s.id));
