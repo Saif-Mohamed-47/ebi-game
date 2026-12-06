@@ -34,6 +34,14 @@ export interface LlmJsonCallOptions {
   sleepFn?: (ms: number) => Promise<void>;
   /** Internal diagnostic collector populated per attempt */
   diagnosticsOut?: AiAttemptDiagnostic[];
+  /**
+   * Absolute epoch-ms deadline for the WHOLE call (all models, retries and providers).
+   * Each HTTP attempt is capped at `deadlineAt - now - 500ms`, and no attempt starts
+   * with < 1.5s remaining. Fallback models / providers never start with < 5s remaining.
+   */
+  deadlineAt?: number;
+  /** Shared per-request abort signal; aborting cancels any in-flight fetch. */
+  signal?: AbortSignal;
 }
 
 export interface LlmJsonCallResult<T> {
@@ -59,6 +67,54 @@ const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_BASE_BACKOFF_MS = 700;
 const HEALTH_CACHE_TTL_MS = 25_000;
 const GEMINI_BUDGET_BEFORE_FAILOVER_MS = 24_000;
+/** No HTTP attempt starts with less than this remaining before `deadlineAt`. */
+export const DEADLINE_MIN_ATTEMPT_MS = 1_500;
+/** No fallback model / provider starts with less than this remaining. */
+export const DEADLINE_MIN_FALLBACK_MS = 5_000;
+const DEADLINE_SAFETY_MARGIN_MS = 500;
+
+export function remainingBeforeDeadline(deadlineAt?: number): number {
+  return deadlineAt === undefined ? Number.POSITIVE_INFINITY : deadlineAt - Date.now();
+}
+
+function isDeadlineBlocked(options: { deadlineAt?: number; signal?: AbortSignal }): boolean {
+  return (
+    Boolean(options.signal?.aborted) ||
+    remainingBeforeDeadline(options.deadlineAt) < DEADLINE_MIN_ATTEMPT_MS
+  );
+}
+
+/** Effective per-attempt timeout clipped to the absolute deadline. */
+export function computeAttemptTimeoutMs(options: {
+  timeoutMs?: number;
+  deadlineAt?: number;
+}): number {
+  const base = options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
+  const rem = remainingBeforeDeadline(options.deadlineAt);
+  if (!Number.isFinite(rem)) return base;
+  return Math.max(1, Math.min(base, rem - DEADLINE_SAFETY_MARGIN_MS));
+}
+
+/** Creates a per-attempt AbortController linked to the shared request signal. */
+function createLinkedAbort(
+  timeoutMs: number,
+  parent?: AbortSignal,
+): { controller: AbortController; dispose: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  if (parent) {
+    if (parent.aborted) controller.abort();
+    else parent.addEventListener('abort', onParentAbort, { once: true });
+  }
+  return {
+    controller,
+    dispose: () => {
+      clearTimeout(timer);
+      parent?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
 
 const globalForHealth = globalThis as unknown as {
   __ebiAiHealthCache?: AiReadinessResult;
@@ -170,12 +226,19 @@ async function runWithBackoffRetries<T>(
     budgetMs?: number;
     startedAt?: number;
     diagnosticsOut?: AiAttemptDiagnostic[];
+    deadlineAt?: number;
+    signal?: AbortSignal;
   },
 ): Promise<{ data?: T; errorMessage?: string; hadRetryableFailure?: boolean }> {
   let lastError = 'LLM request failed.';
   let hadRetryableFailure = false;
 
   for (let attempt = 0; attempt <= options.maxRetries; attempt += 1) {
+    if (isDeadlineBlocked(options)) {
+      lastError = `${options.provider} request timed out: request deadline reached before attempt (${options.model})`;
+      hadRetryableFailure = true;
+      break;
+    }
     if (
       attempt > 0 &&
       options.budgetMs !== undefined &&
@@ -276,6 +339,12 @@ async function runWithBackoffRetries<T>(
     }
 
     const waitMs = computeBackoffDelayMs(attempt, options.baseBackoffMs);
+    if (
+      remainingBeforeDeadline(options.deadlineAt) - waitMs < DEADLINE_MIN_ATTEMPT_MS ||
+      options.signal?.aborted
+    ) {
+      break;
+    }
     await options.sleepFn(waitMs);
   }
 
@@ -313,9 +382,10 @@ async function callGeminiSingleAttempt<T>(
 }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const { controller, dispose } = createLinkedAbort(
+    computeAttemptTimeoutMs(options),
+    options.signal,
+  );
 
   try {
     const res = await fetch(url, {
@@ -382,7 +452,7 @@ async function callGeminiSingleAttempt<T>(
     }
     return { status: 200, outputChars, data: extractJsonFromText<T>(text) };
   } finally {
-    clearTimeout(timer);
+    dispose();
   }
 }
 
@@ -421,6 +491,13 @@ async function callGeminiJson<T>(
   for (let idx = 0; idx < candidateModels.length; idx += 1) {
     if (
       idx > 0 &&
+      (remainingBeforeDeadline(options.deadlineAt) < DEADLINE_MIN_FALLBACK_MS ||
+        options.signal?.aborted)
+    ) {
+      break;
+    }
+    if (
+      idx > 0 &&
       budgetMs !== undefined &&
       Date.now() - providerStartedAt >= budgetMs
     ) {
@@ -440,6 +517,8 @@ async function callGeminiJson<T>(
         budgetMs,
         startedAt: providerStartedAt,
         diagnosticsOut: options.diagnosticsOut,
+        deadlineAt: options.deadlineAt,
+        signal: options.signal,
       },
     );
 
@@ -465,9 +544,10 @@ async function callGroqSingleAttempt<T>(
   failureKind?: AiFailureKind;
   outputChars?: number;
 }> {
-  const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const { controller, dispose } = createLinkedAbort(
+    computeAttemptTimeoutMs(options),
+    options.signal,
+  );
 
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -514,7 +594,7 @@ async function callGroqSingleAttempt<T>(
     }
     return { status: 200, data: extractJsonFromText<T>(text) };
   } finally {
-    clearTimeout(timer);
+    dispose();
   }
 }
 
@@ -536,6 +616,8 @@ async function callGroqJson<T>(
       baseBackoffMs: options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS,
       sleepFn: options.sleepFn ?? defaultSleep,
       diagnosticsOut: options.diagnosticsOut,
+      deadlineAt: options.deadlineAt,
+      signal: options.signal,
     },
   );
 
@@ -563,6 +645,16 @@ export async function callLlmJson<T>(
   for (let i = 0; i < providers.length; i += 1) {
     const provider = providers[i];
     const hasFallbackProvider = i < providers.length - 1;
+    if (
+      i > 0 &&
+      (remainingBeforeDeadline(options.deadlineAt) < DEADLINE_MIN_FALLBACK_MS ||
+        options.signal?.aborted)
+    ) {
+      console.warn(
+        `[EBI LLM] skipping fallback provider=${provider}: remaining deadline < ${DEADLINE_MIN_FALLBACK_MS}ms`,
+      );
+      break;
+    }
     try {
       const out =
         provider === 'gemini'

@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { generateOrLoadCase } from '@/lib/cases/case-engine';
+import {
+  generateOrLoadCase,
+  getCaseGenDeadlineMs,
+} from '@/lib/cases/case-engine';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import type {
   CaseGenDiagnostic,
@@ -145,6 +148,7 @@ export async function POST(req: NextRequest) {
     };
     const engineStartedAt = Date.now();
     const queueMs = engineStartedAt - routeStartedAt;
+    const requestDeadlineAt = routeStartedAt + getCaseGenDeadlineMs(suspectCount);
     const fullCase = await generateOrLoadCase({
       seed,
       category,
@@ -158,6 +162,7 @@ export async function POST(req: NextRequest) {
       diagnostics,
       clientKey,
       telemetry,
+      deadlineAt: requestDeadlineAt,
     });
     if (diagnostics.length > 0) {
       console.info('[EBI CaseGen][diag]', JSON.stringify(diagnostics));

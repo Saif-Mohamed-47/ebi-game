@@ -444,9 +444,9 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
     });
     expect(totalFail.id).not.toBe(first.id);
     expect(totalFail.generationMeta.mode).toBe('offline_fallback');
-    expect(totalFail.generationMeta.attempts).toBe(4);
+    expect(totalFail.generationMeta.attempts).toBe(2);
     expect(totalFail.generationMeta.failureReason).toBe('provider_error');
-    expect(totalFail.generationMeta.fallbackReason).toContain('4 محاولات');
+    expect(totalFail.generationMeta.fallbackReason).toContain('2 محاولات');
     expect(totalFail.forensic).toBeDefined();
     expect(validateCaseForensic(totalFail, { requireForensic: true }).valid).toBe(true);
   });

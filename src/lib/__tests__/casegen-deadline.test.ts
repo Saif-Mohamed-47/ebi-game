@@ -130,4 +130,117 @@ describe('casegen deadline & provider budget', () => {
       true,
     );
   });
+
+  it('aborts and returns fallback/unverified before 31s when fake llmCaller sleeps 30s per attempt with +30s deadlineAt', async () => {
+    vi.useFakeTimers();
+    const t0 = 2_000_000;
+    vi.setSystemTime(t0);
+
+    let callCount = 0;
+    const sleepingCaller: LlmCaller = () => {
+      callCount += 1;
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          resolve({
+            provider: 'gemini',
+            model: 'gemini-test',
+            data: makeValidPayload() as never,
+          });
+        }, 30_000);
+      });
+    };
+
+    const promise = generateOrLoadCase({
+      seed: 'DEADLINE-SLEEP-30S',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 3,
+      bypassCache: true,
+      deadlineAt: t0 + 30_000,
+      llmCaller: sleepingCaller,
+    });
+
+    await vi.advanceTimersByTimeAsync(30_050);
+    const res = await promise;
+    const elapsed = Date.now() - t0;
+
+    expect(elapsed).toBeLessThan(31_000);
+    expect(callCount).toBeLessThanOrEqual(2);
+    expect(res.generationMeta.verifiedByAi).toBe(false);
+    expect(res.id).toBeTruthy();
+  });
+
+  it('skips Groq failover completely when remaining deadline < 5s after Gemini sleeps', async () => {
+    vi.useFakeTimers();
+    const t0 = 3_000_000;
+    vi.setSystemTime(t0);
+    process.env.GEMINI_API_KEY = 'test-gemini';
+    process.env.GROQ_API_KEY = 'test-groq';
+    process.env.LLM_PROVIDER = 'gemini';
+
+    const groqUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => {
+        if (String(url).includes('groq.com')) {
+          groqUrls.push(String(url));
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          const timer = setTimeout(() => {
+            reject(new Error('late'));
+          }, 25_000);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              const err = new Error('The operation was aborted.');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+      }),
+    );
+
+    const callPromise = callLlmJson({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      maxRetries: 0,
+      maxModelFallbacks: 0,
+      deadlineAt: t0 + 20_000,
+    }).catch((err: unknown) => err);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    const err = await callPromise;
+    expect(err).toBeInstanceOf(Error);
+    expect(groqUrls).toHaveLength(0);
+  });
+
+  it('returns immediately from retry loop when deadlineAt has already passed without calling sleepFn', async () => {
+    vi.useFakeTimers();
+    const t0 = 4_000_000;
+    vi.setSystemTime(t0);
+    process.env.GEMINI_API_KEY = 'test-gemini';
+    delete process.env.GROQ_API_KEY;
+    process.env.LLM_PROVIDER = 'gemini';
+
+    const sleepFn = vi.fn(async () => {});
+    const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await expect(
+      callLlmJson({
+        systemPrompt: 'sys',
+        userPrompt: 'usr',
+        maxRetries: 2,
+        maxModelFallbacks: 0,
+        deadlineAt: t0 - 100,
+        sleepFn,
+      }),
+    ).rejects.toThrow(/deadline|timed out/i);
+
+    expect(sleepFn).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

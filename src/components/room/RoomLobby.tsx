@@ -1330,28 +1330,46 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           }
         }
 
-        const res = await fetch('/api/cases/generate', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
-          },
-          body: JSON.stringify({
-            roomCode: room.code,
-            roomToken: activeToken,
-            seed: targetSeed,
-            category: nextSettings.category,
-            egyptianSetting: nextSettings.egyptianSetting,
-            suspectCount: nextSettings.suspectCount,
-            preferredHistoricalCaseId:
-              nextSettings.category === 'real_old' && selectedHistoricalId
-                ? selectedHistoricalId
-                : undefined,
-            excludeCaseIds: usedCaseTemplateIdsRef.current,
-            forceFallback: effectiveFallback,
-            bypassCache: Boolean(options?.bypassCache),
-          }),
-        });
+        const genController = new AbortController();
+        const genTimer = setTimeout(() => genController.abort(), 45_000);
+        let res: Response;
+        try {
+          res = await fetch('/api/cases/generate', {
+            method: 'POST',
+            signal: genController.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+            },
+            body: JSON.stringify({
+              roomCode: room.code,
+              roomToken: activeToken,
+              seed: targetSeed,
+              category: nextSettings.category,
+              egyptianSetting: nextSettings.egyptianSetting,
+              suspectCount: nextSettings.suspectCount,
+              preferredHistoricalCaseId:
+                nextSettings.category === 'real_old' && selectedHistoricalId
+                  ? selectedHistoricalId
+                  : undefined,
+              excludeCaseIds: usedCaseTemplateIdsRef.current,
+              forceFallback: effectiveFallback,
+              bypassCache: Boolean(options?.bypassCache),
+            }),
+          });
+        } catch (fetchErr) {
+          if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+            throw Object.assign(
+              new Error(
+                'توليد القضية خد وقت أطول من 45 ثانية. جرّب تاني، أو كمّل بقضية احتياطية.',
+              ),
+              { code: 'client_timeout' },
+            );
+          }
+          throw fetchErr;
+        } finally {
+          clearTimeout(genTimer);
+        }
 
         const payload = (await res.json().catch(() => null)) as {
           ok?: boolean;

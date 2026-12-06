@@ -110,11 +110,47 @@ interface RawVerifierPayload {
   reasoning?: string;
 }
 
-const MAX_GENERATION_ATTEMPTS = 4;
-const CASE_GEN_DEADLINE_MS = 42_000;
+const MAX_GENERATION_ATTEMPTS = 2;
+/** Strict server-side budget for one `/api/cases/generate` request (Decision 1). */
+export const CASE_GEN_DEADLINE_MS = 38_000;
 const MIN_REMAINING_FOR_CALL_MS = 6_000;
+const MIN_REMAINING_FOR_VERIFIER_MS = 4_000;
 const GENERATOR_TIMEOUT_CAP_MS = 22_000;
 const VERIFIER_TIMEOUT_CAP_MS = 10_000;
+
+/** Absolute generation budget for a given suspect count. */
+export function getCaseGenDeadlineMs(suspectCount: number): number {
+  void suspectCount;
+  return CASE_GEN_DEADLINE_MS;
+}
+
+const DEADLINE_ABORT_MESSAGE = 'casegen request deadline reached (timed out)';
+
+/**
+ * Resolves/rejects with `promise`, but rejects immediately once `signal` aborts.
+ * The same signal is forwarded to the provider so the underlying fetch is really cancelled.
+ */
+function withAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new Error(DEADLINE_ABORT_MESSAGE));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error(DEADLINE_ABORT_MESSAGE));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
 
 const HISTORICAL_VICTIM_LABELS: Record<string, string> = {
   'IN-02': 'ضحية مجهولة الهوية في سيارة فؤاد',
@@ -201,16 +237,22 @@ export async function verifyCaseWithAi(
   candidate: GeneratedCase,
   llmCaller: LlmCaller = callLlmJson,
   timeoutMs: number = VERIFIER_TIMEOUT_CAP_MS,
+  deadline?: { deadlineAt?: number; signal?: AbortSignal },
 ): Promise<CaseVerifierVerdict> {
-  const { data } = await llmCaller<RawVerifierPayload>({
-    systemPrompt: EBI_VERIFIER_SYSTEM_PROMPT,
-    userPrompt: buildVerificationUserPrompt(candidate),
-    temperature: 0,
-    maxTokens: 1600,
-    timeoutMs,
-    maxRetries: 0,
-    maxModelFallbacks: 1,
-  });
+  const { data } = await withAbort(
+    llmCaller<RawVerifierPayload>({
+      systemPrompt: EBI_VERIFIER_SYSTEM_PROMPT,
+      userPrompt: buildVerificationUserPrompt(candidate),
+      temperature: 0,
+      maxTokens: 1600,
+      timeoutMs,
+      maxRetries: 0,
+      maxModelFallbacks: 1,
+      ...(deadline?.deadlineAt !== undefined ? { deadlineAt: deadline.deadlineAt } : {}),
+      ...(deadline?.signal ? { signal: deadline.signal } : {}),
+    }),
+    deadline?.signal,
+  );
 
   const culpritId = data.culpritId?.trim() || null;
   const evidenceClueIds = Array.isArray(data.evidenceClueIds)
@@ -840,6 +882,8 @@ export interface GenerateCaseParams {
   llmCaller?: LlmCaller;
   /** Optional measurement sink (servedFrom + timings). Never affects behavior. */
   telemetry?: CaseGenTelemetry;
+  /** Absolute epoch-ms deadline for the whole request (set by the route at request start). */
+  deadlineAt?: number;
 }
 
 /**
@@ -931,6 +975,12 @@ export async function generateOrLoadCase(
 
     try {
       const histGenStart = Date.now();
+      const histDeadlineAt =
+        params.deadlineAt ?? histGenStart + getCaseGenDeadlineMs(suspectCount);
+      const histRemaining = histDeadlineAt - Date.now();
+      if (histRemaining < MIN_REMAINING_FOR_CALL_MS) {
+        throw new Error(DEADLINE_ABORT_MESSAGE);
+      }
       const { data, provider } = await llmCaller<RawAiCasePayload>({
         systemPrompt: EBI_CASE_SYSTEM_PROMPT,
         userPrompt: buildHistoricalAdaptationPrompt({
@@ -939,6 +989,13 @@ export async function generateOrLoadCase(
           difficulty,
         }),
         temperature: 0.5,
+        timeoutMs: Math.max(
+          1_000,
+          Math.min(GENERATOR_TIMEOUT_CAP_MS, histRemaining - 1_500),
+        ),
+        maxRetries: 0,
+        maxModelFallbacks: 1,
+        deadlineAt: histDeadlineAt,
       });
       if (telemetry) telemetry.generationMs += Date.now() - histGenStart;
 
@@ -1096,10 +1153,18 @@ export async function generateOrLoadCase(
   } | null = null;
   const diagnostics: CaseGenDiagnostic[] = params.diagnostics ?? [];
   const generationStartedAt = Date.now();
-  const deadlineAt = generationStartedAt + CASE_GEN_DEADLINE_MS;
+  const deadlineBudgetMs = getCaseGenDeadlineMs(suspectCount);
+  const deadlineAt = params.deadlineAt ?? generationStartedAt + deadlineBudgetMs;
   const remaining = () => deadlineAt - Date.now();
-  if (telemetry) telemetry.deadlineMs = CASE_GEN_DEADLINE_MS;
+  if (telemetry) telemetry.deadlineMs = deadlineBudgetMs;
+  const deadlineController = new AbortController();
+  const deadlineTimer = setTimeout(
+    () => deadlineController.abort(),
+    Math.max(0, remaining()),
+  );
+  const deadlineSignal = deadlineController.signal;
 
+  try {
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
     const remBeforeGen = remaining();
     if (remBeforeGen < MIN_REMAINING_FOR_CALL_MS) {
@@ -1143,15 +1208,20 @@ export async function generateOrLoadCase(
         Math.min(GENERATOR_TIMEOUT_CAP_MS, remBeforeGen - 1_500),
       );
       const genStart = Date.now();
-      const { data, provider, model } = await llmCaller<RawAiCasePayload>({
-        systemPrompt: EBI_CASE_SYSTEM_PROMPT,
-        userPrompt,
-        temperature: 0.7,
-        maxTokens: suspectCount >= 5 ? 12_288 : 9_728,
-        timeoutMs: genTimeoutMs,
-        maxRetries: 0,
-        maxModelFallbacks: 1,
-      });
+      const { data, provider, model } = await withAbort(
+        llmCaller<RawAiCasePayload>({
+          systemPrompt: EBI_CASE_SYSTEM_PROMPT,
+          userPrompt,
+          temperature: 0.7,
+          maxTokens: suspectCount >= 5 ? 12_288 : 9_728,
+          timeoutMs: genTimeoutMs,
+          maxRetries: 0,
+          maxModelFallbacks: 1,
+          deadlineAt,
+          signal: deadlineSignal,
+        }),
+        deadlineSignal,
+      );
       generationMs = Date.now() - genStart;
       if (telemetry) telemetry.generationMs += generationMs;
       attemptProvider = provider;
@@ -1272,7 +1342,7 @@ export async function generateOrLoadCase(
 
       // Step 2: Independent AI Logic Verification + Pure Acceptance Gate
       const remBeforeVer = remaining();
-      if (remBeforeVer < MIN_REMAINING_FOR_CALL_MS) {
+      if (remBeforeVer < MIN_REMAINING_FOR_VERIFIER_MS) {
         console.warn(
           `[EBI CaseGen] deadline reached before verifier attempt=${attempt} remainingMs=${remBeforeVer}`,
         );
@@ -1283,7 +1353,10 @@ export async function generateOrLoadCase(
         Math.min(VERIFIER_TIMEOUT_CAP_MS, remBeforeVer - 1_500),
       );
       const verStart = Date.now();
-      const verdict = await verifyCaseWithAi(candidate, llmCaller, verTimeoutMs);
+      const verdict = await verifyCaseWithAi(candidate, llmCaller, verTimeoutMs, {
+        deadlineAt,
+        signal: deadlineSignal,
+      });
       verificationMs = Date.now() - verStart;
       if (telemetry) telemetry.verificationMs += verificationMs;
       const acceptance = decideCaseAcceptance({
@@ -1358,6 +1431,9 @@ export async function generateOrLoadCase(
       lastErrorReason = toFriendlyArabicAiError(err);
       retryFeedback = lastErrorReason;
     }
+  }
+  } finally {
+    clearTimeout(deadlineTimer);
   }
 
   const allowUnverifiedFallback =
