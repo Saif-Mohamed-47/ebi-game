@@ -298,6 +298,7 @@ describe('Batch 3: Forensic report validation, sanitization, and forensic_reques
     );
 
     // Duplicate ft1 -> 409
+    // Duplicate request for same test by same player is idempotent (200, no extra charge)
     const dup = await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {
         action: 'forensic_request',
@@ -306,7 +307,16 @@ describe('Batch 3: Forensic report validation, sanitization, and forensic_reques
         testId: 'ft1',
       }),
     );
-    expect(dup.status).toBe(409);
+    expect(dup.status).toBe(200);
+    const dupJson = (await dup.json()) as {
+      ok: boolean;
+      idempotent?: boolean;
+      room?: { interrogation?: { forensicRequests?: unknown[]; questionsUsed?: number } };
+    };
+    expect(dupJson.ok).toBe(true);
+    expect(dupJson.idempotent).toBe(true);
+    expect(dupJson.room?.interrogation?.forensicRequests).toHaveLength(1);
+    expect(dupJson.room?.interrogation?.questionsUsed).toBe(2);
 
     // Second test ft2 -> 200 (cap=2 reached for 5 suspects)
     const req2 = await roomsRoute(

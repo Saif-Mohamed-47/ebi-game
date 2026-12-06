@@ -1738,30 +1738,58 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     const current = roomRef.current;
     if (!current) return;
     const activeToken = roomTokenRef.current;
-    const res = await fetch('/api/rooms', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
-      },
-      body: JSON.stringify({
-        action: 'forensic_request',
-        code: current.code,
-        roomToken: activeToken,
-        testId,
-        caseId: current.activeCase?.id,
-        caseSeal: current.caseSeal,
-      }),
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    let res: Response;
+    try {
+      res = await fetch('/api/rooms', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(activeToken ? { 'x-ebi-room-token': activeToken } : {}),
+        },
+        body: JSON.stringify({
+          action: 'forensic_request',
+          code: current.code,
+          roomToken: activeToken,
+          testId,
+          caseId: current.activeCase?.id,
+          caseSeal: current.caseSeal,
+        }),
+      });
+    } catch (fetchErr) {
+      if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
+        throw Object.assign(new Error('الفحص اتأخر، جرّب تاني.'), {
+          code: 'timeout',
+        });
+      }
+      throw Object.assign(
+        new Error('تعذر الاتصال بالسيرفر لطلب الفحص الشرعي.'),
+        { code: 'network' },
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
     const payload = (await res.json().catch(() => null)) as {
       ok?: boolean;
+      code?: string;
+      messageAr?: string;
       error?: string;
+      requestId?: string;
       serverNow?: number;
       room?: RoomState;
     } | null;
     syncServerClock(payload?.serverNow);
     if (!res.ok || !payload?.ok || !payload.room) {
-      throw new Error(payload?.error || 'تعذر طلب فحص الطب الشرعي.');
+      const errCode = payload?.code || `http_${res.status}`;
+      throw Object.assign(
+        new Error(
+          payload?.messageAr || payload?.error || 'تعذر طلب فحص الطب الشرعي.',
+        ),
+        { code: errCode, requestId: payload?.requestId },
+      );
     }
     handleSyncServerRoom(payload.room);
     const activeProf = profileRef.current;

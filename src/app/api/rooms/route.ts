@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { toPublicForensic } from '@/lib/cases/case-sanitizer';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
@@ -74,8 +75,139 @@ import type {
 } from '@/types/game';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 30;
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+const ROOM_LOCK_TIMEOUT_MS = 8_000;
+
+export type RoomErrorCode =
+  | 'turn_mismatch'
+  | 'phase_changed'
+  | 'not_found'
+  | 'cap_reached'
+  | 'budget_exhausted'
+  | 'rate_limited'
+  | 'internal'
+  | 'unauthorized'
+  | 'bad_request'
+  | 'conflict';
+
+function roomError(
+  status: number,
+  code: RoomErrorCode,
+  messageAr: string,
+  requestId: string,
+  retryable: boolean = false,
+): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      code,
+      error: messageAr,
+      messageAr,
+      requestId,
+      retryable,
+    },
+    { status, headers: NO_STORE_HEADERS },
+  );
+}
+
+function inferRoomErrorCode(status: number, messageAr: string): {
+  code: RoomErrorCode;
+  retryable: boolean;
+} {
+  if (status === 429) return { code: 'rate_limited', retryable: true };
+  if (status === 404) return { code: 'not_found', retryable: false };
+  if (status >= 500) return { code: 'internal', retryable: true };
+  if (status === 403) {
+    if (/دور|الدور/.test(messageAr)) {
+      return { code: 'turn_mismatch', retryable: false };
+    }
+    return { code: 'unauthorized', retryable: false };
+  }
+  if (status === 409) {
+    if (/رصيد/.test(messageAr)) {
+      return { code: 'budget_exhausted', retryable: false };
+    }
+    if (/حد الأقصى|قبل كده|اتطلب/.test(messageAr)) {
+      return { code: 'cap_reached', retryable: false };
+    }
+    return { code: 'conflict', retryable: false };
+  }
+  if (/مرحلة|الطور|استجواب|تصويت|مناقشة/.test(messageAr)) {
+    return { code: 'phase_changed', retryable: false };
+  }
+  return { code: 'bad_request', retryable: false };
+}
+
+async function normalizeRoomErrorResponse(
+  res: NextResponse,
+  requestId: string,
+): Promise<NextResponse> {
+  if (res.status < 400) return res;
+  const body = (await res.clone().json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!body) return res;
+  if (
+    body.ok === false &&
+    typeof body.code === 'string' &&
+    typeof body.messageAr === 'string' &&
+    typeof body.requestId === 'string' &&
+    typeof body.retryable === 'boolean'
+  ) {
+    return res;
+  }
+  const messageAr =
+    typeof body.messageAr === 'string'
+      ? body.messageAr
+      : typeof body.error === 'string'
+        ? body.error
+        : 'حدث خطأ غير متوقع.';
+  const inferred = inferRoomErrorCode(res.status, messageAr);
+  return NextResponse.json(
+    {
+      ...body,
+      ok: false,
+      code: typeof body.code === 'string' ? body.code : inferred.code,
+      error: typeof body.error === 'string' ? body.error : messageAr,
+      messageAr,
+      requestId: typeof body.requestId === 'string' ? body.requestId : requestId,
+      retryable:
+        typeof body.retryable === 'boolean' ? body.retryable : inferred.retryable,
+    },
+    { status: res.status, headers: res.headers },
+  );
+}
+
+async function withLockedRoom(
+  code: string,
+  requestId: string,
+  task: () => Promise<NextResponse>,
+): Promise<NextResponse> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      withRoomLock(code, task),
+      new Promise<NextResponse>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(
+            roomError(
+              503,
+              'internal',
+              'الخادم مشغول حالياً، جرّب تاني.',
+              requestId,
+              true,
+            ),
+          );
+        }, ROOM_LOCK_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const BAD_CODE_WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_BAD_CODE_ATTEMPTS_PER_MIN = 10;
@@ -249,11 +381,16 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
 }
 
 export async function GET(req: NextRequest) {
+  const requestId = crypto.randomUUID();
   try {
-    return withNoStore(await handleGetRooms(req));
+    const res = withNoStore(await handleGetRooms(req));
+    return await normalizeRoomErrorResponse(res, requestId);
   } catch (err) {
     if (isSessionSecretConfigError(err)) {
-      return createMissingSessionSecretResponse();
+      return await normalizeRoomErrorResponse(
+        createMissingSessionSecretResponse(),
+        requestId,
+      );
     }
     throw err;
   }
@@ -331,17 +468,25 @@ interface RoomsPostBody {
 }
 
 export async function POST(req: NextRequest) {
+  const requestId = crypto.randomUUID();
   try {
-    return await handlePostRooms(req);
+    const res = await handlePostRooms(req, requestId);
+    return await normalizeRoomErrorResponse(res, requestId);
   } catch (err) {
     if (isSessionSecretConfigError(err)) {
-      return createMissingSessionSecretResponse();
+      return await normalizeRoomErrorResponse(
+        createMissingSessionSecretResponse(),
+        requestId,
+      );
     }
     throw err;
   }
 }
 
-async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
+async function handlePostRooms(
+  req: NextRequest,
+  requestId: string = crypto.randomUUID(),
+): Promise<NextResponse> {
   const ip = getClientIpKey(req);
   const parsedBody = await parseJsonBodySafe<RoomsPostBody>(req);
   if (!parsedBody.ok) {
@@ -1476,26 +1621,27 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
   if (String(body.action) === 'forensic_request') {
     const verified = verifyRoomSessionToken(presentedToken, code, now);
     if (!verified) {
-      return NextResponse.json(
-        { ok: false, error: 'لازم يكون معاك توكن لاعب صالح لطلب فحص الطب الشرعي.' },
-        { status: 403, headers: NO_STORE_HEADERS },
+      return roomError(
+        403,
+        'unauthorized',
+        'لازم يكون معاك توكن لاعب صالح لطلب فحص الطب الشرعي.',
+        requestId,
       );
     }
 
     const testId = body.testId?.trim();
     if (!testId) {
-      return NextResponse.json(
-        { ok: false, error: 'معرّف الفحص الشرعي مطلوب.' },
-        { status: 400, headers: NO_STORE_HEADERS },
-      );
+      return roomError(400, 'bad_request', 'معرّف الفحص الشرعي مطلوب.', requestId);
     }
 
-    return withRoomLock(code, async () => {
+    return withLockedRoom(code, requestId, async () => {
       const latestEntry = await getStoredRoom(code, now);
       if (!latestEntry) {
-        return NextResponse.json(
-          { ok: false, error: 'الغرفة غير موجودة أو انتهت صلاحيتها.' },
-          { status: 404, headers: NO_STORE_HEADERS },
+        return roomError(
+          404,
+          'not_found',
+          'الغرفة غير موجودة أو انتهت صلاحيتها.',
+          requestId,
         );
       }
 
@@ -1509,9 +1655,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         now,
       );
       if (roomWithPresence.phase !== 'interrogation') {
-        return NextResponse.json(
-          { ok: false, error: 'طلبات الطب الشرعي متاحة أثناء مرحلة الاستجواب فقط.' },
-          { status: 400, headers: NO_STORE_HEADERS },
+        return roomError(
+          400,
+          'phase_changed',
+          'طلبات الطب الشرعي متاحة أثناء مرحلة الاستجواب فقط.',
+          requestId,
         );
       }
 
@@ -1519,24 +1667,43 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
         roomWithPresence.settings.mode === 'single_phone' && verified.isHost;
       const turnPlayer = getCurrentTurnPlayer(roomWithPresence, now);
       if (!turnPlayer) {
-        return NextResponse.json(
-          { ok: false, error: 'لا يوجد محققون في الغرفة.' },
-          { status: 400, headers: NO_STORE_HEADERS },
+        return roomError(
+          400,
+          'bad_request',
+          'لا يوجد محققون في الغرفة.',
+          requestId,
         );
       }
       if (!isSinglePhoneHost && turnPlayer.id !== verified.playerId) {
-        return NextResponse.json(
-          { ok: false, error: `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.` },
-          { status: 403, headers: NO_STORE_HEADERS },
+        return roomError(
+          403,
+          'turn_mismatch',
+          `مش دورك دلوقتي — الدور الحالي عند ${turnPlayer.name}.`,
+          requestId,
         );
       }
 
       const existingRequests = roomWithPresence.interrogation?.forensicRequests ?? [];
-      if (existingRequests.some((r) => r.testId === testId)) {
-        return NextResponse.json(
-          { ok: false, error: 'الفحص ده اتطلب قبل كده.' },
-          { status: 409, headers: NO_STORE_HEADERS },
-        );
+      const existingSameTest = existingRequests.find((r) => r.testId === testId);
+      if (existingSameTest) {
+        const sameRequester =
+          existingSameTest.requestedByPlayerId === turnPlayer.id ||
+          existingSameTest.requestedByPlayerId === verified.playerId;
+        if (sameRequester) {
+          return NextResponse.json(
+            {
+              ok: true,
+              idempotent: true,
+              serverNow: now,
+              room: scrubRoomActiveCaseIfNeeded(
+                roomWithPresence,
+                latestEntry.votingClosed,
+              ),
+            },
+            { headers: NO_STORE_HEADERS },
+          );
+        }
+        return roomError(409, 'cap_reached', 'الفحص ده اتطلب قبل كده.', requestId);
       }
 
       const maxCap = getMaxForensicRequests(
@@ -1544,9 +1711,11 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
           roomWithPresence.settings.suspectCount,
       );
       if (existingRequests.length >= maxCap) {
-        return NextResponse.json(
-          { ok: false, error: `وصلتم للحد الأقصى من فحوصات المعمل (${maxCap}).` },
-          { status: 409, headers: NO_STORE_HEADERS },
+        return roomError(
+          409,
+          'cap_reached',
+          `وصلتم للحد الأقصى من فحوصات المعمل (${maxCap}).`,
+          requestId,
         );
       }
 
@@ -1558,21 +1727,22 @@ async function handlePostRooms(req: NextRequest): Promise<NextResponse> {
       });
       const testObj = fullCase?.forensic?.tests.find((t) => t.id === testId);
       if (!testObj) {
-        return NextResponse.json(
-          { ok: false, error: 'الفحص المطلوب غير موجود في ملف القضية.' },
-          { status: 404, headers: NO_STORE_HEADERS },
+        return roomError(
+          404,
+          'not_found',
+          'الفحص المطلوب غير موجود في ملف القضية.',
+          requestId,
         );
       }
 
       const cost = Math.max(1, testObj.questionCost || 2);
       const budgetStatus = getInterrogationBudgetStatus(roomWithPresence);
       if (budgetStatus.remaining < cost) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: `رصيد الأسئلة المتبقي (${budgetStatus.remaining}) غير كافٍ لتكلفة الفحص (${cost}).`,
-          },
-          { status: 409, headers: NO_STORE_HEADERS },
+        return roomError(
+          409,
+          'budget_exhausted',
+          `رصيد الأسئلة المتبقي (${budgetStatus.remaining}) غير كافٍ لتكلفة الفحص (${cost}).`,
+          requestId,
         );
       }
 

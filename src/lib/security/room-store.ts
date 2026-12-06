@@ -82,7 +82,7 @@ function redisKey(code: string): string {
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs: number = 4500,
+  timeoutMs: number = 2800,
 ): Promise<Response> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);

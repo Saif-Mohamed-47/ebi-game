@@ -16,6 +16,38 @@ interface ForensicPanelProps {
   onRequestTest?: (testId: string) => Promise<void>;
 }
 
+export const FORENSIC_TIMEOUT_MS = 15_000;
+
+export async function runForensicRequestWithTimeout(
+  onRequestTest: (testId: string) => Promise<void>,
+  testId: string,
+  timeoutMs: number = FORENSIC_TIMEOUT_MS,
+): Promise<void> {
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      onRequestTest(testId),
+      new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(
+            Object.assign(new Error('الفحص اتأخر، جرّب تاني.'), {
+              code: 'timeout',
+            }),
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+  }
+}
+
+interface ForensicErrorState {
+  message: string;
+  code: string;
+  testId?: string;
+}
+
 export const ForensicPanel: React.FC<ForensicPanelProps> = ({
   forensic,
   suspectCount,
@@ -27,7 +59,7 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
 }) => {
   const [confirmTestId, setConfirmTestId] = useState<string | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorState, setErrorState] = useState<ForensicErrorState | null>(null);
 
   const maxCap = getMaxForensicRequests(suspectCount);
   const remainingCap = Math.max(0, maxCap - requests.length);
@@ -36,12 +68,21 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
   const handleConfirm = async (testId: string) => {
     if (!onRequestTest || loadingId) return;
     setLoadingId(testId);
-    setErrorMsg('');
+    setErrorState(null);
     try {
-      await onRequestTest(testId);
+      await runForensicRequestWithTimeout(onRequestTest, testId);
       setConfirmTestId(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر طلب الفحص الشرعي.');
+      const errWithCode = err as { code?: string } | null;
+      const code =
+        typeof errWithCode?.code === 'string' && errWithCode.code.trim()
+          ? errWithCode.code.trim()
+          : 'forensic_failed';
+      setErrorState({
+        message: err instanceof Error ? err.message : 'تعذر طلب الفحص الشرعي.',
+        code,
+        testId,
+      });
     } finally {
       setLoadingId(null);
     }
@@ -131,9 +172,27 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
           </span>
         </div>
 
-        {errorMsg && (
-          <div role="alert" className="rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-200">
-            {errorMsg}
+        {errorState && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-200"
+          >
+            <div>
+              <p>{errorState.message}</p>
+              <p className="mt-0.5 font-mono text-[10px] text-red-300/80">
+                code: {errorState.code}
+              </p>
+            </div>
+            {errorState.testId && !readOnly && (
+              <button
+                type="button"
+                disabled={Boolean(loadingId)}
+                onClick={() => void handleConfirm(errorState.testId!)}
+                className="rounded-lg border border-red-400/50 bg-red-500/25 px-2.5 py-1 text-[11px] font-black text-red-100 hover:bg-red-500/35 disabled:opacity-50"
+              >
+                إعادة المحاولة
+              </button>
+            )}
           </div>
         )}
 
