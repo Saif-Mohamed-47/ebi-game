@@ -201,7 +201,8 @@ describe('Batch 3: Forensic report validation, sanitization, and forensic_reques
       llmCaller: stripCaller,
     });
     expect(loaded.generationMeta.mode).toBe('ai_gemini');
-    expect(loaded.forensic).toBeUndefined();
+    expect(loaded.forensic).toBeDefined();
+    expect(validateCaseForensic(loaded).valid).toBe(true);
   });
 
   it('sanitizes forensic secrets in PublicCaseData and restores them in buildRevealPayload', () => {

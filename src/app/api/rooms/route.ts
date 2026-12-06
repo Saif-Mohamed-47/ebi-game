@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { toPublicForensic } from '@/lib/cases/case-sanitizer';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   MAX_ROOM_PLAYERS,
@@ -114,6 +115,8 @@ function scrubRoomActiveCaseIfNeeded(
       incidentSummary: ac.incidentSummary,
       suspectCount: ac.suspectCount,
       difficulty: ac.difficulty,
+      ...(ac.difficultyTag ? { difficultyTag: ac.difficultyTag } : {}),
+      ...(ac.forensic ? { forensic: toPublicForensic(ac.forensic) } : {}),
       suspects: ac.suspects.map((s) => ({
         id: s.id,
         name: s.name,

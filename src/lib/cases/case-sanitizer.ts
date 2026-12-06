@@ -1,5 +1,6 @@
 import type {
   CaseClueReveal,
+  CaseForensic,
   CaseRevealPayload,
   CaseSuspectReveal,
   ClientCaseData,
@@ -7,7 +8,35 @@ import type {
   PublicCaseClue,
   PublicCaseData,
   PublicCaseSuspect,
+  PublicForensicData,
 } from '@/types/cases';
+
+/**
+ * Strips private forensic truth, findingMeta, test results, and decoy flags
+ * so browsers only receive the baseline examiner report and available test menu.
+ */
+export function toPublicForensic(
+  forensic?: CaseForensic | PublicForensicData | null,
+): PublicForensicData | undefined {
+  if (!forensic) return undefined;
+  return {
+    baseline: {
+      examinerName: forensic.baseline.examinerName,
+      causeOfDeath: forensic.baseline.causeOfDeath,
+      timeOfDeath: forensic.baseline.timeOfDeath,
+      injuries: forensic.baseline.injuries,
+      labNotes: forensic.baseline.labNotes,
+      limitations: forensic.baseline.limitations,
+    },
+    tests: forensic.tests.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      titleAr: t.titleAr,
+      descriptionAr: t.descriptionAr,
+      questionCost: t.questionCost,
+    })),
+  };
+}
 
 /**
  * Strips all solution fields, culprit flags, secrets, flaws, contradictions,
@@ -43,27 +72,7 @@ export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
     suspectCount: fullCase.suspectCount,
     difficulty: fullCase.difficulty,
     ...(fullCase.difficultyTag ? { difficultyTag: fullCase.difficultyTag } : {}),
-    ...(fullCase.forensic
-      ? {
-          forensic: {
-            baseline: {
-              examinerName: fullCase.forensic.baseline.examinerName,
-              causeOfDeath: fullCase.forensic.baseline.causeOfDeath,
-              timeOfDeath: fullCase.forensic.baseline.timeOfDeath,
-              injuries: fullCase.forensic.baseline.injuries,
-              labNotes: fullCase.forensic.baseline.labNotes,
-              limitations: fullCase.forensic.baseline.limitations,
-            },
-            tests: fullCase.forensic.tests.map((t) => ({
-              id: t.id,
-              kind: t.kind,
-              titleAr: t.titleAr,
-              descriptionAr: t.descriptionAr,
-              questionCost: t.questionCost,
-            })),
-          },
-        }
-      : {}),
+    ...(fullCase.forensic ? { forensic: toPublicForensic(fullCase.forensic) } : {}),
     suspects,
     clues,
     discussionPrompts: fullCase.discussionPrompts,

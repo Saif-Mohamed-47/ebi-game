@@ -1,5 +1,6 @@
 import { computeDifficultyProfile, clampSuspectCount } from '@/lib/difficulty';
 import { normalizeCaseShape } from '@/lib/cases/case-shape';
+import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import { createSeededRng, generateSeededSuspectAvatar } from '@/lib/cases/case-validator';
 import type {
   CaseClue,
@@ -2772,6 +2773,14 @@ export function buildFallbackCase(params: {
     ),
   };
 
+  const forensic = buildOfflineForensic({
+    suspects,
+    clues: scaledClues,
+    victim: template.victim,
+    title: template.title,
+    solution,
+  });
+
   return normalizeCaseShape({
     id: `${template.id}-${params.seed}`,
     seed: params.seed,
@@ -2788,6 +2797,7 @@ export function buildFallbackCase(params: {
     suspects,
     clues: scaledClues,
     contradictions: contradictions as unknown as GeneratedCase['contradictions'],
+    forensic,
     discussionPrompts,
     solution,
     historicalMeta:

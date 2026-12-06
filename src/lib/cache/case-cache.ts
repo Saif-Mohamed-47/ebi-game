@@ -1,4 +1,5 @@
 import { CASE_SCHEMA_VERSION } from '@/lib/cases/case-shape';
+import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import type { GeneratedCase } from '@/types/cases';
 import type { CaseCategory, EgyptianSetting } from '@/types/game';
 
@@ -32,10 +33,16 @@ export function getCachedCase(key: string, now: number = Date.now()): GeneratedC
   // Refresh LRU order
   caseCache.delete(key);
   caseCache.set(key, entry);
+  const value = entry.value.forensic
+    ? entry.value
+    : {
+        ...entry.value,
+        forensic: buildOfflineForensic(entry.value),
+      };
   return {
-    ...entry.value,
+    ...value,
     generationMeta: {
-      ...entry.value.generationMeta,
+      ...value.generationMeta,
       cached: true,
     },
   };

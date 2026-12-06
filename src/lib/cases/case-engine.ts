@@ -15,11 +15,14 @@ import {
   EBI_VERIFIER_SYSTEM_PROMPT,
 } from '@/lib/cases/case-prompts';
 import { normalizeCaseShape } from '@/lib/cases/case-shape';
+import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import {
   createSeededRng,
   generateSeededSuspectAvatar,
+  repairAiCandidate,
   validateCaseForensic,
   validateGeneratedCaseStructure,
+  validateGeneratedCaseStructureTiered,
 } from '@/lib/cases/case-validator';
 import { clampSuspectCount, computeDifficultyProfile } from '@/lib/difficulty';
 import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
@@ -101,7 +104,7 @@ interface RawVerifierPayload {
   reasoning?: string;
 }
 
-const MAX_GENERATION_ATTEMPTS = 2;
+const MAX_GENERATION_ATTEMPTS = 3;
 
 const HISTORICAL_VICTIM_LABELS: Record<string, string> = {
   'IN-02': 'ضحية مجهولة الهوية في سيارة فؤاد',
@@ -771,6 +774,21 @@ export function adaptHistoricalCaseOffline(params: {
         'الانخداع بالدافع المالي القوي للمشتبه فيهم الأبرياء بدل مقارنة حجة غيابهم مع الشهود والأوقات.',
       trickExplanation: `${params.record.trick_ar} — قضية تاريخية مقفولة من ${params.record.country} (${params.record.year}).`,
     },
+    forensic: buildOfflineForensic({
+      suspects,
+      clues,
+      victim: HISTORICAL_VICTIM_LABELS[params.record.id],
+      title: `ملف أرشيفي (${params.record.year}): ${params.record.category}`,
+      solution: {
+        culpritId: resolvedCulprit.id,
+        culpritName: resolvedCulprit.name,
+        timeline: [],
+        howItWasDone: params.record.resolution_ar,
+        keyCluesUsed: [],
+        commonMistakes: '',
+        trickExplanation: '',
+      },
+    }),
     historicalMeta: {
       sourceCaseId: params.record.id,
       year: params.record.year,
@@ -1025,6 +1043,7 @@ export async function generateOrLoadCase(
 
   let retryFeedback: string | undefined;
   let lastErrorReason = 'تعذّر التحقق المنطقي من القضية المولّدة.';
+  let bestSoftCandidate: GeneratedCase | null = null;
   const generationStartedAt = Date.now();
 
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
@@ -1070,7 +1089,7 @@ export async function generateOrLoadCase(
       const clues = normalizeClues(data.clues);
       const culprit = suspects.find((s) => s.isCulprit);
 
-      const candidate = normalizeCaseShape({
+      const rawCandidate = normalizeCaseShape({
         id: `AI-${params.category.toUpperCase()}-${cleanSeed}`,
         seed: cleanSeed,
         category: params.category,
@@ -1121,27 +1140,43 @@ export async function generateOrLoadCase(
           generatedAt: Date.now(),
         },
       });
+      const candidate = repairAiCandidate(rawCandidate);
 
-      // Step 1: Structural & Safety Validation
-      const structural = validateGeneratedCaseStructure(candidate, suspectCount);
-      if (!structural.valid) {
-        retryFeedback = `أخطاء هيكلية: ${structural.errors.join(' | ')}`;
+      // Step 1: Tiered Structural & Safety Validation + Relaxation Ladder
+      const tiered = validateGeneratedCaseStructureTiered(candidate, suspectCount);
+      if (!tiered.valid) {
+        retryFeedback = `أخطاء هيكلية حرجة: ${tiered.hard.join(' | ')}`;
         console.warn(
-          `[EBI CaseGen] structural rejected category=${params.category} attempt=${attempt}: ${structural.errors.join(' | ')}`,
+          `[EBI CaseGen] hard structural rejected category=${params.category} attempt=${attempt}: ${tiered.hard.join(' | ')}`,
         );
         lastErrorReason = `تعذّر استيفاء التنوع والمنطق المطلوب لـ ${suspectCount} مشتبه فيهم من الذكاء الاصطناعي.`;
         continue;
       }
+      if (tiered.soft.length > 0) {
+        bestSoftCandidate ??= candidate;
+        if (attempt === 1) {
+          retryFeedback = `ملاحظات هيكلية: ${tiered.soft.join(' | ')}`;
+          console.warn(
+            `[EBI CaseGen] soft structural warnings category=${params.category} attempt=1 (retrying): ${tiered.soft.join(' | ')}`,
+          );
+          continue;
+        }
+        console.info(
+          `[EBI CaseGen] relaxing soft structural warnings category=${params.category} attempt=${attempt}: ${tiered.soft.join(' | ')}`,
+        );
+      }
 
-      // Strip invalid forensic instead of failing the whole case
+      // Replace missing or invalid forensic with deterministic offline forensic so every case has a valid report
       if (candidate.forensic) {
         const forensicCheck = validateCaseForensic(candidate);
         if (!forensicCheck.valid) {
           console.warn(
-            `[EBI CaseGen] stripping invalid forensic: ${forensicCheck.errors.join(' | ')}`,
+            `[EBI CaseGen] replacing invalid forensic with offline builder: ${forensicCheck.errors.join(' | ')}`,
           );
-          delete candidate.forensic;
+          candidate.forensic = buildOfflineForensic(candidate);
         }
+      } else {
+        candidate.forensic = buildOfflineForensic(candidate);
       }
 
       // Step 2: Independent AI Logic Verification (Band 6) + Relaxation Ladder
@@ -1151,8 +1186,8 @@ export async function generateOrLoadCase(
         (verification.forensicNarrowsToSingleSuspect ||
           verification.forensicConsistent === false)
       ) {
-        console.warn('[EBI CaseGen] stripping forensic per verifier check');
-        delete candidate.forensic;
+        console.warn('[EBI CaseGen] replacing forensic per verifier check with offline builder');
+        candidate.forensic = buildOfflineForensic(candidate);
       }
       if (!verification.passed) {
         const onlyInterrogationFailure =
@@ -1162,12 +1197,18 @@ export async function generateOrLoadCase(
           verification.innocentEquallyImplicatedIds.length === 0 &&
           (!verification.requiresInterrogation || !verification.contradictionReachable);
 
-        if (attempt === MAX_GENERATION_ATTEMPTS && onlyInterrogationFailure) {
+        if (attempt >= 2 && onlyInterrogationFailure) {
+          console.info(
+            `[EBI CaseGen] salvaging clue_deducible candidate category=${params.category} attempt=${attempt} provider=${provider}`,
+          );
           candidate.difficultyTag = 'clue_deducible';
           candidate.generationMeta.verifiedByAi = true;
           candidate.generationMeta.verifierConclusion = verification.reasoning;
           setCachedCase(cacheKey, candidate);
           return candidate;
+        }
+        if (bestSoftCandidate === candidate) {
+          bestSoftCandidate = null;
         }
 
         retryFeedback = `المراجع المنطقي استنتج الجاني (${verification.predictedCulpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). التناقض=${verification.hasContradiction}، تعدد الجناة=${verification.multiplePossibleCulprits}. السبب: ${verification.reasoning}`;
@@ -1193,6 +1234,18 @@ export async function generateOrLoadCase(
       lastErrorReason = toFriendlyArabicAiError(err);
       retryFeedback = lastErrorReason;
     }
+  }
+
+  if (bestSoftCandidate) {
+    if (!bestSoftCandidate.forensic || !validateCaseForensic(bestSoftCandidate).valid) {
+      bestSoftCandidate.forensic = buildOfflineForensic(bestSoftCandidate);
+    }
+    bestSoftCandidate.difficultyTag = 'clue_deducible';
+    console.info(
+      `[EBI CaseGen] salvaging hard-valid soft candidate after retry exhaustion/budget category=${params.category} suspects=${suspectCount}`,
+    );
+    setCachedCase(cacheKey, bestSoftCandidate);
+    return bestSoftCandidate;
   }
 
   // Fallback gracefully after exhausting generation/verification attempts
