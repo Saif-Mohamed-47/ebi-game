@@ -348,12 +348,59 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     localSnapshotSavedAtRef.current = undefined;
     setSyncState('synced');
     setRoom((prev) => {
+      if (
+        prev &&
+        prev.activeCase?.id &&
+        prev.activeCase.id === serverRoom.activeCase?.id &&
+        prev.interrogation &&
+        serverRoom.interrogation
+      ) {
+        const prevTurn = prev.interrogation.turnIndex ?? 0;
+        const srvTurn = serverRoom.interrogation.turnIndex ?? 0;
+        const prevUsed =
+          prev.interrogation.questionsUsed ?? prev.interrogation.messages.length;
+        const srvUsed =
+          serverRoom.interrogation.questionsUsed ??
+          serverRoom.interrogation.messages.length;
+        if (
+          process.env.NODE_ENV !== 'production' &&
+          (srvTurn < prevTurn ||
+            srvUsed < prevUsed ||
+            serverRoom.interrogation.messages.length <
+              prev.interrogation.messages.length)
+        ) {
+          console.warn('[EBI applyServerRoomState] server interrogation behind local', {
+            prevTurn,
+            srvTurn,
+            prevUsed,
+            srvUsed,
+            prevMessages: prev.interrogation.messages.length,
+            srvMessages: serverRoom.interrogation.messages.length,
+          });
+        }
+      }
       const merged = prev
         ? mergeServerSnapshot(prev, serverRoom, {
             localSavedAt: savedAt,
             now: nowEst,
           })
         : serverRoom;
+      if (
+        merged.activeCase?.id &&
+        merged.activeCase.id === serverRoom.activeCase?.id &&
+        merged.interrogation &&
+        ((merged.interrogation.turnIndex ?? 0) >
+          (serverRoom.interrogation?.turnIndex ?? 0) ||
+          (merged.interrogation.questionsUsed ??
+            merged.interrogation.messages.length) >
+            (serverRoom.interrogation?.questionsUsed ??
+              serverRoom.interrogation?.messages.length ??
+              0) ||
+          merged.interrogation.messages.length >
+            (serverRoom.interrogation?.messages.length ?? 0))
+      ) {
+        syncPendingRef.current = true;
+      }
       roomRef.current = merged;
       saveRoomSnapshotLocal(merged);
       return merged;

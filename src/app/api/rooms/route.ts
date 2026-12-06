@@ -19,7 +19,6 @@ import {
   isPlayerAbsent,
   mergeInterrogationProgress,
   mergeInvestigationProgress,
-  mergeTheoriesById,
   recordForensicRequestInRoom,
   recordInterrogationExchange,
   recordPlayerPresence,
@@ -70,7 +69,6 @@ import {
 import type {
   AvatarConfig,
   AvatarExpression,
-  InterrogationMessage,
   InterrogationReplyMode,
   InterrogationState,
   Player,
@@ -1028,13 +1026,14 @@ async function handlePostRooms(
           freshExisting.activeCase?.id &&
           incoming.activeCase?.id &&
           freshExisting.activeCase.id === incoming.activeCase.id;
-        const mergedTheories =
+        const mergedInvestigation =
           sameCase && incoming.phase !== 'lobby'
-            ? mergeTheoriesById(
-                freshExisting.investigation?.theories ?? [],
-                incoming.investigation?.theories ?? [],
+            ? mergeInvestigationProgress(
+                freshExisting.investigation,
+                incoming.investigation,
               )
-            : incoming.investigation?.theories ?? [];
+            : incoming.investigation;
+        const mergedTheories = mergedInvestigation?.theories ?? [];
 
         let mergedInterrogation: InterrogationState | null | undefined =
           incoming.interrogation ?? freshExisting.interrogation;
@@ -1044,31 +1043,18 @@ async function handlePostRooms(
           freshExisting.interrogation &&
           incoming.interrogation
         ) {
-          const serverInt = freshExisting.interrogation;
-          const incInt = incoming.interrogation;
           const lockedOrder =
-            serverInt.turnOrder && serverInt.turnOrder.length > 0
-              ? serverInt.turnOrder
-              : incInt.turnOrder ?? [];
-          const msgMap = new Map<string, InterrogationMessage>();
-          for (const m of [...serverInt.messages, ...incInt.messages]) {
-            if (m?.id) msgMap.set(m.id, m);
-          }
-          const mergedMessages = Array.from(msgMap.values()).sort(
-            (a, b) => a.turnNumber - b.turnNumber || a.createdAt - b.createdAt,
+            freshExisting.interrogation.turnOrder &&
+            freshExisting.interrogation.turnOrder.length > 0
+              ? freshExisting.interrogation.turnOrder
+              : incoming.interrogation.turnOrder ?? [];
+          const mergedInt = mergeInterrogationProgress(
+            freshExisting.interrogation,
+            incoming.interrogation,
           );
-          const serverAhead =
-            (serverInt.turnIndex ?? 0) >= (incInt.turnIndex ?? 0);
-          mergedInterrogation = {
-            ...(serverAhead ? serverInt : incInt),
-            turnOrder: lockedOrder,
-            turnIndex: Math.max(serverInt.turnIndex ?? 0, incInt.turnIndex ?? 0),
-            roundNumber: Math.max(
-              serverInt.roundNumber ?? 1,
-              incInt.roundNumber ?? 1,
-            ),
-            messages: mergedMessages,
-          };
+          mergedInterrogation = mergedInt
+            ? { ...mergedInt, turnOrder: lockedOrder }
+            : null;
         }
 
         const incomingUpdatedAt =

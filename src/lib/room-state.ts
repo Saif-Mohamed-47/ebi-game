@@ -1725,7 +1725,14 @@ export function mergeServerSnapshot(
     return {
       ...server,
       phase: safePhase,
-      interrogation: normalizeInterrogationAutoSkip(server.interrogation) ?? null,
+      interrogation: mergeInterrogationProgress(
+        local.interrogation,
+        server.interrogation,
+      ),
+      investigation: mergeInvestigationProgress(
+        local.investigation,
+        server.investigation,
+      ),
       presence: mergedPresence,
     };
   }
