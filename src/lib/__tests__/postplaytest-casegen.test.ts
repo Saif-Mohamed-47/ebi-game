@@ -344,7 +344,10 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
             evidenceClueIds: ['c5'],
             logicalHoles:
               verCalls === 1
-                ? [{ where: 'timeline', what: 'محتاج توضيح إضافي.' }]
+                ? [
+                    { where: 'timeline', what: 'محتاج توضيح إضافي.' },
+                    { where: 'c5', what: 'ثغرة في الدليل الحاسم.' },
+                  ]
                 : [],
             invalidContradictionIds: [],
             equallyImplicatedInnocentIds: [],

@@ -1587,6 +1587,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               excludeCaseIds: usedCaseTemplateIdsRef.current,
               forceFallback: effectiveFallback,
               bypassCache: Boolean(options?.bypassCache),
+              mode: nextSettings.mode,
             }),
           });
         } catch (fetchErr) {

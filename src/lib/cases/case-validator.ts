@@ -322,6 +322,61 @@ export function collectStructuredFieldErrors(
 }
 
 /**
+ * Pads a case missing exactly 1 suspect with a unique innocent decoy suspect.
+ * Never alters culprit, clues, contradictions, or solution. Returns null if delta !== 1.
+ */
+export function padMissingSuspect(
+  candidate: GeneratedCase,
+  targetSuspectCount: number,
+): GeneratedCase | null {
+  if (candidate.suspects.length !== targetSuspectCount - 1) {
+    return null;
+  }
+  const usedIds = new Set(candidate.suspects.map((s) => s.id));
+  let idx = targetSuspectCount;
+  let nextId = `s${idx}`;
+  while (usedIds.has(nextId)) {
+    idx += 1;
+    nextId = `s${idx}`;
+  }
+  const usedNames = new Set(
+    candidate.suspects.map((s) => s.name?.trim()).filter(Boolean),
+  );
+  const name = generateUniqueEgyptianName(
+    `${candidate.seed}:pad:${nextId}`,
+    usedNames,
+  );
+  const usedMotives = new Set(candidate.suspects.map((s) => s.motive?.trim()));
+  const usedPers = new Set(candidate.suspects.map((s) => s.personality?.trim()));
+  const motive =
+    FALLBACK_MOTIVES.find((m) => !usedMotives.has(m)) ??
+    `حساسية قديمة في العمل (${nextId})`;
+  const personality =
+    FALLBACK_PERSONALITIES.find((p) => !usedPers.has(p)) ??
+    `متحفظ وملاحظ للتفاصيل (${nextId})`;
+  const baseAvatar = candidate.suspects[0]?.avatar ?? randomizeAvatar();
+
+  const decoySuspect = {
+    id: nextId,
+    name,
+    role: 'شاهد حاضر في المكان وقت الواقعة',
+    personality,
+    alibi: 'كان في الممر الجانبي يراجع جدول التسليمات وقت الحادث.',
+    motive,
+    secret: 'تأخر عن موعده وحاول إخفاء ذلك حتى لا يُشتبه به.',
+    isCulprit: false,
+    telltaleFlaw: 'توتر بسيط عند سؤاله عن توقيت وصوله.',
+    avatar: { ...baseAvatar },
+  };
+
+  return {
+    ...candidate,
+    suspectCount: targetSuspectCount,
+    suspects: [...candidate.suspects, decoySuspect],
+  };
+}
+
+/**
  * Repairs minor structural omissions in an AI-generated case candidate
  * (corrupted mixed/foreign text, duplicate/missing motives & personalities,
  * missing red-herring/decisive flags, missing keyClueId, or missing culprit

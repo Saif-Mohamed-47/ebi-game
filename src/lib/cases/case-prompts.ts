@@ -305,16 +305,42 @@ export function buildTargetedRepairPrompt(params: {
   errorsSummary: string;
   suspectCount: number;
 }): string {
-  const snapshot = JSON.stringify(params.previousPayload);
-  const clipped = snapshot.length > 9000 ? snapshot.slice(0, 9000) : snapshot;
+  const raw = (params.previousPayload ?? {}) as Record<string, unknown>;
+  const compactSuspects = Array.isArray(raw.suspects)
+    ? raw.suspects.map((s: Record<string, unknown>) => ({
+        id: s.id,
+        name: s.name,
+        isCulprit: s.isCulprit,
+        role: s.role,
+      }))
+    : [];
+  const compactClues = Array.isArray(raw.clues)
+    ? raw.clues.map((c: Record<string, unknown>) => ({
+        id: c.id,
+        round: c.round,
+        title: c.title,
+        isRedHerring: c.isRedHerring,
+        decisive: c.decisive,
+      }))
+    : [];
+  const compactSnapshot = JSON.stringify({
+    title: raw.title,
+    victim: raw.victim,
+    settingLabel: raw.settingLabel,
+    keyClueId: raw.keyClueId,
+    suspects: compactSuspects,
+    clues: compactClues,
+    contradictions: raw.contradictions,
+    solution: raw.solution,
+  });
   return `أصلح القضية التالية فقط بناءً على الأخطاء المحددة — حافظ على نفس الأشخاص والأحداث السليمة وأصلح الحقول المكسورة فقط:
 ${ARABIC_TEXT_CONSTRAINTS}
 عدد المشتبهين المطلوب: ${params.suspectCount} (واحد فقط isCulprit: true).
 الأخطاء المطلوب إصلاحها:
 ${params.errorsSummary}
 
-المسودة السابقة (JSON):
-${clipped}
+ملخص المسودة السابقة (JSON):
+${compactSnapshot.slice(0, 4500)}
 
 أعد نفس بنية JSON الكاملة بعد الإصلاح فقط.`;
 }

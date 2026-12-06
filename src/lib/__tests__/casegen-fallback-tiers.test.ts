@@ -262,7 +262,10 @@ describe('casegen fallback tiers', () => {
           data: {
             culpritId: 's1',
             evidenceClueIds: ['c5'],
-            logicalHoles: [{ where: 'c2 vs c3', what: 'تناقض في المكان' }],
+            logicalHoles: [
+              { where: 'c2 vs c3', what: 'تناقض في المكان' },
+              { where: 'c5', what: 'ثغرة في الدليل الحاسم' },
+            ],
             invalidContradictionIds: [],
             equallyImplicatedInnocentIds: [],
             requiresInterrogation: true,

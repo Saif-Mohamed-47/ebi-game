@@ -55,11 +55,32 @@ export function decideCaseAcceptance(
     hardFailures.push('wrong_culprit');
   }
 
-  if (verdict.logicalHoles.length > 0) {
+  if (verdict.logicalHoles.length >= 2) {
     hardFailures.push('logical_hole');
+  } else if (verdict.logicalHoles.length === 1) {
+    const hole = verdict.logicalHoles[0]!;
+    const holeText = `${hole.where} ${hole.what}`.toLowerCase();
+    const keyClueIdLower = (candidate.keyClueId ?? '').trim().toLowerCase();
+    const culpritIdLower = candidate.solution.culpritId.trim().toLowerCase();
+    const culpritTokens = candidate.solution.culpritName
+      .split(/\s+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 3);
+    const touchesCore =
+      (keyClueIdLower && holeText.includes(keyClueIdLower)) ||
+      (culpritIdLower && holeText.includes(culpritIdLower)) ||
+      culpritTokens.some((tok) => holeText.includes(tok));
+    if (touchesCore) {
+      hardFailures.push('logical_hole');
+    } else {
+      softWarnings.push('single_minor_hole');
+    }
   }
+
   if (verdict.invalidContradictionIds.length > 0) {
-    hardFailures.push('invalid_contradiction');
+    softWarnings.push(
+      `dropped_contradictions:${verdict.invalidContradictionIds.length}`,
+    );
   }
 
   if (verdict.equallyImplicatedInnocentIds.length > 0) {

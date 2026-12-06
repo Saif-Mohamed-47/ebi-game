@@ -80,8 +80,8 @@ describe('casegen deadline & provider budget', () => {
     });
 
     expect(callIdx).toBe(2);
-    expect(timeouts[0]).toBe(22_000);
-    expect(timeouts[1]).toBe(10_000);
+    expect(timeouts[0]).toBe(18_000);
+    expect(timeouts[1]).toBe(8_000);
     expect(res.generationMeta.mode).toBe('ai_gemini');
     expect(res.generationMeta.verifiedByAi).toBe(false);
   });

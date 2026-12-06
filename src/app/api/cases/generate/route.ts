@@ -4,6 +4,10 @@ import {
   generateOrLoadCase,
   getCaseGenDeadlineMs,
 } from '@/lib/cases/case-engine';
+import {
+  recordCaseGenOutcome,
+  resolveCaseGenModeKey,
+} from '@/lib/cases/casegen-tally';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import type {
   CaseGenDiagnostic,
@@ -48,6 +52,8 @@ const VALID_SETTINGS = new Set<EgyptianSetting>([
   'wust_elbalad',
 ]);
 
+const VALID_MODES = new Set(['online', 'single_phone', 'duel']);
+
 export async function POST(req: NextRequest) {
   const routeStartedAt = Date.now();
   const clientKey = getClientIpKey(req);
@@ -64,6 +70,7 @@ export async function POST(req: NextRequest) {
       excludeCaseIds?: string[];
       forceFallback?: boolean;
       bypassCache?: boolean;
+      mode?: string;
     }>(req);
     if (!parsedBody.ok) {
       return parsedBody.response;
@@ -177,8 +184,16 @@ export async function POST(req: NextRequest) {
     const caseSeal = sealCaseForServer(fullCase, roomCode);
     const publicCase = sanitizeCaseForClient(fullCase);
 
+    const roomMode =
+      typeof body.mode === 'string' && VALID_MODES.has(body.mode)
+        ? body.mode
+        : undefined;
+    const modeKey = resolveCaseGenModeKey({ mode: roomMode, suspectCount });
+
     const serverMeta: CaseServerMeta = {
       servedFrom: telemetry.servedFrom ?? 'fallback',
+      ...(telemetry.cachedCaseKind ? { cachedCaseKind: telemetry.cachedCaseKind } : {}),
+      ...(telemetry.quotaHard ? { quotaHard: true } : {}),
       requestId,
       serverTimings: {
         queueMs,
@@ -193,6 +208,29 @@ export async function POST(req: NextRequest) {
         : {}),
       ...(telemetry.attemptKinds ? { attemptKinds: telemetry.attemptKinds } : {}),
     };
+    const lastKind =
+      telemetry.attemptKinds && telemetry.attemptKinds.length > 0
+        ? telemetry.attemptKinds[telemetry.attemptKinds.length - 1]!.kind
+        : undefined;
+    const failureTag =
+      serverMeta.servedFrom === 'fallback'
+        ? lastKind && lastKind !== 'ok'
+          ? lastKind
+          : fullCase.generationMeta.failureReason ?? 'fallback'
+        : undefined;
+    recordCaseGenOutcome({
+      modeKey,
+      servedFrom: serverMeta.servedFrom,
+      cachedCaseKind: serverMeta.cachedCaseKind,
+      quotaHard: serverMeta.quotaHard,
+      totalMs: serverMeta.serverTimings.totalMs,
+      attempts: fullCase.generationMeta.attempts,
+      failure: failureTag,
+      outputChars: diagnostics[diagnostics.length - 1]?.outputChars,
+    });
+    console.info(
+      `[EBI CaseGen][tally] key=${modeKey} servedFrom=${serverMeta.servedFrom} totalMs=${serverMeta.serverTimings.totalMs} attempts=${fullCase.generationMeta.attempts} failure=${failureTag ?? 'none'}`,
+    );
     console.info('[EBI CaseGen][served]', JSON.stringify(serverMeta));
 
     return NextResponse.json({

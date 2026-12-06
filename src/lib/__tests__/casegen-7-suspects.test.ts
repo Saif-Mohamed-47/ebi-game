@@ -62,8 +62,8 @@ describe('7-suspects case generation path', () => {
   });
 
   it('allocates +5s deadline for 7 suspects and returns a valid 7-suspect case within budget', async () => {
-    expect(getCaseGenDeadlineMs(5)).toBe(CASE_GEN_DEADLINE_MS);
-    expect(getCaseGenDeadlineMs(7)).toBe(CASE_GEN_DEADLINE_MS + 5_000);
+    expect(getCaseGenDeadlineMs(5)).toBe(38_000);
+    expect(getCaseGenDeadlineMs(7)).toBe(42_000);
 
     const payload = make7SuspectPayload();
     const culpritId = payload.solution.culpritId;
@@ -112,7 +112,7 @@ describe('7-suspects case generation path', () => {
       telemetry,
     });
 
-    expect(telemetry.deadlineMs).toBe(43_000);
+    expect(telemetry.deadlineMs).toBe(42_000);
     expect(timeouts[0]).toBe(26_000);
     expect(res.suspects).toHaveLength(7);
     expect(res.generationMeta.verifiedByAi).toBe(true);
@@ -124,7 +124,7 @@ describe('7-suspects case generation path', () => {
     const culpritId = payload.solution.culpritId;
     let genCalls = 0;
     let secondPrompt = '';
-    let maxTokensSeen = 0;
+    const maxTokensSeen: number[] = [];
 
     const caller: LlmCaller = async <T,>(opts: LlmJsonCallOptions) => {
       if (opts.systemPrompt === EBI_VERIFIER_SYSTEM_PROMPT) {
@@ -145,7 +145,7 @@ describe('7-suspects case generation path', () => {
         };
       }
       genCalls += 1;
-      maxTokensSeen = opts.maxTokens ?? 0;
+      maxTokensSeen.push(opts.maxTokens ?? 0);
       if (genCalls === 1) {
         opts.diagnosticsOut?.push({
           provider: 'gemini',
@@ -186,7 +186,7 @@ describe('7-suspects case generation path', () => {
       diagnostics,
     });
 
-    expect(maxTokensSeen).toBe(16_384);
+    expect(maxTokensSeen).toEqual([16_384, 24_576]);
     expect(genCalls).toBe(2);
     expect(res.suspects).toHaveLength(7);
     expect(res.generationMeta.verifiedByAi).toBe(true);

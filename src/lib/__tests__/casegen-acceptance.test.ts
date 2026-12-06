@@ -71,26 +71,49 @@ describe('decideCaseAcceptance', () => {
     expect(res.hardFailures).toContain('wrong_culprit');
   });
 
-  it('rejects on a logical hole', () => {
-    const res = decideCaseAcceptance({
+  it('accepts a single minor logical hole with softWarning, and rejects >= 2 holes or a core hole touching keyClueId/culprit', () => {
+    const minor = decideCaseAcceptance({
       verdict: makeBaseVerdict({
-        logicalHoles: [{ where: 'c2 vs c4', what: 'تعارض زمني مستحيل' }],
+        logicalHoles: [{ where: 'c2 vs c4', what: 'تفصيلة جانبية غير متسقة' }],
       }),
       candidate: baseCandidate,
       attempt: 1,
     });
-    expect(res.accepted).toBe(false);
-    expect(res.hardFailures).toContain('logical_hole');
+    expect(minor.accepted).toBe(true);
+    expect(minor.softWarnings).toContain('single_minor_hole');
+
+    const twoHoles = decideCaseAcceptance({
+      verdict: makeBaseVerdict({
+        logicalHoles: [
+          { where: 'c2 vs c4', what: 'تعارض زمني' },
+          { where: 'c1 vs c3', what: 'ثغرة تانية' },
+        ],
+      }),
+      candidate: baseCandidate,
+      attempt: 1,
+    });
+    expect(twoHoles.accepted).toBe(false);
+    expect(twoHoles.hardFailures).toContain('logical_hole');
+
+    const coreHole = decideCaseAcceptance({
+      verdict: makeBaseVerdict({
+        logicalHoles: [{ where: 'c5', what: 'الدليل الحاسم متناقض' }],
+      }),
+      candidate: baseCandidate,
+      attempt: 1,
+    });
+    expect(coreHole.accepted).toBe(false);
+    expect(coreHole.hardFailures).toContain('logical_hole');
   });
 
-  it('rejects on an invalid designed contradiction', () => {
+  it('salvages invalidContradictionIds with dropped_contradictions softWarning', () => {
     const res = decideCaseAcceptance({
       verdict: makeBaseVerdict({ invalidContradictionIds: ['con-1'] }),
       candidate: baseCandidate,
       attempt: 1,
     });
-    expect(res.accepted).toBe(false);
-    expect(res.hardFailures).toContain('invalid_contradiction');
+    expect(res.accepted).toBe(true);
+    expect(res.softWarnings).toContain('dropped_contradictions:1');
   });
 
   it('rejects when the verifier finds no unique culprit (ambiguous_case)', () => {

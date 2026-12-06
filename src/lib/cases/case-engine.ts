@@ -24,9 +24,14 @@ import {
 import { normalizeCaseShape } from '@/lib/cases/case-shape';
 import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import {
+  canStartSecondAttempt,
+  planCaseGenBudget,
+} from '@/lib/cases/case-budget';
+import {
   collectStructuredFieldErrors,
   createSeededRng,
   generateSeededSuspectAvatar,
+  padMissingSuspect,
   repairAiCandidate,
   validateCaseForensic,
   validateGeneratedCaseStructure,
@@ -119,7 +124,6 @@ const MAX_INFRA_RETRIES = 2;
 /** Strict server-side budget for one `/api/cases/generate` request (Decision 1). */
 export const CASE_GEN_DEADLINE_MS = 38_000;
 const MIN_REMAINING_FOR_CALL_MS = 6_000;
-const MIN_REMAINING_FOR_VERIFIER_MS = 4_000;
 const GENERATOR_TIMEOUT_CAP_MS = 22_000;
 const VERIFIER_TIMEOUT_CAP_MS = 10_000;
 
@@ -138,9 +142,9 @@ function classifyProviderErrorKind(
   return 'network_error';
 }
 
-/** Absolute generation budget for a given suspect count (+5s for 7 suspects per Decision 3). */
+/** Absolute generation budget for a given suspect count via `planCaseGenBudget`. */
 export function getCaseGenDeadlineMs(suspectCount: number): number {
-  return suspectCount >= 7 ? CASE_GEN_DEADLINE_MS + 5_000 : CASE_GEN_DEADLINE_MS;
+  return planCaseGenBudget(suspectCount).deadlineMs;
 }
 
 const DEADLINE_ABORT_MESSAGE = 'casegen request deadline reached (timed out)';
@@ -931,14 +935,31 @@ export async function generateOrLoadCase(
     preferredHistoricalCaseId: params.preferredHistoricalCaseId,
   });
 
+  const fallbackCacheKey = `${cacheKey}::fallback`;
+
   const telemetry = params.telemetry;
   if (!params.bypassCache && !params.forceFallback) {
     const cacheStart = Date.now();
     const cached = await getSharedCachedCase(cacheKey, params.excludeCaseIds);
-    if (telemetry) telemetry.cacheMs += Date.now() - cacheStart;
     if (cached) {
-      if (telemetry) telemetry.servedFrom = 'cache';
+      if (telemetry) {
+        telemetry.cacheMs += Date.now() - cacheStart;
+        telemetry.servedFrom = 'cache';
+        telemetry.cachedCaseKind =
+          cached.generationMeta.mode === 'offline_fallback'
+            ? 'fallback'
+            : 'generated';
+      }
       return ensureForensic(cached);
+    }
+    const cachedFb = await getSharedCachedCase(fallbackCacheKey, params.excludeCaseIds);
+    if (telemetry) telemetry.cacheMs += Date.now() - cacheStart;
+    if (cachedFb) {
+      if (telemetry) {
+        telemetry.servedFrom = 'fallback';
+        telemetry.cachedCaseKind = 'fallback';
+      }
+      return ensureForensic(cachedFb);
     }
   }
   if (telemetry) telemetry.servedFrom = 'fallback';
@@ -1181,7 +1202,8 @@ export async function generateOrLoadCase(
   } | null = null;
   const diagnostics: CaseGenDiagnostic[] = params.diagnostics ?? [];
   const generationStartedAt = Date.now();
-  const deadlineBudgetMs = getCaseGenDeadlineMs(suspectCount);
+  const budget = planCaseGenBudget(suspectCount);
+  const deadlineBudgetMs = budget.deadlineMs;
   const deadlineAt = params.deadlineAt ?? generationStartedAt + deadlineBudgetMs;
   const remaining = () => deadlineAt - Date.now();
   if (telemetry) telemetry.deadlineMs = deadlineBudgetMs;
@@ -1194,9 +1216,17 @@ export async function generateOrLoadCase(
 
   try {
   let contentAttempt = 1;
+  let isTruncationRetry = false;
   while (contentAttempt <= MAX_GENERATION_ATTEMPTS) {
     const attempt = contentAttempt;
     const remBeforeGen = remaining();
+    if (attempt >= 2 && !isTruncationRetry && !canStartSecondAttempt(remBeforeGen, budget)) {
+      console.warn(
+        `[EBI CaseGen] skipping attempt=${attempt} remainingMs=${remBeforeGen} (insufficient for repair+verifier)`,
+      );
+      attemptKinds.push({ attempt, kind: 'skipped_no_verifier_time' });
+      break;
+    }
     if (remBeforeGen < MIN_REMAINING_FOR_CALL_MS) {
       console.warn(
         `[EBI CaseGen] deadline reached before generator attempt=${attempt} remainingMs=${remBeforeGen}`,
@@ -1213,11 +1243,10 @@ export async function generateOrLoadCase(
     const llmDiags: AiAttemptDiagnostic[] = [];
     try {
       const isTargetedRepair: boolean =
-        attempt === 2 && lastRawPayload !== null && lastErrorsSummary.length > 0;
-      const baseMaxTokens =
-        suspectCount >= 7 ? 16_384 : suspectCount >= 5 ? 11_264 : 9_728;
-      const genMaxTokens = isTargetedRepair
-        ? Math.max(2_048, Math.floor(baseMaxTokens / 2))
+        attempt === 2 && !isTruncationRetry && lastRawPayload !== null && lastErrorsSummary.length > 0;
+      const baseMaxTokens = suspectCount >= 5 ? 16_384 : 9_728;
+      const genMaxTokens = isTruncationRetry
+        ? Math.min(24_576, Math.round(baseMaxTokens * 1.5))
         : baseMaxTokens;
       const userPrompt: string = isTargetedRepair
         ? buildTargetedRepairPrompt({
@@ -1245,11 +1274,7 @@ export async function generateOrLoadCase(
               retryFeedback,
             });
 
-      const attemptCapMs = isTargetedRepair
-        ? 10_000
-        : suspectCount >= 7
-          ? 26_000
-          : GENERATOR_TIMEOUT_CAP_MS;
+      const attemptCapMs = isTargetedRepair ? budget.repairCapMs : budget.genCapMs;
       const genTimeoutMs = Math.max(
         1_000,
         Math.min(attemptCapMs, remBeforeGen - 1_500),
@@ -1335,7 +1360,13 @@ export async function generateOrLoadCase(
           generatedAt: Date.now(),
         },
       });
-      const candidate = repairAiCandidate(rawCandidate);
+      let candidate = repairAiCandidate(rawCandidate);
+      if (candidate.suspects.length === suspectCount - 1) {
+        const padded = padMissingSuspect(candidate, suspectCount);
+        if (padded) {
+          candidate = padded;
+        }
+      }
 
       // Step 1: Tiered Structural & Safety Validation (proceed directly to verifier on soft warnings)
       const tiered = validateGeneratedCaseStructureTiered(candidate, suspectCount);
@@ -1400,7 +1431,7 @@ export async function generateOrLoadCase(
 
       // Step 2: Independent AI Logic Verification + Pure Acceptance Gate
       const remBeforeVer = remaining();
-      if (remBeforeVer < MIN_REMAINING_FOR_VERIFIER_MS) {
+      if (remBeforeVer < budget.minVerifierMs) {
         console.warn(
           `[EBI CaseGen] deadline reached before verifier attempt=${attempt} remainingMs=${remBeforeVer}`,
         );
@@ -1408,7 +1439,7 @@ export async function generateOrLoadCase(
       }
       const verTimeoutMs = Math.max(
         1_000,
-        Math.min(VERIFIER_TIMEOUT_CAP_MS, remBeforeVer - 1_500),
+        Math.min(budget.verifierCapMs, remBeforeVer - 1_500),
       );
       const verStart = Date.now();
       const verdict = await verifyCaseWithAi(candidate, llmCaller, verTimeoutMs, {
@@ -1444,6 +1475,21 @@ export async function generateOrLoadCase(
         console.warn('[EBI CaseGen] replacing forensic per verifier check with offline builder');
         candidate.forensic = buildOfflineForensic(candidate);
       }
+      if (acceptance.accepted && verdict.invalidContradictionIds.length > 0) {
+        const dropIds = new Set(verdict.invalidContradictionIds);
+        candidate = {
+          ...candidate,
+          contradictions: candidate.contradictions.filter(
+            (c) => typeof c === 'string' || !dropIds.has(c.id),
+          ),
+        };
+        const recheck = validateGeneratedCaseStructureTiered(candidate, suspectCount);
+        if (!recheck.valid) {
+          acceptance.accepted = false;
+          acceptance.hardFailures.push('invalid_contradiction');
+        }
+      }
+
       if (!acceptance.accepted) {
         const primaryFailureCode = acceptance.hardFailures[0] ?? 'verifier';
         if (bestCandidate && bestCandidate.candidate === candidate) {
@@ -1508,9 +1554,18 @@ export async function generateOrLoadCase(
         `[EBI CaseGen] attempt=${attempt} infraRetry=${infraRetries} durationMs=${Date.now() - attemptStart} provider=${lastDiag?.provider ?? attemptProvider} verdict=${classifiedCode} reason=${rawErr}`,
       );
       lastErrorReason = toFriendlyArabicAiError(err);
+      if (lastDiag?.quotaHard && telemetry) {
+        telemetry.quotaHard = true;
+      }
       if (failureKind === 'truncated_output') {
+        if (isTruncationRetry) {
+          break;
+        }
+        isTruncationRetry = true;
         retryFeedback =
-          'المخرجات اتقطعت عند الحد الأقصى (truncated_output). اختصر حقول المشتبهين والأدلة لـ 8-12 كلمة لكل حقل.';
+          'المخرجات اتقطعت عند الحد الأقصى (truncated_output). اختصر كل حقل لـ 8-12 كلمة فقط.';
+      } else {
+        isTruncationRetry = false;
       }
       if (infraRetries >= MAX_INFRA_RETRIES) {
         break;
@@ -1570,6 +1625,6 @@ export async function generateOrLoadCase(
   });
   fallback.generationMeta.attempts = finalAttemptsUsed;
   fallback.generationMeta.failureReason = lastFailureCode;
-  await setSharedCachedCase(cacheKey, fallback);
+  await setSharedCachedCase(fallbackCacheKey, fallback, 120);
   return fallback;
 }

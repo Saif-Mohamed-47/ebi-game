@@ -17,6 +17,7 @@ export interface AiAttemptDiagnostic {
   attempt: number;
   statusCode?: number;
   failureKind: AiFailureKind;
+  quotaHard?: boolean;
   durationMs: number;
   outputChars?: number;
   error?: string;
@@ -289,6 +290,7 @@ async function runWithBackoffRetries<T>(
           failureKind:
             outcome.failureKind ??
             (outcome.status === 429 ? '429_rate_limit' : 'http_error'),
+          ...(outcome.hardProjectQuota ? { quotaHard: true } : {}),
           durationMs,
           ...(outcome.outputChars !== undefined
             ? { outputChars: outcome.outputChars }
@@ -450,7 +452,7 @@ async function callGeminiSingleAttempt<T>(
       return {
         status: 200,
         failureKind: 'truncated_output',
-        retryable: true,
+        retryable: false,
         outputChars,
         errorMessage: `Gemini output truncated at MAX_TOKENS (received ${outputChars} chars).`,
       };

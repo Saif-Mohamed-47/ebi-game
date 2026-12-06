@@ -189,6 +189,8 @@ export interface CaseServerTimings {
 /** Non-secret measurement metadata returned alongside a generated case. */
 export interface CaseServerMeta {
   servedFrom: CaseServedFrom;
+  cachedCaseKind?: 'fallback' | 'generated';
+  quotaHard?: boolean;
   requestId: string;
   serverTimings: CaseServerTimings;
   deadlineMs: number;
@@ -199,6 +201,8 @@ export interface CaseServerMeta {
 /** Mutable telemetry sink filled by `generateOrLoadCase` (server only). */
 export interface CaseGenTelemetry {
   servedFrom?: CaseServedFrom;
+  cachedCaseKind?: 'fallback' | 'generated';
+  quotaHard?: boolean;
   cacheMs: number;
   generationMs: number;
   verificationMs: number;
