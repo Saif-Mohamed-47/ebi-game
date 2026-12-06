@@ -76,6 +76,56 @@ export function getCaseCacheSize(): number {
   return caseCache.size;
 }
 
+// --- Warm pool of recently verified AI cases per (category, suspectCount) ---
+const MAX_WARM_POOL_PER_BUCKET = 5;
+const warmCasePool = new Map<string, GeneratedCase[]>();
+
+function buildWarmPoolKey(category: CaseCategory, suspectCount: number): string {
+  return `${category}::${suspectCount}`;
+}
+
+export function addToWarmPool(caseData: GeneratedCase): void {
+  if (
+    caseData.generationMeta.mode !== 'ai_gemini' &&
+    caseData.generationMeta.mode !== 'ai_groq'
+  ) {
+    return;
+  }
+  const key = buildWarmPoolKey(caseData.category, caseData.suspectCount);
+  const existing = warmCasePool.get(key) ?? [];
+  const filtered = existing.filter((c) => c.id !== caseData.id);
+  filtered.unshift(caseData);
+  warmCasePool.set(key, filtered.slice(0, MAX_WARM_POOL_PER_BUCKET));
+}
+
+export function takeFromWarmPool(params: {
+  category: CaseCategory;
+  suspectCount: number;
+  excludeCaseIds?: string[];
+}): GeneratedCase | null {
+  const key = buildWarmPoolKey(params.category, params.suspectCount);
+  const pool = warmCasePool.get(key);
+  if (!pool || pool.length === 0) return null;
+
+  const excluded = new Set((params.excludeCaseIds ?? []).map((id) => id.trim()));
+  const match = pool.find((c) => !excluded.has(c.id));
+  if (!match) return null;
+
+  return {
+    ...match,
+    generationMeta: {
+      ...match.generationMeta,
+      cached: true,
+      fallbackReason:
+        'قضية محفوظة من نفس النوع (توليد مسبق بالذكاء الاصطناعي).',
+    },
+  };
+}
+
+export function clearWarmPool(): void {
+  warmCasePool.clear();
+}
+
 // --- Free-tier AI quota & rate limiter ---
 
 interface RateWindow {

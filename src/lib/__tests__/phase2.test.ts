@@ -355,7 +355,7 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
     expect(parsed).toEqual({ ok: true, n: 42 });
   });
 
-  it('rejects 10-suspect AI payloads with hard structural errors across 3 attempts and explains clearly when falling back offline', async () => {
+  it('rejects 10-suspect AI payloads with hard structural errors across 4 attempts and explains clearly when falling back offline', async () => {
     let calls = 0;
     const duplicateAiCaller: LlmCaller = vi.fn(async () => {
       calls += 1;
@@ -404,7 +404,7 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
       llmCaller: duplicateAiCaller,
     });
 
-    expect(calls).toBe(3);
+    expect(calls).toBe(4);
     expect(res.generationMeta.mode).toBe('offline_fallback');
     expect(res.generationMeta.fallbackReason).toContain('10 مشتبه فيهم');
     expect(res.suspects).toHaveLength(10);

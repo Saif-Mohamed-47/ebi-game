@@ -157,6 +157,8 @@ export interface CaseGenerationMeta {
   attempts: number;
   cached: boolean;
   fallbackReason?: string;
+  failureReason?: string;
+  softWarnings?: string[];
   generatedAt: number;
 }
 

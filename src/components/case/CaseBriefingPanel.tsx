@@ -159,7 +159,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
           {caseData.generationMeta.fallbackReason && (
             <div className="mb-4 flex items-start gap-2.5 rounded-2xl border-2 border-amber-500/50 bg-amber-950/50 px-4 py-3 text-xs font-bold text-amber-100 shadow-lg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-              <div className="space-y-0.5">
+              <div className="space-y-1.5 flex-1">
                 <div className="text-amber-300">
                   {caseData.generationMeta.mode === 'offline_fallback'
                     ? 'تم التحويل للوضع الاحتياطي (بدون الذكاء الاصطناعي)'
@@ -168,6 +168,19 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                 <p className="font-semibold text-amber-100/90">
                   {caseData.generationMeta.fallbackReason}
                 </p>
+                {isHost && caseData.generationMeta.mode === 'offline_fallback' && (
+                  <button
+                    type="button"
+                    disabled={isRegenerating}
+                    onClick={onRegenerateNewSeed}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1 text-[11px] font-black text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${isRegenerating ? 'animate-spin' : ''}`}
+                    />
+                    <span>جرّب توليد تاني</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

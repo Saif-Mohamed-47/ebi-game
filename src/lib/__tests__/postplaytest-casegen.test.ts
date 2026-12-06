@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { generateOrLoadCase, type LlmCaller } from '@/lib/cases/case-engine';
-import { clearCaseCache } from '@/lib/cache/case-cache';
+import { clearCaseCache, clearWarmPool } from '@/lib/cache/case-cache';
 import { EBI_VERIFIER_SYSTEM_PROMPT } from '@/lib/cases/case-prompts';
 import {
   repairAiCandidate,
@@ -156,6 +156,7 @@ function makeSoftFlawedAiPayload() {
 describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', () => {
   beforeEach(() => {
     clearCaseCache();
+    clearWarmPool();
     resetAllApiRateLimits();
   });
 
@@ -170,7 +171,7 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
           provider: 'gemini',
           model: 'gemini-test',
           data: {
-            predictedCulpritId: 's1',
+            culpritId: 's1',
             decisiveClueIds: ['c5'],
             requiresInterrogation: false,
             contradictionReachable: false,
@@ -279,5 +280,167 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
     expect(repaired.keyClueId).toBe('c5');
     expect(repaired.clues.find((c) => c.id === 'c5')?.decisive).toBe(true);
     expect(repaired.clues.some((c) => c.round === 1 && c.isRedHerring)).toBe(true);
+  });
+
+  it('calls verifier on attempt 1 even with soft warnings, recovers on attempt 2, and salvages requiresInterrogation=false on attempt 1', async () => {
+    // 1) Soft warnings on attempt 1 -> verifier MUST be called on attempt 1 (no burned attempt)
+    let verifierCalls = 0;
+    const salvageAttempt1Caller: LlmCaller = async <T>(
+      opts: LlmJsonCallOptions,
+    ): Promise<LlmJsonCallResult<T>> => {
+      if (opts.systemPrompt === EBI_VERIFIER_SYSTEM_PROMPT) {
+        verifierCalls += 1;
+        return {
+          provider: 'gemini',
+          model: 'gemini-test',
+          data: {
+            culpritId: 's1',
+            decisiveClueIds: ['c5'],
+            requiresInterrogation: false,
+            contradictionReachable: false,
+            innocentEquallyImplicatedIds: [],
+            hasContradiction: false,
+            multiplePossibleCulprits: false,
+            reasoning: 'واضحة من الأدلة.',
+          } as unknown as T,
+        };
+      }
+      return {
+        provider: 'gemini',
+        model: 'gemini-test',
+        data: makeSoftFlawedAiPayload() as unknown as T,
+      };
+    };
+
+    const salvaged = await generateOrLoadCase({
+      seed: 'D5-SALVAGE-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      bypassCache: true,
+      llmCaller: salvageAttempt1Caller,
+    });
+    expect(verifierCalls).toBe(1);
+    expect(salvaged.generationMeta.attempts).toBe(1);
+    expect(salvaged.difficultyTag).toBe('clue_deducible');
+    expect(salvaged.generationMeta.verifiedByAi).toBe(true);
+    expect(salvaged.generationMeta.mode).toBe('ai_gemini');
+
+    // 2) Verifier fails once then succeeds on attempt 2 -> attempts = 2
+    let genCalls = 0;
+    let verCalls = 0;
+    const retryPassCaller: LlmCaller = async <T>(
+      opts: LlmJsonCallOptions,
+    ): Promise<LlmJsonCallResult<T>> => {
+      if (opts.systemPrompt === EBI_VERIFIER_SYSTEM_PROMPT) {
+        verCalls += 1;
+        return {
+          provider: 'gemini',
+          model: 'gemini-test',
+          data: {
+            culpritId: 's1',
+            decisiveClueIds: ['c5'],
+            requiresInterrogation: true,
+            contradictionReachable: true,
+            innocentEquallyImplicatedIds: [],
+            hasContradiction: false,
+            multiplePossibleCulprits: verCalls === 1,
+            reasoning: verCalls === 1 ? 'محتاج توضيح إضافي.' : 'متسقة تماماً.',
+          } as unknown as T,
+        };
+      }
+      genCalls += 1;
+      return {
+        provider: 'gemini',
+        model: 'gemini-test',
+        data: makeSoftFlawedAiPayload() as unknown as T,
+      };
+    };
+
+    const retried = await generateOrLoadCase({
+      seed: 'D5-RETRY-2',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      bypassCache: true,
+      llmCaller: retryPassCaller,
+    });
+    expect(genCalls).toBe(2);
+    expect(verCalls).toBe(2);
+    expect(retried.generationMeta.attempts).toBe(2);
+    expect(retried.generationMeta.mode).toBe('ai_gemini');
+    expect(retried.generationMeta.verifiedByAi).toBe(true);
+  });
+
+  it('serves warm-pool AI case when subsequent generation fails (respecting excludeCaseIds) and reports attempt count + reason on total fallback', async () => {
+    const passCaller: LlmCaller = async <T>(
+      opts: LlmJsonCallOptions,
+    ): Promise<LlmJsonCallResult<T>> => {
+      if (opts.systemPrompt === EBI_VERIFIER_SYSTEM_PROMPT) {
+        return {
+          provider: 'gemini',
+          model: 'gemini-test',
+          data: {
+            culpritId: 's1',
+            decisiveClueIds: ['c5'],
+            requiresInterrogation: true,
+            contradictionReachable: true,
+            innocentEquallyImplicatedIds: [],
+            hasContradiction: false,
+            multiplePossibleCulprits: false,
+            reasoning: 'متسقة تماماً.',
+          } as unknown as T,
+        };
+      }
+      return {
+        provider: 'gemini',
+        model: 'gemini-test',
+        data: makeSoftFlawedAiPayload() as unknown as T,
+      };
+    };
+
+    const first = await generateOrLoadCase({
+      seed: 'D5-WARM-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      bypassCache: true,
+      llmCaller: passCaller,
+    });
+    expect(first.generationMeta.mode).toBe('ai_gemini');
+
+    const failCaller: LlmCaller = async () => {
+      throw new Error('503 Service Unavailable');
+    };
+
+    // Without excluding first.id -> warm pool returns AI case
+    const fromWarm = await generateOrLoadCase({
+      seed: 'D5-WARM-2',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      bypassCache: true,
+      llmCaller: failCaller,
+    });
+    expect(fromWarm.generationMeta.mode).toBe('ai_gemini');
+    expect(fromWarm.forensic).toBeDefined();
+
+    // Excluding first.id -> cannot reuse first.id, falls back with attempts=4 & clear reason
+    const totalFail = await generateOrLoadCase({
+      seed: 'D5-WARM-3',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      excludeCaseIds: [first.id],
+      bypassCache: true,
+      llmCaller: failCaller,
+    });
+    expect(totalFail.id).not.toBe(first.id);
+    expect(totalFail.generationMeta.mode).toBe('offline_fallback');
+    expect(totalFail.generationMeta.attempts).toBe(4);
+    expect(totalFail.generationMeta.failureReason).toBe('provider_error');
+    expect(totalFail.generationMeta.fallbackReason).toContain('4 محاولات');
+    expect(totalFail.forensic).toBeDefined();
+    expect(validateCaseForensic(totalFail, { requireForensic: true }).valid).toBe(true);
   });
 });
