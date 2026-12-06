@@ -842,6 +842,7 @@ export function autoSkipAbsentTurnHolder(
           playerId: slotPlayer.id,
           playerName: slotPlayer.name,
           at: now,
+          turnIndex: next.interrogation.turnIndex,
         },
       },
     },
@@ -858,11 +859,11 @@ export interface TurnSkippedPayload {
   reason: 'absent' | 'manual';
 }
 
-export function buildSkipEventKey(
-  skip: { playerId: string; at: number },
-  turnIndex: number,
-): string {
-  return `${skip.playerId}:${turnIndex}`;
+export function buildSkipEventKey(skip: {
+  playerId: string;
+  turnIndex: number;
+}): string {
+  return `${skip.playerId}:${skip.turnIndex}`;
 }
 
 /**
@@ -894,6 +895,7 @@ export function applyTurnSkippedEvent(
           playerId: event.playerId,
           playerName: event.playerName,
           at: event.at,
+          turnIndex: nextTurnIndex,
           ...(event.reason === 'manual' ? { reason: 'manual' as const } : {}),
         },
       },
@@ -933,8 +935,14 @@ export function resolveAutoSkipAnnouncement(input: {
   const skip = room.interrogation?.lastAutoSkip;
   if (!skip) return null;
 
-  const turnIndex = room.interrogation?.turnIndex ?? 0;
-  const key = buildSkipEventKey(skip, turnIndex);
+  const eventTurnIndex =
+    typeof skip.turnIndex === 'number' && Number.isFinite(skip.turnIndex)
+      ? skip.turnIndex
+      : (room.interrogation?.turnIndex ?? 0);
+  const key = buildSkipEventKey({
+    playerId: skip.playerId,
+    turnIndex: eventTurnIndex,
+  });
 
   if (nowEst - skip.at > AUTO_SKIP_BANNER_WINDOW_MS) {
     return null;
@@ -1383,6 +1391,8 @@ export interface HeartbeatSnapshotPayload {
     playerId: string;
     playerName: string;
     at: number;
+    turnIndex?: number;
+    reason?: 'absent' | 'manual';
   } | null;
   stateRev?: {
     updatedAt?: number;
@@ -1445,8 +1455,17 @@ export function applyHeartbeatSnapshot(
     const prevSkipAt = nextInterrogation.lastAutoSkip?.at ?? 0;
     const nextAutoSkip =
       incomingSkip && incomingSkip.at > prevSkipAt
-        ? incomingSkip
-        : nextInterrogation.lastAutoSkip;
+        ? {
+            ...incomingSkip,
+            turnIndex: incomingSkip.turnIndex ?? incomingTurnIndex,
+          }
+        : nextInterrogation.lastAutoSkip
+          ? {
+              ...nextInterrogation.lastAutoSkip,
+              turnIndex:
+                nextInterrogation.lastAutoSkip.turnIndex ?? incomingTurnIndex,
+            }
+          : undefined;
 
     nextInterrogation = {
       ...nextInterrogation,
@@ -1540,6 +1559,22 @@ function mergePresenceMonotonic(
  */
 const MERGE_SNAPSHOT_MAX_AGE_MS = 90_000;
 
+function normalizeInterrogationAutoSkip(
+  interrogation: InterrogationState | null | undefined,
+): InterrogationState | null | undefined {
+  if (!interrogation?.lastAutoSkip) return interrogation;
+  if (typeof interrogation.lastAutoSkip.turnIndex === 'number') {
+    return interrogation;
+  }
+  return {
+    ...interrogation,
+    lastAutoSkip: {
+      ...interrogation.lastAutoSkip,
+      turnIndex: interrogation.turnIndex,
+    },
+  };
+}
+
 export function mergeServerSnapshot(
   local: RoomState,
   server: RoomState,
@@ -1593,12 +1628,14 @@ export function mergeServerSnapshot(
     return {
       ...server,
       phase: safePhase,
+      interrogation: normalizeInterrogationAutoSkip(server.interrogation) ?? null,
       presence: mergedPresence,
     };
   }
 
   return {
     ...server,
+    interrogation: normalizeInterrogationAutoSkip(server.interrogation) ?? null,
     presence: mergedPresence,
   };
 }

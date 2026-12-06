@@ -75,6 +75,7 @@ describe('Post-Playtest Batch B: Auto-Skip Absent Turn Holder', () => {
       playerId: 'p1',
       playerName: 'أحمد',
       at: t0 + PRESENCE_ABSENT_MS + 1000,
+      turnIndex: 1,
     });
     expect(getCurrentTurnPlayer(res.room, t0 + PRESENCE_ABSENT_MS + 1000)?.id).toBe('p2');
 
@@ -393,9 +394,9 @@ describe('Post-Playtest Batch B: Auto-Skip Absent Turn Holder', () => {
   });
 
   it('Retest-6 Batch 2: buildSkipEventKey & applyTurnSkippedEvent dedupe by (playerId, turnIndex) and broadcast via server GET', async () => {
-    const k1 = buildSkipEventKey({ playerId: 'p1', at: 1000 }, 1);
-    const k2 = buildSkipEventKey({ playerId: 'p1', at: 9999 }, 1);
-    const k3 = buildSkipEventKey({ playerId: 'p1', at: 9999 }, 2);
+    const k1 = buildSkipEventKey({ playerId: 'p1', turnIndex: 1 });
+    const k2 = buildSkipEventKey({ playerId: 'p1', turnIndex: 1 });
+    const k3 = buildSkipEventKey({ playerId: 'p1', turnIndex: 2 });
     expect(k1).toBe(k2);
     expect(k1).not.toBe(k3);
 

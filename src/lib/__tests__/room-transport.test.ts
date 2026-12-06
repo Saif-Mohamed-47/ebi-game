@@ -202,6 +202,7 @@ describe('Batch 6 room sync: turn:skipped, bootstrap timeout, voting rollback & 
       playerId: 'p1',
       playerName: 'سيف',
       at: 5_000,
+      turnIndex: 1,
     });
 
     const replay = applyTurnSkippedEvent(first.room, {

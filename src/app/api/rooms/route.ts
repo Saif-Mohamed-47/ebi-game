@@ -1724,6 +1724,7 @@ async function handlePostRooms(
                   playerId: prevHolder.id,
                   playerName: prevHolder.name,
                   at: now,
+                  turnIndex: skippedRoom.interrogation.turnIndex,
                   reason: 'manual',
                 },
               },

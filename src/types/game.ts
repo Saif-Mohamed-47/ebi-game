@@ -248,6 +248,7 @@ export interface InterrogationState {
     playerId: string;
     playerName: string;
     at: number;
+    turnIndex: number;
     reason?: 'absent' | 'manual';
   };
 }

@@ -1033,17 +1033,28 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [autoSkipBanner, setAutoSkipBanner] =
     useState<AutoSkipAnnouncement | null>(null);
 
-  // Derive room-wide skip banner from room.interrogation.lastAutoSkip (server clock, deduped per player+turnIndex)
+  // Derive room-wide skip banner from room.interrogation.lastAutoSkip (server clock, deduped per player+event turnIndex)
   useEffect(() => {
     if (!room || !profile?.id) return;
     const seenStorageKey = `ebi_skip_seen_v2_${room.code}_${profile.id}`;
+    const seenAtMap = new Map<string, number>();
     try {
       const raw = window.localStorage.getItem(seenStorageKey);
       if (raw) {
         const parsed = JSON.parse(raw) as unknown;
         if (Array.isArray(parsed)) {
           for (const k of parsed) {
-            if (typeof k === 'string') seenSkipKeysRef.current.add(k);
+            if (typeof k === 'string') {
+              seenSkipKeysRef.current.add(k);
+              seenAtMap.set(k, 0);
+            }
+          }
+        } else if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof k === 'string' && typeof v === 'number' && Number.isFinite(v)) {
+              seenSkipKeysRef.current.add(k);
+              seenAtMap.set(k, v);
+            }
           }
         }
       }
@@ -1063,10 +1074,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     setAutoSkipBanner(announcement);
     markAutoSkipSeen(announcement.key, seenSkipKeysRef.current);
+    seenAtMap.set(announcement.key, room.interrogation?.lastAutoSkip?.at ?? nowEst);
     try {
+      const sortedEntries = Array.from(seenAtMap.entries())
+        .sort((a, b) => a[1] - b[1])
+        .slice(-50);
       window.localStorage.setItem(
         seenStorageKey,
-        JSON.stringify(Array.from(seenSkipKeysRef.current).slice(-30)),
+        JSON.stringify(Object.fromEntries(sortedEntries)),
       );
     } catch {
       // Ignore storage errors
@@ -2006,7 +2021,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             playerId: serverRoom.interrogation.lastAutoSkip.playerId,
             playerName: serverRoom.interrogation.lastAutoSkip.playerName,
             at: serverRoom.interrogation.lastAutoSkip.at,
-            turnIndex: serverRoom.interrogation.turnIndex,
+            turnIndex:
+              serverRoom.interrogation.lastAutoSkip.turnIndex ??
+              serverRoom.interrogation.turnIndex,
             reason: 'manual',
             senderId: activeProf.id,
           });

@@ -49,6 +49,7 @@ function makeInterrogationRoom(overrides?: Partial<RoomState>): RoomState {
         playerId: 'p1',
         playerName: 'أحمد',
         at: t0,
+        turnIndex: 1,
         reason: 'absent',
       },
     },
@@ -130,5 +131,25 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
     });
     expect(manualRes?.text).toContain('اتخطى دور أحمد');
     expect(manualRes?.text).not.toContain('غايب');
+  });
+
+  it('key stays stable after the room advances to the next question', () => {
+    const room = makeInterrogationRoom(); // lastAutoSkip.turnIndex = 1
+    const first = resolveAutoSkipAnnouncement({
+      room,
+      localPlayerId: 'p2',
+      nowEst: 1_005_000,
+    });
+    const afterQuestion: RoomState = {
+      ...room,
+      interrogation: { ...room.interrogation!, turnIndex: 2 },
+    };
+    const second = resolveAutoSkipAnnouncement({
+      room: afterQuestion,
+      localPlayerId: 'p2',
+      nowEst: 1_006_000,
+    });
+    expect(second?.key).toBe(first?.key);
+    expect(second?.key).toBe('p1:1');
   });
 });
