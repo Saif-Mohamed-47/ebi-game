@@ -109,7 +109,10 @@ interface RawVerifierPayload {
 }
 
 const MAX_GENERATION_ATTEMPTS = 4;
-const TOTAL_GENERATION_BUDGET_MS = 45_000;
+const CASE_GEN_DEADLINE_MS = 42_000;
+const MIN_REMAINING_FOR_CALL_MS = 6_000;
+const GENERATOR_TIMEOUT_CAP_MS = 22_000;
+const VERIFIER_TIMEOUT_CAP_MS = 10_000;
 
 const HISTORICAL_VICTIM_LABELS: Record<string, string> = {
   'IN-02': 'ضحية مجهولة الهوية في سيارة فؤاد',
@@ -195,14 +198,16 @@ function normalizeSuspects(
 export async function verifyCaseWithAi(
   candidate: GeneratedCase,
   llmCaller: LlmCaller = callLlmJson,
+  timeoutMs: number = VERIFIER_TIMEOUT_CAP_MS,
 ): Promise<CaseVerifierVerdict> {
   const { data } = await llmCaller<RawVerifierPayload>({
     systemPrompt: EBI_VERIFIER_SYSTEM_PROMPT,
     userPrompt: buildVerificationUserPrompt(candidate),
     temperature: 0,
     maxTokens: 1600,
-    timeoutMs: 10_000,
-    maxRetries: 1,
+    timeoutMs,
+    maxRetries: 0,
+    maxModelFallbacks: 1,
   });
 
   const culpritId = data.culpritId?.trim() || null;
@@ -1076,15 +1081,16 @@ export async function generateOrLoadCase(
     attempt: number;
   } | null = null;
   const generationStartedAt = Date.now();
+  const deadlineAt = generationStartedAt + CASE_GEN_DEADLINE_MS;
+  const remaining = () => deadlineAt - Date.now();
 
   for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
-    if (
-      attempt > 1 &&
-      Date.now() - generationStartedAt > TOTAL_GENERATION_BUDGET_MS
-    ) {
+    const remBeforeGen = remaining();
+    if (remBeforeGen < MIN_REMAINING_FOR_CALL_MS) {
       console.warn(
-        `[EBI CaseGen] Stopping retries before serverless timeout after ${Date.now() - generationStartedAt}ms`,
+        `[EBI CaseGen] deadline reached before generator attempt=${attempt} remainingMs=${remBeforeGen}`,
       );
+      lastFailureCode = 'provider_error';
       break;
     }
     attemptsUsed = attempt;
@@ -1112,13 +1118,18 @@ export async function generateOrLoadCase(
               retryFeedback,
             });
 
+      const genTimeoutMs = Math.max(
+        1_000,
+        Math.min(GENERATOR_TIMEOUT_CAP_MS, remBeforeGen - 1_500),
+      );
       const { data, provider } = await llmCaller<RawAiCasePayload>({
         systemPrompt: EBI_CASE_SYSTEM_PROMPT,
         userPrompt,
         temperature: 0.7,
-        maxTokens: suspectCount >= 8 ? 9728 : 7680,
-        timeoutMs: 15_000,
-        maxRetries: 1,
+        maxTokens: suspectCount >= 5 ? 12_288 : 9_728,
+        timeoutMs: genTimeoutMs,
+        maxRetries: 0,
+        maxModelFallbacks: 1,
       });
       attemptProvider = provider;
 
@@ -1225,7 +1236,18 @@ export async function generateOrLoadCase(
       }
 
       // Step 2: Independent AI Logic Verification + Pure Acceptance Gate
-      const verdict = await verifyCaseWithAi(candidate, llmCaller);
+      const remBeforeVer = remaining();
+      if (remBeforeVer < MIN_REMAINING_FOR_CALL_MS) {
+        console.warn(
+          `[EBI CaseGen] deadline reached before verifier attempt=${attempt} remainingMs=${remBeforeVer}`,
+        );
+        break;
+      }
+      const verTimeoutMs = Math.max(
+        1_000,
+        Math.min(VERIFIER_TIMEOUT_CAP_MS, remBeforeVer - 1_500),
+      );
+      const verdict = await verifyCaseWithAi(candidate, llmCaller, verTimeoutMs);
       const acceptance = decideCaseAcceptance({
         verdict,
         candidate,

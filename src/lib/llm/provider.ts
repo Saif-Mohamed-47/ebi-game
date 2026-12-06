@@ -7,6 +7,7 @@ export type AiFailureKind =
   | '429_rate_limit'
   | 'timeout'
   | 'invalid_json'
+  | 'truncated_output'
   | 'http_error'
   | 'network_error';
 
@@ -17,6 +18,7 @@ export interface AiAttemptDiagnostic {
   statusCode?: number;
   failureKind: AiFailureKind;
   durationMs: number;
+  outputChars?: number;
   error?: string;
 }
 
@@ -27,6 +29,7 @@ export interface LlmJsonCallOptions {
   maxTokens?: number;
   timeoutMs?: number;
   maxRetries?: number;
+  maxModelFallbacks?: number;
   baseBackoffMs?: number;
   sleepFn?: (ms: number) => Promise<void>;
   /** Internal diagnostic collector populated per attempt */
@@ -156,6 +159,7 @@ async function runWithBackoffRetries<T>(
     errorMessage?: string;
     status?: number;
     failureKind?: AiFailureKind;
+    outputChars?: number;
   }>,
   options: {
     provider: LlmProviderName;
@@ -194,6 +198,9 @@ async function runWithBackoffRetries<T>(
             statusCode: outcome.status ?? 200,
             failureKind: 'ok',
             durationMs,
+            ...(outcome.outputChars !== undefined
+              ? { outputChars: outcome.outputChars }
+              : {}),
           },
           options.diagnosticsOut,
         );
@@ -210,6 +217,9 @@ async function runWithBackoffRetries<T>(
             outcome.failureKind ??
             (outcome.status === 429 ? '429_rate_limit' : 'http_error'),
           durationMs,
+          ...(outcome.outputChars !== undefined
+            ? { outputChars: outcome.outputChars }
+            : {}),
           error: lastError,
         },
         options.diagnosticsOut,
@@ -299,6 +309,7 @@ async function callGeminiSingleAttempt<T>(
   errorMessage?: string;
   status?: number;
   failureKind?: AiFailureKind;
+  outputChars?: number;
 }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
@@ -340,20 +351,36 @@ async function callGeminiSingleAttempt<T>(
 
     const json = (await res.json()) as {
       candidates?: Array<{
+        finishReason?: string;
         content?: { parts?: Array<{ text?: string }> };
       }>;
     };
 
-    const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
+    const candidate0 = json.candidates?.[0];
+    const finishReason = candidate0?.finishReason;
+    const text = candidate0?.content?.parts?.[0]?.text;
+    const outputChars = text?.length ?? 0;
+
+    if (finishReason === 'MAX_TOKENS') {
+      return {
+        status: 200,
+        failureKind: 'truncated_output',
+        retryable: true,
+        outputChars,
+        errorMessage: `Gemini output truncated at MAX_TOKENS (received ${outputChars} chars).`,
+      };
+    }
+
     if (!text) {
       return {
         status: 200,
         failureKind: 'invalid_json',
         retryable: true,
+        outputChars: 0,
         errorMessage: 'Gemini returned an empty response.',
       };
     }
-    return { status: 200, data: extractJsonFromText<T>(text) };
+    return { status: 200, outputChars, data: extractJsonFromText<T>(text) };
   } finally {
     clearTimeout(timer);
   }
@@ -369,7 +396,7 @@ async function callGeminiJson<T>(
   }
 
   const configured = process.env.GEMINI_MODEL?.trim();
-  const candidateModels = Array.from(
+  const allCandidateModels = Array.from(
     new Set(
       [
         configured,
@@ -379,6 +406,10 @@ async function callGeminiJson<T>(
       ].filter((m): m is string => Boolean(m)),
     ),
   );
+  const candidateModels =
+    typeof options.maxModelFallbacks === 'number'
+      ? allCandidateModels.slice(0, 1 + Math.max(0, options.maxModelFallbacks))
+      : allCandidateModels;
 
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
@@ -432,6 +463,7 @@ async function callGroqSingleAttempt<T>(
   errorMessage?: string;
   status?: number;
   failureKind?: AiFailureKind;
+  outputChars?: number;
 }> {
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;

@@ -1304,11 +1304,36 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           ok?: boolean;
           caseData?: ClientCaseData;
           caseSeal?: string;
+          code?: string;
+          requestId?: string;
           error?: string;
         } | null;
 
         if (!res.ok || !payload?.ok || !payload.caseData || !payload.caseSeal) {
-          throw new Error(payload?.error || 'تعذر تجهيز القضية حالياً.');
+          if ([502, 503, 504].includes(res.status) || !payload) {
+            throw Object.assign(
+              new Error(
+                'توليد القضية خد وقت أطول من المسموح على السيرفر. جرّب تاني، أو كمّل بقضية احتياطية.',
+              ),
+              { code: `http_${res.status || 500}` },
+            );
+          }
+          if (payload.code) {
+            console.warn('[EBI cases/generate] failed:', {
+              code: payload.code,
+              requestId: payload.requestId,
+            });
+            throw Object.assign(
+              new Error(payload.error || 'تعذر تجهيز القضية حالياً.'),
+              { code: payload.code, requestId: payload.requestId },
+            );
+          }
+          throw Object.assign(
+            new Error(
+              payload.error || 'تعذر تجهيز القضية حالياً (code: unknown).',
+            ),
+            { code: 'unknown' },
+          );
         }
 
         caseData = payload.caseData;

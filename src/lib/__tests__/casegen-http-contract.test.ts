@@ -1,0 +1,114 @@
+import { NextRequest } from 'next/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { POST as generateRoute } from '@/app/api/cases/generate/route';
+import * as caseEngine from '@/lib/cases/case-engine';
+import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
+import {
+  issueRoomSessionToken,
+  resetServerVaultForTests,
+} from '@/lib/security/server-vault';
+
+function makeGenReq(body: unknown): NextRequest {
+  return new NextRequest('http://localhost/api/cases/generate', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-forwarded-for': '198.51.100.90',
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('/api/cases/generate HTTP error contract', () => {
+  const prevSecret = process.env.EBI_SESSION_SECRET;
+  const prevNodeEnv = process.env.NODE_ENV;
+
+  beforeEach(() => {
+    resetAllApiRateLimits();
+    resetServerVaultForTests();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env.EBI_SESSION_SECRET = prevSecret;
+    (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+  });
+
+  it('returns { ok: false, code, requestId, error } on invalid roomCode (400)', async () => {
+    const res = await generateRoute(makeGenReq({ roomCode: '12' }));
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as {
+      ok: boolean;
+      code?: string;
+      requestId?: string;
+      error?: string;
+    };
+    expect(json.ok).toBe(false);
+    expect(json.code).toBe('structural');
+    expect(json.requestId).toBeTruthy();
+    expect(json.error).toBeTruthy();
+  });
+
+  it('returns { ok: false, code, requestId, error } on invalid/non-host token (403)', async () => {
+    const res = await generateRoute(
+      makeGenReq({ roomCode: 'ABCDEF', roomToken: 'bad-token' }),
+    );
+    expect(res.status).toBe(403);
+    const json = (await res.json()) as {
+      ok: boolean;
+      code?: string;
+      requestId?: string;
+    };
+    expect(json.ok).toBe(false);
+    expect(json.code).toBe('config');
+    expect(json.requestId).toBeTruthy();
+  });
+
+  it('returns 503 with code="config" when EBI_SESSION_SECRET is missing in production', async () => {
+    const tok = issueRoomSessionToken({
+      roomCode: 'ABCDEF',
+      playerId: 'host-1',
+      isHost: true,
+    });
+    delete process.env.EBI_SESSION_SECRET;
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+    const res = await generateRoute(
+      makeGenReq({ roomCode: 'ABCDEF', roomToken: tok }),
+    );
+    expect(res.status).toBe(503);
+    const json = (await res.json()) as {
+      ok: boolean;
+      code?: string;
+      requestId?: string;
+    };
+    expect(json.ok).toBe(false);
+    expect(json.code).toBe('config');
+    expect(json.requestId).toBeTruthy();
+  });
+
+  it('returns 503 with code="deadline" when generation throws a timeout error', async () => {
+    const hostToken = issueRoomSessionToken({
+      roomCode: 'ABCDEF',
+      playerId: 'host-1',
+      isHost: true,
+    });
+    vi.spyOn(caseEngine, 'generateOrLoadCase').mockRejectedValueOnce(
+      new Error('gemini request timed out after 15000ms'),
+    );
+
+    const res = await generateRoute(
+      makeGenReq({ roomCode: 'ABCDEF', roomToken: hostToken }),
+    );
+    expect(res.status).toBe(503);
+    const json = (await res.json()) as {
+      ok: boolean;
+      code?: string;
+      requestId?: string;
+      error?: string;
+    };
+    expect(json.ok).toBe(false);
+    expect(json.code).toBe('deadline');
+    expect(json.requestId).toBeTruthy();
+    expect(json.error).toBeTruthy();
+  });
+});

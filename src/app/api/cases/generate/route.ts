@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { generateOrLoadCase } from '@/lib/cases/case-engine';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
@@ -60,10 +61,16 @@ export async function POST(req: NextRequest) {
     }
     const body = parsedBody.data;
 
+    const requestId = crypto.randomUUID();
     const roomCode = normalizeRoomCode(body.roomCode ?? '');
     if (!isValidRoomCode(roomCode)) {
       return NextResponse.json(
-        { ok: false, error: 'كود الغرفة مطلوب ومكون من 6 حروف.' },
+        {
+          ok: false,
+          code: 'structural',
+          error: 'كود الغرفة مطلوب ومكون من 6 حروف.',
+          requestId,
+        },
         { status: 400 },
       );
     }
@@ -74,7 +81,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           ok: false,
+          code: 'config',
           error: 'جلسة الغرفة غير صالحة أو انتهت. المضيف بس يقدر يبدأ القضية.',
+          requestId,
         },
         { status: 403 },
       );
@@ -149,13 +158,41 @@ export async function POST(req: NextRequest) {
       caseSeal,
     });
   } catch (err) {
+    const requestId = crypto.randomUUID();
     if (isSessionSecretConfigError(err)) {
-      return createMissingSessionSecretResponse();
+      const baseRes = createMissingSessionSecretResponse();
+      const baseJson = (await baseRes.json().catch(() => ({}))) as {
+        error?: string;
+      };
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'config',
+          error: baseJson.error ?? 'الخدمة غير متوفرة مؤقتاً.',
+          requestId,
+        },
+        { status: 503 },
+      );
     }
-    console.error('[EBI cases/generate] error:', err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isDeadlineOrProvider =
+      /timed out|timeout|429|503|502|504|fetch|network|quota|GEMINI|GROQ/i.test(
+        rawMsg,
+      );
+    const code = /timed out|timeout/i.test(rawMsg)
+      ? 'deadline'
+      : isDeadlineOrProvider
+        ? 'provider'
+        : 'provider';
+    console.error('[EBI cases/generate] error:', { requestId, code, err });
     return NextResponse.json(
-      { ok: false, error: toFriendlyArabicAiError(err) },
-      { status: 500 },
+      {
+        ok: false,
+        code,
+        error: toFriendlyArabicAiError(err),
+        requestId,
+      },
+      { status: isDeadlineOrProvider ? 503 : 500 },
     );
   }
 }
