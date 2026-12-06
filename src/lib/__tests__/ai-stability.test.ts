@@ -288,4 +288,42 @@ describe('Fix 3 AI Stability: retries, exponential backoff, Groq fallback, readi
     expect(second.status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('skips remaining Gemini models and calls Groq exactly once on 429 hard project quota (limit: 0)', async () => {
+    const calledUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: 'Quota exceeded for quota metric, limit: 0',
+            },
+          }),
+          { status: 429 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ rescuedByGroq: true }) } }],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+
+    const res = await callLlmJson<{ rescuedByGroq: boolean }>({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      maxRetries: 1,
+      maxModelFallbacks: 2,
+      sleepFn: async () => {},
+    });
+
+    expect(res.provider).toBe('groq');
+    expect(res.data.rescuedByGroq).toBe(true);
+    expect(calledUrls.filter((u) => u.includes('generativelanguage.googleapis.com'))).toHaveLength(1);
+    expect(calledUrls.filter((u) => u.includes('api.groq.com'))).toHaveLength(1);
+  });
 });

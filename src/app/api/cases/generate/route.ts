@@ -188,6 +188,10 @@ export async function POST(req: NextRequest) {
         totalMs: Date.now() - routeStartedAt,
       },
       deadlineMs: telemetry.deadlineMs,
+      ...(telemetry.infraRetries !== undefined
+        ? { infraRetries: telemetry.infraRetries }
+        : {}),
+      ...(telemetry.attemptKinds ? { attemptKinds: telemetry.attemptKinds } : {}),
     };
     console.info('[EBI CaseGen][served]', JSON.stringify(serverMeta));
 

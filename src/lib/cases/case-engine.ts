@@ -37,6 +37,8 @@ import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
 import {
   callLlmJson,
   getAvailableProviders,
+  type AiAttemptDiagnostic,
+  type AiFailureKind,
   type LlmJsonCallOptions,
   type LlmJsonCallResult,
 } from '@/lib/llm/provider';
@@ -113,12 +115,28 @@ interface RawVerifierPayload {
 }
 
 const MAX_GENERATION_ATTEMPTS = 2;
+const MAX_INFRA_RETRIES = 2;
 /** Strict server-side budget for one `/api/cases/generate` request (Decision 1). */
 export const CASE_GEN_DEADLINE_MS = 38_000;
 const MIN_REMAINING_FOR_CALL_MS = 6_000;
 const MIN_REMAINING_FOR_VERIFIER_MS = 4_000;
 const GENERATOR_TIMEOUT_CAP_MS = 22_000;
 const VERIFIER_TIMEOUT_CAP_MS = 10_000;
+
+function classifyProviderErrorKind(
+  rawErr: string,
+  lastDiag?: AiAttemptDiagnostic,
+): AiFailureKind {
+  if (lastDiag?.failureKind && lastDiag.failureKind !== 'ok') {
+    return lastDiag.failureKind;
+  }
+  if (/MAX_TOKENS|truncated/i.test(rawErr)) return 'truncated_output';
+  if (/429|rate limit|quota/i.test(rawErr)) return '429_rate_limit';
+  if (/timed out|timeout|aborted|deadline/i.test(rawErr)) return 'timeout';
+  if (/JSON/i.test(rawErr)) return 'invalid_json';
+  if (/HTTP \d+/i.test(rawErr)) return 'http_error';
+  return 'network_error';
+}
 
 /** Absolute generation budget for a given suspect count (+5s for 7 suspects per Decision 3). */
 export function getCaseGenDeadlineMs(suspectCount: number): number {
@@ -238,7 +256,11 @@ export async function verifyCaseWithAi(
   candidate: GeneratedCase,
   llmCaller: LlmCaller = callLlmJson,
   timeoutMs: number = VERIFIER_TIMEOUT_CAP_MS,
-  deadline?: { deadlineAt?: number; signal?: AbortSignal },
+  deadline?: {
+    deadlineAt?: number;
+    signal?: AbortSignal;
+    diagnosticsOut?: AiAttemptDiagnostic[];
+  },
 ): Promise<CaseVerifierVerdict> {
   const { data } = await withAbort(
     llmCaller<RawVerifierPayload>({
@@ -251,6 +273,7 @@ export async function verifyCaseWithAi(
       maxModelFallbacks: 1,
       ...(deadline?.deadlineAt !== undefined ? { deadlineAt: deadline.deadlineAt } : {}),
       ...(deadline?.signal ? { signal: deadline.signal } : {}),
+      ...(deadline?.diagnosticsOut ? { diagnosticsOut: deadline.diagnosticsOut } : {}),
     }),
     deadline?.signal,
   );
@@ -1148,6 +1171,8 @@ export async function generateOrLoadCase(
   let lastFailureCode: 'provider_error' | 'structural' | 'verifier' | 'quota' =
     'verifier';
   let attemptsUsed = 0;
+  let infraRetries = 0;
+  const attemptKinds: Array<{ attempt: number; kind: string; statusCode?: number }> = [];
   let bestCandidate: {
     candidate: GeneratedCase;
     softCount: number;
@@ -1168,7 +1193,9 @@ export async function generateOrLoadCase(
   const deadlineSignal = deadlineController.signal;
 
   try {
-  for (let attempt = 1; attempt <= MAX_GENERATION_ATTEMPTS; attempt += 1) {
+  let contentAttempt = 1;
+  while (contentAttempt <= MAX_GENERATION_ATTEMPTS) {
+    const attempt = contentAttempt;
     const remBeforeGen = remaining();
     if (remBeforeGen < MIN_REMAINING_FOR_CALL_MS) {
       console.warn(
@@ -1177,18 +1204,18 @@ export async function generateOrLoadCase(
       lastFailureCode = 'provider_error';
       break;
     }
-    attemptsUsed = attempt;
     const attemptStart = Date.now();
     let attemptProvider: string = 'unknown';
     let attemptModel: string | undefined;
     let generationMs = 0;
     let verificationMs: number | undefined;
     let outputChars: number | undefined;
+    const llmDiags: AiAttemptDiagnostic[] = [];
     try {
       const isTargetedRepair: boolean =
         attempt === 2 && lastRawPayload !== null && lastErrorsSummary.length > 0;
       const baseMaxTokens =
-        suspectCount >= 7 ? 8_192 : suspectCount >= 5 ? 11_264 : 9_728;
+        suspectCount >= 7 ? 16_384 : suspectCount >= 5 ? 11_264 : 9_728;
       const genMaxTokens = isTargetedRepair
         ? Math.max(2_048, Math.floor(baseMaxTokens / 2))
         : baseMaxTokens;
@@ -1221,7 +1248,7 @@ export async function generateOrLoadCase(
       const attemptCapMs = isTargetedRepair
         ? 10_000
         : suspectCount >= 7
-          ? GENERATOR_TIMEOUT_CAP_MS + 3_000
+          ? 26_000
           : GENERATOR_TIMEOUT_CAP_MS;
       const genTimeoutMs = Math.max(
         1_000,
@@ -1235,13 +1262,16 @@ export async function generateOrLoadCase(
           temperature: isTargetedRepair ? 0.4 : 0.7,
           maxTokens: genMaxTokens,
           timeoutMs: genTimeoutMs,
-          maxRetries: 0,
+          maxRetries: 1,
+          baseBackoffMs: 1_000,
           maxModelFallbacks: 1,
           deadlineAt,
           signal: deadlineSignal,
+          diagnosticsOut: llmDiags,
         }),
         deadlineSignal,
       );
+      attemptsUsed = attempt;
       const { data, provider, model } = llmResult;
       lastRawPayload = data;
       generationMs = Date.now() - genStart;
@@ -1331,6 +1361,7 @@ export async function generateOrLoadCase(
           `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=hard_rejected reason=${tiered.hard.join(' | ')}`,
         );
         lastErrorReason = `تعذّر استيفاء التنوع والمنطق المطلوب لـ ${suspectCount} مشتبه فيهم من الذكاء الاصطناعي.`;
+        contentAttempt += 1;
         continue;
       }
       if (tiered.soft.length > 0) {
@@ -1383,6 +1414,7 @@ export async function generateOrLoadCase(
       const verdict = await verifyCaseWithAi(candidate, llmCaller, verTimeoutMs, {
         deadlineAt,
         signal: deadlineSignal,
+        diagnosticsOut: llmDiags,
       });
       verificationMs = Date.now() - verStart;
       if (telemetry) telemetry.verificationMs += verificationMs;
@@ -1425,6 +1457,8 @@ export async function generateOrLoadCase(
           `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=verifier_rejected reason=${acceptance.hardFailures.join(',')}|predicted:${verdict.culpritId}_expected:${candidate.solution.culpritId}`,
         );
         lastErrorReason = `لم تجتز القضية المولّدة (${suspectCount} مشتبه فيهم) اختبار الاتساق المنطقي.`;
+        attemptKinds.push({ attempt, kind: primaryFailureCode });
+        contentAttempt += 1;
         continue;
       }
 
@@ -1435,33 +1469,65 @@ export async function generateOrLoadCase(
         `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=${acceptance.salvaged ? 'salvaged_clue_deducible' : 'passed'} reason=${acceptance.softWarnings.join(',') || 'ok'}`,
       );
       const verifiedCase = ensureForensic(candidate);
+      attemptKinds.push({ attempt, kind: 'ok' });
+      if (telemetry) {
+        telemetry.infraRetries = infraRetries;
+        telemetry.attemptKinds = attemptKinds;
+      }
       addToWarmPool(verifiedCase);
       if (telemetry) telemetry.servedFrom = 'generated';
       await setSharedCachedCase(cacheKey, verifiedCase);
       return verifiedCase;
     } catch (err) {
       const rawErr = err instanceof Error ? err.message : String(err);
+      const lastDiag = llmDiags[llmDiags.length - 1];
+      const failureKind = classifyProviderErrorKind(rawErr, lastDiag);
+      const diagOutputChars = outputChars ?? lastDiag?.outputChars;
+      const classifiedCode = `provider_error:${failureKind}`;
+      infraRetries += 1;
+      attemptKinds.push({
+        attempt,
+        kind: classifiedCode,
+        ...(lastDiag?.statusCode !== undefined ? { statusCode: lastDiag.statusCode } : {}),
+      });
       diagnostics.push({
         attempt,
-        provider: attemptProvider,
-        ...(attemptModel ? { model: attemptModel } : {}),
+        provider: lastDiag?.provider ?? attemptProvider,
+        ...((lastDiag?.model ?? attemptModel) ? { model: lastDiag?.model ?? attemptModel } : {}),
         durationMs: Date.now() - attemptStart,
         ...(generationMs ? { generationMs } : {}),
         ...(verificationMs !== undefined ? { verificationMs } : {}),
-        ...(outputChars !== undefined ? { outputChars } : {}),
-        hardFailures: ['provider_error'],
+        ...(diagOutputChars !== undefined ? { outputChars: diagOutputChars } : {}),
+        failureKind,
+        ...(lastDiag?.statusCode !== undefined ? { statusCode: lastDiag.statusCode } : {}),
+        hardFailures: [classifiedCode],
         softWarnings: [],
       });
       lastFailureCode = 'provider_error';
       console.warn(
-        `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${attemptProvider} verdict=provider_error reason=${rawErr}`,
+        `[EBI CaseGen] attempt=${attempt} infraRetry=${infraRetries} durationMs=${Date.now() - attemptStart} provider=${lastDiag?.provider ?? attemptProvider} verdict=${classifiedCode} reason=${rawErr}`,
       );
       lastErrorReason = toFriendlyArabicAiError(err);
-      retryFeedback = lastErrorReason;
+      if (failureKind === 'truncated_output') {
+        retryFeedback =
+          'المخرجات اتقطعت عند الحد الأقصى (truncated_output). اختصر حقول المشتبهين والأدلة لـ 8-12 كلمة لكل حقل.';
+      }
+      if (infraRetries >= MAX_INFRA_RETRIES) {
+        break;
+      }
     }
   }
   } finally {
     clearTimeout(deadlineTimer);
+  }
+
+  const finalAttemptsUsed = Math.max(
+    attemptsUsed,
+    Math.min(MAX_GENERATION_ATTEMPTS, infraRetries),
+  );
+  if (telemetry) {
+    telemetry.infraRetries = infraRetries;
+    telemetry.attemptKinds = attemptKinds;
   }
 
   const allowUnverifiedFallback =
@@ -1469,11 +1535,11 @@ export async function generateOrLoadCase(
   if (allowUnverifiedFallback && bestCandidate) {
     const unverified = ensureForensic(bestCandidate.candidate);
     unverified.generationMeta.verifiedByAi = false;
-    unverified.generationMeta.attempts = attemptsUsed;
+    unverified.generationMeta.attempts = finalAttemptsUsed;
     unverified.generationMeta.failureReason = bestCandidate.hardFailureCode;
     unverified.generationMeta.fallbackReason = `قضية مولّدة بالذكاء الاصطناعي من غير تحقق منطقي كامل (المراجع رفضها: ${bestCandidate.hardFailureCode}). تقدر تلعبها، أو جرّب توليد تاني.`;
     console.info(
-      `[EBI CaseGen] returning unverified_ai fallback category=${params.category} suspects=${suspectCount} attempts=${attemptsUsed} code=${bestCandidate.hardFailureCode}`,
+      `[EBI CaseGen] returning unverified_ai fallback category=${params.category} suspects=${suspectCount} attempts=${finalAttemptsUsed} code=${bestCandidate.hardFailureCode}`,
     );
     if (telemetry) telemetry.servedFrom = 'unverified_ai';
     await setSharedCachedCase(cacheKey, unverified);
@@ -1500,9 +1566,9 @@ export async function generateOrLoadCase(
     egyptianSetting: params.egyptianSetting,
     suspectCount,
     excludeCaseIds: params.excludeCaseIds,
-    fallbackReason: `التوليد فشل بعد ${attemptsUsed} محاولات: ${lastErrorReason} تم التحويل للوضع الاحتياطي.`,
+    fallbackReason: `التوليد فشل بعد ${finalAttemptsUsed} محاولات: ${lastErrorReason} تم التحويل للوضع الاحتياطي.`,
   });
-  fallback.generationMeta.attempts = attemptsUsed;
+  fallback.generationMeta.attempts = finalAttemptsUsed;
   fallback.generationMeta.failureReason = lastFailureCode;
   await setSharedCachedCase(cacheKey, fallback);
   return fallback;

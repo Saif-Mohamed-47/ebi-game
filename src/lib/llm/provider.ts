@@ -215,6 +215,7 @@ async function runWithBackoffRetries<T>(
   operation: (attemptIndex: number) => Promise<{
     data?: T;
     retryable?: boolean;
+    hardProjectQuota?: boolean;
     errorMessage?: string;
     status?: number;
     failureKind?: AiFailureKind;
@@ -232,9 +233,15 @@ async function runWithBackoffRetries<T>(
     deadlineAt?: number;
     signal?: AbortSignal;
   },
-): Promise<{ data?: T; errorMessage?: string; hadRetryableFailure?: boolean }> {
+): Promise<{
+  data?: T;
+  errorMessage?: string;
+  hadRetryableFailure?: boolean;
+  hardProjectQuota?: boolean;
+}> {
   let lastError = 'LLM request failed.';
   let hadRetryableFailure = false;
+  let hardProjectQuota = false;
 
   for (let attempt = 0; attempt <= options.maxRetries; attempt += 1) {
     if (isDeadlineBlocked(options)) {
@@ -292,6 +299,7 @@ async function runWithBackoffRetries<T>(
       );
       if (!outcome.retryable || attempt === options.maxRetries) {
         hadRetryableFailure = Boolean(outcome.retryable);
+        hardProjectQuota = Boolean(outcome.hardProjectQuota);
         break;
       }
       hadRetryableFailure = true;
@@ -351,7 +359,7 @@ async function runWithBackoffRetries<T>(
     await options.sleepFn(waitMs);
   }
 
-  return { errorMessage: lastError, hadRetryableFailure };
+  return { errorMessage: lastError, hadRetryableFailure, hardProjectQuota };
 }
 
 function buildGeminiGenerationConfig(
@@ -378,6 +386,7 @@ async function callGeminiSingleAttempt<T>(
 ): Promise<{
   data?: T;
   retryable?: boolean;
+  hardProjectQuota?: boolean;
   errorMessage?: string;
   status?: number;
   failureKind?: AiFailureKind;
@@ -411,13 +420,16 @@ async function callGeminiSingleAttempt<T>(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      const isHardQuotaExhausted =
+      const isHardProjectQuota =
+        res.status === 429 && /limit:\s*0\b/i.test(errText);
+      const isHardModelQuota =
         res.status === 429 &&
-        /(exceeded your current quota|free_tier_requests|limit:\s*0)/i.test(errText);
+        /(exceeded your current quota|free_tier_requests)/i.test(errText);
       return {
         status: res.status,
         failureKind: res.status === 429 ? '429_rate_limit' : 'http_error',
-        retryable: !isHardQuotaExhausted && isRetryableHttpStatus(res.status),
+        retryable: !isHardProjectQuota && !isHardModelQuota && isRetryableHttpStatus(res.status),
+        hardProjectQuota: isHardProjectQuota,
         errorMessage: `Gemini HTTP ${res.status} (${model}): ${errText.slice(0, 220)}`,
       };
     }
@@ -530,6 +542,9 @@ async function callGeminiJson<T>(
     }
     lastErr = result.errorMessage ?? lastErr;
     console.warn(`[EBI Gemini] model "${model}" failed: ${lastErr}`);
+    if (result.hardProjectQuota) {
+      break;
+    }
   }
 
   throw new Error(lastErr);

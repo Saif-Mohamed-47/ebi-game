@@ -59,4 +59,17 @@ describe('case-repair & Arabic-only prompt constraints', () => {
     expect(prompt).toContain('ممنوع أي حرف لاتيني');
     expect(prompt).toContain('ممنوع نقط جوه الكلمة');
   });
+
+  it('includes structured field/rule feedback in buildFictionalCasePrompt without user-facing error apologies', () => {
+    const prompt = buildFictionalCasePrompt({
+      seed: 'FEEDBACK-CHECK',
+      setting: 'ahwa',
+      difficulty: computeDifficultyProfile(5),
+      trick: { id: 'T1', name: 'تبديل', desc: 'وصف' },
+      retryFeedback: 'suspects[1].name = "الشamy" ← ممنوع خلط عربي/لاتيني',
+    });
+    expect(prompt).toContain('suspects[1].name');
+    expect(prompt).toContain('ممنوع خلط عربي/لاتيني');
+    expect(prompt).not.toContain('مشغولة دلوقتي');
+  });
 });

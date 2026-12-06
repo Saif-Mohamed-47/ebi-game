@@ -343,4 +343,36 @@ describe('casegen fallback tiers', () => {
     expect(res.title).not.toContain('الس.وهاجي');
     expect(res.suspects[1]!.name).not.toContain('amy');
   });
+
+  it('classifies provider_error with failureKind in diagnostics instead of bare provider_error', async () => {
+    const diagnostics: import('@/types/cases').CaseGenDiagnostic[] = [];
+    const truncCaller: LlmCaller = async (opts) => {
+      opts.diagnosticsOut?.push({
+        provider: 'gemini',
+        model: 'gemini-test',
+        attempt: 1,
+        statusCode: 200,
+        failureKind: 'truncated_output',
+        durationMs: 120,
+        outputChars: 99,
+      });
+      throw new Error('Gemini output truncated at MAX_TOKENS');
+    };
+
+    const res = await generateOrLoadCase({
+      seed: 'TIER-DIAG-KIND',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 3,
+      bypassCache: true,
+      llmCaller: truncCaller,
+      diagnostics,
+    });
+
+    expect(res.generationMeta.mode).toBe('offline_fallback');
+    expect(diagnostics.length).toBeGreaterThanOrEqual(1);
+    expect(diagnostics[0]!.failureKind).toBe('truncated_output');
+    expect(diagnostics[0]!.hardFailures).toEqual(['provider_error:truncated_output']);
+    expect(diagnostics[0]!.hardFailures).not.toEqual(['provider_error']);
+  });
 });

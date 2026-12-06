@@ -158,6 +158,8 @@ export interface CaseGenDiagnostic {
   generationMs?: number;
   verificationMs?: number;
   outputChars?: number;
+  failureKind?: string;
+  statusCode?: number;
   hardFailures: string[];
   softWarnings: string[];
   verifier?: {
@@ -190,6 +192,8 @@ export interface CaseServerMeta {
   requestId: string;
   serverTimings: CaseServerTimings;
   deadlineMs: number;
+  infraRetries?: number;
+  attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
 }
 
 /** Mutable telemetry sink filled by `generateOrLoadCase` (server only). */
@@ -199,6 +203,8 @@ export interface CaseGenTelemetry {
   generationMs: number;
   verificationMs: number;
   deadlineMs: number;
+  infraRetries?: number;
+  attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
 }
 
 export interface CaseGenerationMeta {
@@ -211,6 +217,8 @@ export interface CaseGenerationMeta {
   failureReason?: string;
   softWarnings?: string[];
   diagnostics?: CaseGenDiagnostic[];
+  infraRetries?: number;
+  attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
   generatedAt: number;
 }
 

@@ -113,9 +113,86 @@ describe('7-suspects case generation path', () => {
     });
 
     expect(telemetry.deadlineMs).toBe(43_000);
-    expect(timeouts[0]).toBe(25_000);
+    expect(timeouts[0]).toBe(26_000);
     expect(res.suspects).toHaveLength(7);
     expect(res.generationMeta.verifiedByAi).toBe(true);
     expect(telemetry.servedFrom).toBe('generated');
+  });
+
+  it('retries truncated_output on 7 suspects as an infra retry without burning content attempts and delivers verified/unverified case', async () => {
+    const payload = make7SuspectPayload();
+    const culpritId = payload.solution.culpritId;
+    let genCalls = 0;
+    let secondPrompt = '';
+    let maxTokensSeen = 0;
+
+    const caller: LlmCaller = async <T,>(opts: LlmJsonCallOptions) => {
+      if (opts.systemPrompt === EBI_VERIFIER_SYSTEM_PROMPT) {
+        return {
+          provider: 'gemini',
+          model: 'gemini-test',
+          data: {
+            culpritId,
+            evidenceClueIds: [payload.keyClueId ?? 'c5'],
+            logicalHoles: [],
+            invalidContradictionIds: [],
+            equallyImplicatedInnocentIds: [],
+            requiresInterrogation: true,
+            forensicNarrowsToSingleSuspect: false,
+            forensicConsistent: true,
+            reasoning: 'الأدلة تحصر الجاني.',
+          } as unknown as T,
+        };
+      }
+      genCalls += 1;
+      maxTokensSeen = opts.maxTokens ?? 0;
+      if (genCalls === 1) {
+        opts.diagnosticsOut?.push({
+          provider: 'gemini',
+          model: 'gemini-3.5-flash-lite',
+          attempt: 1,
+          statusCode: 200,
+          failureKind: 'truncated_output',
+          durationMs: 4200,
+          outputChars: 4000,
+          error: 'Gemini output truncated at MAX_TOKENS',
+        });
+        throw new Error('Gemini output truncated at MAX_TOKENS');
+      }
+      secondPrompt = opts.userPrompt;
+      return {
+        provider: 'gemini',
+        model: 'gemini-3.5-flash-lite',
+        data: payload as unknown as T,
+      };
+    };
+
+    const telemetry: CaseGenTelemetry = {
+      cacheMs: 0,
+      generationMs: 0,
+      verificationMs: 0,
+      deadlineMs: 0,
+    };
+    const diagnostics: import('@/types/cases').CaseGenDiagnostic[] = [];
+
+    const res = await generateOrLoadCase({
+      seed: 'SEVEN-TRUNC-1',
+      category: 'fictional',
+      egyptianSetting: 'yacht_marina',
+      suspectCount: 7,
+      bypassCache: true,
+      llmCaller: caller,
+      telemetry,
+      diagnostics,
+    });
+
+    expect(maxTokensSeen).toBe(16_384);
+    expect(genCalls).toBe(2);
+    expect(res.suspects).toHaveLength(7);
+    expect(res.generationMeta.verifiedByAi).toBe(true);
+    expect(telemetry.infraRetries).toBe(1);
+    expect(diagnostics[0]?.failureKind).toBe('truncated_output');
+    expect(diagnostics[0]?.hardFailures).toEqual(['provider_error:truncated_output']);
+    expect(secondPrompt).toContain('truncated_output');
   });
 });
