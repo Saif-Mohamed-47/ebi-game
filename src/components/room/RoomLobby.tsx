@@ -191,6 +191,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   );
 
   const [room, setRoom] = useState<RoomState | null>(null);
+  const [serverConfirmedVoterIds, setServerConfirmedVoterIds] = useState<
+    string[]
+  >([]);
   const [transportMode, setTransportMode] = useState<TransportMode>(
     initialMode === 'single_phone' ? 'single_device' : 'local_broadcast',
   );
@@ -1408,6 +1411,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   const handleSyncServerRoom = useCallback(
     (serverRoom: RoomState) => {
+      setServerConfirmedVoterIds(
+        (serverRoom.voting?.votes ?? []).map((v) => v.playerId),
+      );
       setRoom((prev) => {
         if (!prev) return serverRoom;
         return {
@@ -1968,11 +1974,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       const latestRoom = roomRef.current ?? room;
       const localVoted = castPlayerVote(latestRoom, payload);
       const serverVotes = data.room?.voting?.votes ?? [];
-      const mergedVotes = [...(localVoted.voting?.votes ?? [])];
-      for (const sv of serverVotes) {
-        if (!mergedVotes.some((v) => v.playerId === sv.playerId)) {
-          mergedVotes.push(sv);
-        }
+      if (serverVotes.length > 0) {
+        setServerConfirmedVoterIds(serverVotes.map((v) => v.playerId));
+      } else {
+        setServerConfirmedVoterIds((prev) =>
+          prev.includes(payload.playerId) ? prev : [...prev, payload.playerId],
+        );
       }
 
       const confirmedRoom: RoomState = {
@@ -1982,7 +1989,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             data.room?.voting?.startedAt ??
             localVoted.voting?.startedAt ??
             Date.now(),
-          votes: mergedVotes,
+          votes:
+            serverVotes.length > 0
+              ? serverVotes
+              : (localVoted.voting?.votes ?? []),
           closedAt: data.room?.voting?.closedAt ?? null,
         },
         updatedAt: Date.now(),
@@ -2012,13 +2022,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     setRevealError('');
 
     try {
-      const blocked = room.investigation?.blockedVoterIds ?? [];
-      const eligibleVotersCount = room.players.filter(
+      const activeToken = roomTokenRef.current;
+      let latestRoom = room;
+      if (room.settings.mode !== 'single_phone' && activeToken) {
+        const refreshed = await fetchRoomFromLocalServer(room.code, activeToken);
+        if (refreshed) {
+          latestRoom = refreshed;
+          handleSyncServerRoom(refreshed);
+        }
+      }
+      const blocked = latestRoom.investigation?.blockedVoterIds ?? [];
+      const eligibleVotersCount = latestRoom.players.filter(
         (p) => !blocked.includes(p.id),
       ).length;
-      const votesCount = room.voting?.votes.length ?? 0;
+      const votesCount = latestRoom.voting?.votes.length ?? 0;
 
-      const activeToken = roomTokenRef.current;
       const closeRes = await fetch('/api/rooms', {
         method: 'POST',
         headers: {
@@ -2027,9 +2045,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         },
         body: JSON.stringify({
           action: 'close_voting',
-          code: room.code,
+          code: latestRoom.code,
           roomToken: activeToken,
-          caseId: room.activeCase.id,
+          caseId: (latestRoom.activeCase ?? room.activeCase).id,
           votesCount,
           eligibleVotersCount,
         }),
@@ -2045,6 +2063,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         error?: string;
       };
       if (!closeRes.ok || !closePayload.ok || !closePayload.revealToken) {
+        if (closeRes.status === 409 && activeToken) {
+          const synced = await fetchRoomFromLocalServer(room.code, activeToken);
+          if (synced) handleSyncServerRoom(synced);
+        }
         throw new Error(closePayload.error || 'تعذر قفل التصويت حالياً.');
       }
 
@@ -2417,6 +2439,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           voteError={voteError}
           isClosingVoting={isClosingVoting}
           revealError={revealError}
+          serverConfirmedVoterIds={
+            room.settings.mode === 'online' ? serverConfirmedVoterIds : undefined
+          }
           onCastVote={handleCastVote}
           onCloseVotingAndReveal={() => void handleCloseVotingAndReveal()}
         />

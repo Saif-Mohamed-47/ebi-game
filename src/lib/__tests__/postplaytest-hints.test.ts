@@ -5,7 +5,8 @@ import { POST as roomsRoute } from '@/app/api/rooms/route';
 import { buildFallbackCase } from '@/data/fallback-cases';
 import { DEFAULT_AVATAR_CONFIG, generatePlayerUuid } from '@/lib/avatar';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
-import { createInitialRoomState } from '@/lib/room-state';
+import { buildHintPreviewOffer } from '@/lib/hints/hint-engine';
+import { createInitialInvestigationProgress, createInitialRoomState } from '@/lib/room-state';
 import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
 import { clearMemoryRoomStoreForTests, getStoredRoom } from '@/lib/security/room-store';
 import { resetServerVaultForTests, sealCaseForServer } from '@/lib/security/server-vault';
@@ -134,5 +135,35 @@ describe('Post-Playtest A3: Server-Persisted Hint Effects & Requester Verificati
     expect(storedAfter?.room.investigation?.roomPointsPenalty).toBe(
       previewData.offer.consequence.pointsPenalty,
     );
+  });
+
+  it('buildHintPreviewOffer never falls back to blaming eligibleVoters[0] when requestingPlayerId is already blocked', () => {
+    const fullCase = buildFallbackCase({
+      seed: 'HINT-NOBLAME-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+    });
+    const players = [
+      { id: 'p1', name: 'أحمد', avatar: DEFAULT_AVATAR_CONFIG, isHost: true, isReady: true, joinedAt: 1, expression: 'neutral' as const },
+      { id: 'p2', name: 'باسم', avatar: DEFAULT_AVATAR_CONFIG, isHost: false, isReady: true, joinedAt: 2, expression: 'neutral' as const },
+      { id: 'p3', name: 'تامر', avatar: DEFAULT_AVATAR_CONFIG, isHost: false, isReady: true, joinedAt: 3, expression: 'neutral' as const },
+    ];
+    const investigation = {
+      ...createInitialInvestigationProgress(3),
+      blockedVoterIds: ['p1'],
+    };
+
+    const offer = buildHintPreviewOffer({
+      caseData: fullCase,
+      tier: 3,
+      players,
+      investigation,
+      refusingSuspectIds: [],
+      requestingPlayerId: 'p1',
+    });
+
+    expect(offer.consequence.type).not.toBe('block_vote');
+    expect(offer.consequence.affectedPlayerId).toBeUndefined();
   });
 });

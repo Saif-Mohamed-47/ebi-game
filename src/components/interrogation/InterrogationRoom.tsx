@@ -927,9 +927,12 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
             investigation={investigation}
             refusingSuspectIds={refusingSuspectIds}
             requestingPlayer={
-              currentTurnPlayer ??
-              room.players.find((p) => p.id === localPlayerId) ??
-              room.players[0]
+              isSinglePhone
+                ? (currentTurnPlayer ??
+                  room.players.find((p) => p.id === localPlayerId) ??
+                  room.players[0])
+                : (room.players.find((p) => p.id === localPlayerId) ??
+                  room.players[0])
             }
             canRequestHint={isHost || isSinglePhone}
             onHintConfirmed={onHintConfirmed}

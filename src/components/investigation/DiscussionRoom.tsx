@@ -415,7 +415,12 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
             players={room.players}
             investigation={investigation}
             refusingSuspectIds={room.interrogation?.refusingSuspectIds ?? []}
-            requestingPlayer={activeAuthor ?? room.players[0]}
+            requestingPlayer={
+              isSinglePhone
+                ? (activeAuthor ?? room.players[0])
+                : (room.players.find((p) => p.id === localPlayerId) ??
+                  room.players[0])
+            }
             canRequestHint={isHost || isSinglePhone}
             onHintConfirmed={onHintConfirmed}
           />

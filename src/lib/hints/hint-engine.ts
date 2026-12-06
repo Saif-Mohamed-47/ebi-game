@@ -108,8 +108,7 @@ export function buildHintPreviewOffer(params: {
   );
   const targetVoter =
     eligibleVoters.length >= 2
-      ? (eligibleVoters.find((p) => p.id === requestingPlayerId) ??
-        eligibleVoters[0])
+      ? (eligibleVoters.find((p) => p.id === requestingPlayerId) ?? null)
       : null;
 
   let consequence: HintConsequence;
