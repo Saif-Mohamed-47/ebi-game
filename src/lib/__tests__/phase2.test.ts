@@ -620,11 +620,14 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
       llmCaller: mixedScriptCaller,
     });
 
-    expect(attempt).toBe(2);
+    expect(attempt).toBe(1);
     expect(cleanedCase.generationMeta.mode).toBe('ai_gemini');
     expect(cleanedCase.title).toContain('Rolex');
     expect(cleanedCase.title).toContain('Mac');
-    expect(cleanedCase.suspects.some((s) => s.name === 'علاء شكري')).toBe(true);
+    expect(JSON.stringify(cleanedCase)).not.toContain('شoukry');
+    expect(JSON.stringify(cleanedCase)).not.toContain('الشamy');
+    expect(JSON.stringify(cleanedCase)).not.toContain('الس.وهاجي');
+    expect(JSON.stringify(cleanedCase)).not.toContain('привет');
 
     // Interrogation sanitizer rejects mixed Arabic+Latin ("شoukry", "الشamy") and mid-word dot ("الس.وهاجي"), retries once cleanly
     resetInterrogationRuntimeCaches();

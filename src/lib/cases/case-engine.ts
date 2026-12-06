@@ -16,6 +16,7 @@ import {
   buildFictionalCasePrompt,
   buildHistoricalAdaptationPrompt,
   buildInspiredCasePrompt,
+  buildTargetedRepairPrompt,
   buildVerificationUserPrompt,
   EBI_CASE_SYSTEM_PROMPT,
   EBI_VERIFIER_SYSTEM_PROMPT,
@@ -23,6 +24,7 @@ import {
 import { normalizeCaseShape } from '@/lib/cases/case-shape';
 import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import {
+  collectStructuredFieldErrors,
   createSeededRng,
   generateSeededSuspectAvatar,
   repairAiCandidate,
@@ -118,10 +120,9 @@ const MIN_REMAINING_FOR_VERIFIER_MS = 4_000;
 const GENERATOR_TIMEOUT_CAP_MS = 22_000;
 const VERIFIER_TIMEOUT_CAP_MS = 10_000;
 
-/** Absolute generation budget for a given suspect count. */
+/** Absolute generation budget for a given suspect count (+5s for 7 suspects per Decision 3). */
 export function getCaseGenDeadlineMs(suspectCount: number): number {
-  void suspectCount;
-  return CASE_GEN_DEADLINE_MS;
+  return suspectCount >= 7 ? CASE_GEN_DEADLINE_MS + 5_000 : CASE_GEN_DEADLINE_MS;
 }
 
 const DEADLINE_ABORT_MESSAGE = 'casegen request deadline reached (timed out)';
@@ -1141,6 +1142,8 @@ export async function generateOrLoadCase(
     db.taxonomy[(Math.floor(rng() * db.taxonomy.length) + 1) % db.taxonomy.length];
 
   let retryFeedback: string | undefined;
+  let lastRawPayload: RawAiCasePayload | null = null;
+  let lastErrorsSummary = '';
   let lastErrorReason = 'تعذّر التحقق المنطقي من القضية المولّدة.';
   let lastFailureCode: 'provider_error' | 'structural' | 'verifier' | 'quota' =
     'verifier';
@@ -1182,8 +1185,20 @@ export async function generateOrLoadCase(
     let verificationMs: number | undefined;
     let outputChars: number | undefined;
     try {
-      const userPrompt =
-        params.category === 'inspired_by_real'
+      const isTargetedRepair: boolean =
+        attempt === 2 && lastRawPayload !== null && lastErrorsSummary.length > 0;
+      const baseMaxTokens =
+        suspectCount >= 7 ? 8_192 : suspectCount >= 5 ? 11_264 : 9_728;
+      const genMaxTokens = isTargetedRepair
+        ? Math.max(2_048, Math.floor(baseMaxTokens / 2))
+        : baseMaxTokens;
+      const userPrompt: string = isTargetedRepair
+        ? buildTargetedRepairPrompt({
+            previousPayload: lastRawPayload,
+            errorsSummary: lastErrorsSummary,
+            suspectCount,
+          })
+        : params.category === 'inspired_by_real'
           ? buildInspiredCasePrompt({
               seed: cleanSeed,
               setting: params.egyptianSetting,
@@ -1203,17 +1218,22 @@ export async function generateOrLoadCase(
               retryFeedback,
             });
 
+      const attemptCapMs = isTargetedRepair
+        ? 10_000
+        : suspectCount >= 7
+          ? GENERATOR_TIMEOUT_CAP_MS + 3_000
+          : GENERATOR_TIMEOUT_CAP_MS;
       const genTimeoutMs = Math.max(
         1_000,
-        Math.min(GENERATOR_TIMEOUT_CAP_MS, remBeforeGen - 1_500),
+        Math.min(attemptCapMs, remBeforeGen - 1_500),
       );
       const genStart = Date.now();
-      const { data, provider, model } = await withAbort(
+      const llmResult: LlmJsonCallResult<RawAiCasePayload> = await withAbort(
         llmCaller<RawAiCasePayload>({
           systemPrompt: EBI_CASE_SYSTEM_PROMPT,
           userPrompt,
-          temperature: 0.7,
-          maxTokens: suspectCount >= 5 ? 12_288 : 9_728,
+          temperature: isTargetedRepair ? 0.4 : 0.7,
+          maxTokens: genMaxTokens,
           timeoutMs: genTimeoutMs,
           maxRetries: 0,
           maxModelFallbacks: 1,
@@ -1222,6 +1242,8 @@ export async function generateOrLoadCase(
         }),
         deadlineSignal,
       );
+      const { data, provider, model } = llmResult;
+      lastRawPayload = data;
       generationMs = Date.now() - genStart;
       if (telemetry) telemetry.generationMs += generationMs;
       attemptProvider = provider;
@@ -1298,7 +1320,12 @@ export async function generateOrLoadCase(
           hardFailures: tiered.hard,
           softWarnings: tiered.soft,
         });
-        retryFeedback = `أخطاء هيكلية حرجة: ${tiered.hard.join(' | ')}`;
+        const fieldErrs = collectStructuredFieldErrors(candidate, suspectCount);
+        const formattedFields = fieldErrs
+          .map((e) => `${e.field} = "${e.value}" ← ${e.rule}`)
+          .join('\n');
+        lastErrorsSummary = formattedFields || tiered.hard.slice(0, 5).join(' | ');
+        retryFeedback = `أخطاء هيكلية حرجة:\n${lastErrorsSummary}`;
         lastFailureCode = 'structural';
         console.warn(
           `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=hard_rejected reason=${tiered.hard.join(' | ')}`,
@@ -1392,7 +1419,8 @@ export async function generateOrLoadCase(
         }
 
         lastFailureCode = 'verifier';
-        retryFeedback = `فشل التحقق (${acceptance.hardFailures.join(', ')}): المراجع استنتج (${verdict.culpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). السبب: ${verdict.reasoning}. غيّر بنية الأدلة والتناقضات، مش الأسماء. الأسماء المكررة هتترفض.`;
+        lastErrorsSummary = `المراجع استنتج (${verdict.culpritId ?? 'غير محدد'}) بدل (${candidate.solution.culpritId}). السبب: ${verdict.reasoning}`;
+        retryFeedback = `فشل التحقق (${acceptance.hardFailures.join(', ')}): ${lastErrorsSummary}. غيّر بنية الأدلة والتناقضات، مش الأسماء. الأسماء المكررة هتترفض.`;
         console.warn(
           `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=verifier_rejected reason=${acceptance.hardFailures.join(',')}|predicted:${verdict.culpritId}_expected:${candidate.solution.culpritId}`,
         );

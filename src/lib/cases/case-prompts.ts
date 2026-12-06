@@ -31,6 +31,11 @@ function resolveSettingDescription(setting: EgyptianSetting): string {
   return found.label;
 }
 
+export const ARABIC_TEXT_CONSTRAINTS = `قيود كتابة إلزامية (تُرفض القضية تلقائياً عند مخالفتها):
+- أسماء عربية من كلمتين فقط (مثال: طارق المنشاوي، سارة الحلواني) وممنوع الأرقام بدل الأسماء.
+- عربي فقط: ممنوع أي حرف لاتيني جوه كلمة عربية (زي الشamy) وممنوع أي حروف أجنبية غير عربية.
+- ممنوع نقط جوه الكلمة، واستخدم مسافة بعد أي اختصار (مثال: د. أحمد مش د.أحمد).`;
+
 export function buildFictionalCasePrompt(params: {
   seed: string;
   setting: EgyptianSetting;
@@ -40,9 +45,14 @@ export function buildFictionalCasePrompt(params: {
 }): string {
   const settingDesc = resolveSettingDescription(params.setting);
   const forensicTestCount = params.difficulty.suspectCount >= 7 ? 5 : 4;
+  const sevenSuspectBrevity =
+    params.difficulty.suspectCount >= 7
+      ? '\n- وضع 7 مشتبهين (مهم جداً): خلي كل حقل نصي مختصر ومباشر (8 إلى 18 كلمة كحد أقصى لكل حقل في المشتبهين والأدلة) عشان الاستجابة تكتمل بسرعة ووضوح.'
+      : '';
   return `صمم قضية تحقيق جديدة بالكامل بأجواء مصرية (${settingDesc}) مستخدماً seed: ${params.seed}.
+${ARABIC_TEXT_CONSTRAINTS}
 مستوى التعقيد المطلوب:
-- عدد المشتبه فيهم بالضبط: ${params.difficulty.suspectCount} (واحد بس isCulprit: true).
+- عدد المشتبه فيهم بالضبط: ${params.difficulty.suspectCount} (واحد بس isCulprit: true).${sevenSuspectBrevity}
 - شرط حاسم للتنوع: كل واحد من الـ ${params.difficulty.suspectCount} مشتبه فيهم لازم يكون له دافع مختلف تماماً (motive فريد) وأسلوب كلام وشخصية مختلفة تماماً (personality فريدة) وحجة غياب فريدة ومكان مختلف (alibi فريد). ممنوع تماماً تكرار نفس الدافع أو نفس أسلوب الكلام أو ترك أي حقل ناقص!
 - عدد الأدلة بالضبط: ${params.difficulty.cluesCount} موزعة على rounds (1 و 2 و 3):
   * round 1: أدلة مبهمة + دليل مضلل واحد على الأقل (isRedHerring: true) بيشاور على مشتبه بريء (misleadsSuspectId). ممنوع وضع أي دليل حاسم (decisive: true) في round 1.
@@ -142,10 +152,15 @@ export function buildInspiredCasePrompt(params: {
   const tricksText = params.secondaryTrick
     ? `${params.trick.name} (${params.trick.desc}) + ${params.secondaryTrick.name} (${params.secondaryTrick.desc})`
     : `${params.trick.name} (${params.trick.desc})`;
+  const sevenSuspectBrevity =
+    params.difficulty.suspectCount >= 7
+      ? '\n- وضع 7 مشتبهين (مهم جداً): خلي كل حقل نصي مختصر ومباشر (8 إلى 18 كلمة كحد أقصى لكل حقل في المشتبهين والأدلة).'
+      : '';
 
   return `صمم قضية جديدة كلياً ومبتكرة "مستوحاة من حيلة حقيقية" (seed: ${params.seed}) في ${settingDesc}.
+${ARABIC_TEXT_CONSTRAINTS}
 الحيلة التقنية الأساسية المطلوبة: ${tricksText}.
-شرط حاسم:
+شرط حاسم:${sevenSuspectBrevity}
 - خد الفكرة التقنية للحيلة بس.
 - ممنوع تماماً تشابه القصة الجديدة مع أي قضية تاريخية مشهورة في الأسماء أو البلد أو الوظائف أو تسلسل الأحداث! اخترع أشخاص وأماكن ووقائع جديدة 100%.
 - سمّي الضحية (المجني عليه) باسم مصري خيالي واضح ومكشوف من أول جملة (مثال: الحاج محسن / الأستاذ عاصم / دكتورة منى)، وممنوع تماماً كتابة "المجني عليه (شخصية رقم 1)" أو أي أرقام بدل الأسماء.
@@ -279,6 +294,29 @@ export function buildHistoricalAdaptationPrompt(params: {
   "discussionPrompts": ["مين كان عنده فرصة؟", "إيه التناقض الأوضح في الوقائع؟", "إزاي الحيلة اتنفذت؟"],
   "commonMistakes": "أشهر غلطات التخمين في القضية دي"
 }`;
+}
+
+/**
+ * Targeted repair prompt for attempt 2 (Decision 2b): fixes only broken fields/logic
+ * from attempt 1 instead of regenerating the entire case from scratch.
+ */
+export function buildTargetedRepairPrompt(params: {
+  previousPayload: unknown;
+  errorsSummary: string;
+  suspectCount: number;
+}): string {
+  const snapshot = JSON.stringify(params.previousPayload);
+  const clipped = snapshot.length > 9000 ? snapshot.slice(0, 9000) : snapshot;
+  return `أصلح القضية التالية فقط بناءً على الأخطاء المحددة — حافظ على نفس الأشخاص والأحداث السليمة وأصلح الحقول المكسورة فقط:
+${ARABIC_TEXT_CONSTRAINTS}
+عدد المشتبهين المطلوب: ${params.suspectCount} (واحد فقط isCulprit: true).
+الأخطاء المطلوب إصلاحها:
+${params.errorsSummary}
+
+المسودة السابقة (JSON):
+${clipped}
+
+أعد نفس بنية JSON الكاملة بعد الإصلاح فقط.`;
 }
 
 export const EBI_VERIFIER_SYSTEM_PROMPT = `أنت محقق منطقي مستقل (Logic Verifier) في لعبة EBI.

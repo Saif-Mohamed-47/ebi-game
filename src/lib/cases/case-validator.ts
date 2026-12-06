@@ -15,6 +15,7 @@ import {
   containsMidWordDot,
   containsMixedArabicLatinWord,
   containsPlaceholderCharacterLabel,
+  repairCorruptedTextField,
 } from '@/lib/security/text-sanitize';
 import type { GeneratedCase } from '@/types/cases';
 import type { AvatarAccessory, AvatarConfig, HairStyle } from '@/types/game';
@@ -131,12 +132,204 @@ const FALLBACK_PERSONALITIES = [
   'غامض وقليل الكلام',
 ];
 
+const EGYPTIAN_FIRST_NAMES = [
+  'أحمد', 'محمد', 'طارق', 'ياسر', 'كريم', 'هشام', 'شريف',
+  'مروان', 'وليد', 'حسام', 'نادر', 'رامي', 'عمرو', 'خالد',
+];
+const EGYPTIAN_LAST_NAMES = [
+  'الشهاوي', 'المنشاوي', 'السيوفي', 'الجوهري', 'الدمرداش', 'الغندور', 'البنا',
+  'الحلواني', 'السعدني', 'الرفاعي', 'النجار', 'الصاوي', 'المليجي', 'الكيلاني',
+];
+
+function generateUniqueEgyptianName(seedKey: string, used: Set<string>): string {
+  const base = hashSeed(seedKey);
+  const total = EGYPTIAN_FIRST_NAMES.length * EGYPTIAN_LAST_NAMES.length;
+  for (let offset = 0; offset < total; offset += 1) {
+    const idx = (base + offset) % total;
+    const first = EGYPTIAN_FIRST_NAMES[idx % EGYPTIAN_FIRST_NAMES.length]!;
+    const last = EGYPTIAN_LAST_NAMES[Math.floor(idx / EGYPTIAN_FIRST_NAMES.length)]!;
+    const candidate = `${first} ${last}`;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
+  return `عادل ${EGYPTIAN_LAST_NAMES[base % EGYPTIAN_LAST_NAMES.length]!}`;
+}
+
+export interface CaseTextRepairResult {
+  repairedCase: GeneratedCase;
+  repairedFields: string[];
+  unrecoverableFields: string[];
+}
+
+/**
+ * Walks every player-visible and solution text field of `candidate`, applying
+ * `repairCorruptedTextField` (abbreviation spacing, stray CJK/Latin stripping,
+ * mid-word dot cleanup). Replaces heavily-corrupted suspect names with unique
+ * combinatorially-generated Egyptian names.
+ */
+export function repairCorruptedCaseText(
+  candidate: GeneratedCase,
+): CaseTextRepairResult {
+  const repairedFields: string[] = [];
+  const unrecoverableFields: string[] = [];
+  const usedNames = new Set(
+    candidate.suspects.map((s) => s.name?.trim()).filter(Boolean),
+  );
+
+  const fixField = (field: string, value: string | undefined): string => {
+    if (!value) return value ?? '';
+    const r = repairCorruptedTextField(value);
+    if (r.repaired) repairedFields.push(field);
+    if (r.unrecoverable) unrecoverableFields.push(field);
+    return r.text;
+  };
+
+  const suspects = candidate.suspects.map((s, i) => {
+    const nameRes = repairCorruptedTextField(s.name ?? '');
+    let nextName = nameRes.text;
+    if (nameRes.unrecoverable || nameRes.needsNameFallback || !nextName) {
+      nextName = generateUniqueEgyptianName(`${candidate.seed}:${s.id}:${i}`, usedNames);
+      repairedFields.push(`suspects[${i}].name`);
+    } else if (nameRes.repaired) {
+      repairedFields.push(`suspects[${i}].name`);
+    }
+    return {
+      ...s,
+      name: nextName,
+      role: fixField(`suspects[${i}].role`, s.role),
+      personality: fixField(`suspects[${i}].personality`, s.personality),
+      alibi: fixField(`suspects[${i}].alibi`, s.alibi),
+      motive: fixField(`suspects[${i}].motive`, s.motive),
+      secret: fixField(`suspects[${i}].secret`, s.secret),
+      telltaleFlaw: fixField(`suspects[${i}].telltaleFlaw`, s.telltaleFlaw),
+    };
+  });
+
+  const clues = candidate.clues.map((c, i) => ({
+    ...c,
+    title: fixField(`clues[${i}].title`, c.title),
+    description: fixField(`clues[${i}].description`, c.description),
+    innocentExplanation: fixField(
+      `clues[${i}].innocentExplanation`,
+      c.innocentExplanation,
+    ),
+    culpritConnection: fixField(
+      `clues[${i}].culpritConnection`,
+      c.culpritConnection,
+    ),
+  }));
+
+  const contradictions = (candidate.contradictions ?? []).map((c, i) =>
+    typeof c === 'string'
+      ? fixField(`contradictions[${i}]`, c)
+      : {
+          ...c,
+          claimA: fixField(`contradictions[${i}].claimA`, c.claimA),
+          claimB: fixField(`contradictions[${i}].claimB`, c.claimB),
+          probeQuestionA: fixField(
+            `contradictions[${i}].probeQuestionA`,
+            c.probeQuestionA,
+          ),
+          probeQuestionB: fixField(
+            `contradictions[${i}].probeQuestionB`,
+            c.probeQuestionB,
+          ),
+          ...(c.legacyText
+            ? { legacyText: fixField(`contradictions[${i}].legacyText`, c.legacyText) }
+            : {}),
+        },
+  ) as GeneratedCase['contradictions'];
+
+  const culprit = suspects.find((s) => s.id === candidate.solution.culpritId);
+  const repairedCase: GeneratedCase = {
+    ...candidate,
+    title: fixField('title', candidate.title),
+    ...(candidate.victim !== undefined
+      ? { victim: fixField('victim', candidate.victim) }
+      : {}),
+    settingLabel: fixField('settingLabel', candidate.settingLabel),
+    incidentSummary: fixField('incidentSummary', candidate.incidentSummary),
+    trickName: fixField('trickName', candidate.trickName),
+    suspects,
+    clues,
+    contradictions,
+    discussionPrompts: (candidate.discussionPrompts ?? []).map((p, i) =>
+      fixField(`discussionPrompts[${i}]`, p),
+    ),
+    solution: {
+      ...candidate.solution,
+      culpritName:
+        culprit?.name || fixField('solution.culpritName', candidate.solution.culpritName),
+      timeline: (candidate.solution.timeline ?? []).map((t, i) =>
+        fixField(`solution.timeline[${i}]`, t),
+      ),
+      howItWasDone: fixField('solution.howItWasDone', candidate.solution.howItWasDone),
+      commonMistakes: fixField(
+        'solution.commonMistakes',
+        candidate.solution.commonMistakes,
+      ),
+      trickExplanation: fixField(
+        'solution.trickExplanation',
+        candidate.solution.trickExplanation,
+      ),
+    },
+  };
+
+  return { repairedCase, repairedFields, unrecoverableFields };
+}
+
+export interface StructuredFieldError {
+  field: string;
+  value: string;
+  rule: string;
+}
+
+export function collectStructuredFieldErrors(
+  candidate: GeneratedCase,
+  expectedSuspectCount: number,
+): StructuredFieldError[] {
+  const errors: StructuredFieldError[] = [];
+  const push = (field: string, value: string, rule: string) => {
+    if (errors.length < 5) {
+      errors.push({ field, value: value.slice(0, 60), rule });
+    }
+  };
+  if (candidate.suspects.length !== expectedSuspectCount) {
+    push(
+      'suspects',
+      String(candidate.suspects.length),
+      `لازم عدد المشتبهين يكون ${expectedSuspectCount} بالظبط`,
+    );
+  }
+  const seenNames = new Set<string>();
+  candidate.suspects.forEach((s, i) => {
+    if (!s.name?.trim()) {
+      push(`suspects[${i}].name`, s.name ?? '', 'اسم المشتبه فاضي');
+    } else if (seenNames.has(s.name.trim())) {
+      push(`suspects[${i}].name`, s.name, 'اسم مكرر — اخترع اسم مصري مختلف');
+    }
+    seenNames.add(s.name?.trim() ?? '');
+    if (containsMixedArabicLatinWord(s.name ?? '')) {
+      push(`suspects[${i}].name`, s.name, 'ممنوع خلط عربي/لاتيني في الاسم');
+    }
+    if (containsMidWordDot(s.name ?? '')) {
+      push(`suspects[${i}].name`, s.name, 'ممنوع نقط جوه الكلمة');
+    }
+  });
+  return errors;
+}
+
 /**
  * Repairs minor structural omissions in an AI-generated case candidate
- * (duplicate/missing motives & personalities, missing red-herring/decisive flags,
- * missing keyClueId, or missing culprit contradiction) before validation.
+ * (corrupted mixed/foreign text, duplicate/missing motives & personalities,
+ * missing red-herring/decisive flags, missing keyClueId, or missing culprit
+ * contradiction) before validation.
  */
 export function repairAiCandidate(candidate: GeneratedCase): GeneratedCase {
+  const { repairedCase } = repairCorruptedCaseText(candidate);
+  candidate = repairedCase;
   const seenMotives = new Set<string>();
   const seenPersonalities = new Set<string>();
 
@@ -466,13 +659,19 @@ export function validateGeneratedCaseStructureTiered(
   }
 
   // Safety, foreign-script (CJK/Cyrillic), mixed Arabic+Latin, mid-word dots, and placeholder checks
+  const textRepair = repairCorruptedCaseText(candidate);
+  if (textRepair.repairedFields.length > 0) {
+    soft.push(`repaired_corrupted_text:${textRepair.repairedFields.slice(0, 3).join(',')}`);
+  }
+  const checkedCandidate = textRepair.repairedCase;
+
   const fullText = [
-    candidate.title,
-    candidate.victim ?? '',
-    candidate.settingLabel,
-    candidate.incidentSummary,
-    candidate.trickName,
-    ...candidate.suspects.flatMap((s) => [
+    checkedCandidate.title,
+    checkedCandidate.victim ?? '',
+    checkedCandidate.settingLabel,
+    checkedCandidate.incidentSummary,
+    checkedCandidate.trickName,
+    ...checkedCandidate.suspects.flatMap((s) => [
       s.name,
       s.role,
       s.personality,
@@ -481,13 +680,13 @@ export function validateGeneratedCaseStructureTiered(
       s.secret,
       s.telltaleFlaw,
     ]),
-    ...candidate.clues.flatMap((c) => [
+    ...checkedCandidate.clues.flatMap((c) => [
       c.title,
       c.description,
       c.innocentExplanation,
       c.culpritConnection,
     ]),
-    ...(candidate.contradictions ?? []).flatMap((c) =>
+    ...(checkedCandidate.contradictions ?? []).flatMap((c) =>
       typeof c === 'string'
         ? [c]
         : [
@@ -499,15 +698,15 @@ export function validateGeneratedCaseStructureTiered(
             formatContradictionText(c),
           ],
     ),
-    ...(candidate.discussionPrompts ?? []),
-    candidate.solution.culpritName,
-    ...(candidate.solution.timeline ?? []),
-    candidate.solution.howItWasDone,
-    candidate.solution.commonMistakes,
-    candidate.solution.trickExplanation,
+    ...(checkedCandidate.discussionPrompts ?? []),
+    checkedCandidate.solution.culpritName,
+    ...(checkedCandidate.solution.timeline ?? []),
+    checkedCandidate.solution.howItWasDone,
+    checkedCandidate.solution.commonMistakes,
+    checkedCandidate.solution.trickExplanation,
   ].join(' ');
 
-  if (containsForeignScriptCharacters(fullText)) {
+  if (textRepair.unrecoverableFields.length > 0 || containsForeignScriptCharacters(fullText)) {
     hard.push(
       'Generated case contains unexpected non-Arabic/Latin script characters (CJK/Cyrillic/foreign letters).',
     );

@@ -160,13 +160,24 @@ export function containsMixedArabicLatinWord(text: string): boolean {
   return false;
 }
 
+/** Normalizes "د.أحمد" / "أ.سارة" / "م.كريم" to "د. أحمد" before dot checking. */
+export function normalizeArabicAbbreviationSpacing(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+  return text.replace(
+    /(^|[\s،؛:(«"'])([دأم])\.([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]{2,})/g,
+    '$1$2. $3',
+  );
+}
+
 /**
  * Returns true if any token has a misplaced dot inside a word (e.g. "الس.وهاجي").
- * Decimal numbers (10.5), sentence boundaries ("انتهى. ثم"), and ellipses ("...") pass cleanly.
+ * Decimal numbers (10.5), sentence boundaries ("انتهى. ثم"), honorifics ("د.أحمد"),
+ * and ellipses ("...") pass cleanly.
  */
 export function containsMidWordDot(text: string): boolean {
   if (!text || typeof text !== 'string') return false;
-  const tokens = text.split(/[\s،؛؟!:"'«»()\[\]{}—–\-/\\|+*=]+/);
+  const normalized = normalizeArabicAbbreviationSpacing(text);
+  const tokens = normalized.split(/[\s،؛؟!:"'«»()\[\]{}—–\-/\\|+*=]+/);
   for (const raw of tokens) {
     const trimmed = raw.replace(/^\.+|\.+$/g, '');
     if (!trimmed || trimmed.includes('..')) continue;
@@ -207,7 +218,7 @@ export function containsCorruptedAiText(text: string): boolean {
  */
 export function sanitizeCorruptedAiText(text: string): string {
   if (!text || typeof text !== 'string') return '';
-  return text
+  return normalizeArabicAbbreviationSpacing(text)
     .replace(FOREIGN_SCRIPT_GLOBAL_REGEX, '')
     .replace(
       /([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF])\.([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF])/g,
@@ -215,6 +226,61 @@ export function sanitizeCorruptedAiText(text: string): string {
     )
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+export interface TextFieldRepairResult {
+  text: string;
+  repaired: boolean;
+  unrecoverable: boolean;
+  needsNameFallback: boolean;
+}
+
+/**
+ * Repairs a single AI text field: normalizes "د.أحمد" -> "د. أحمد", strips foreign scripts,
+ * removes mid-word dots, and strips stray Latin characters from mixed Arabic/Latin tokens
+ * when Latin letters are < 40% of the token's letters.
+ */
+export function repairCorruptedTextField(raw: string): TextFieldRepairResult {
+  if (!raw || typeof raw !== 'string') {
+    return { text: '', repaired: false, unrecoverable: false, needsNameFallback: false };
+  }
+  const original = raw;
+  const foreignCharsCount = (original.match(FOREIGN_SCRIPT_GLOBAL_REGEX) ?? []).length;
+  const totalNonSpace = original.replace(/\s+/g, '').length;
+  if (totalNonSpace > 0 && foreignCharsCount / totalNonSpace > 0.5) {
+    return {
+      text: original,
+      repaired: false,
+      unrecoverable: true,
+      needsNameFallback: true,
+    };
+  }
+
+  let needsNameFallback = false;
+  let working = normalizeArabicAbbreviationSpacing(original);
+  // Process mixed Arabic+Latin tokens
+  working = working.replace(/[\u0600-\u06FF\u0750-\u077FA-Za-z]+/g, (token) => {
+    const arMatches = token.match(/[\u0600-\u06FF\u0750-\u077F]/g) ?? [];
+    const latMatches = token.match(/[A-Za-z]/g) ?? [];
+    if (arMatches.length > 0 && latMatches.length > 0) {
+      const ratio = latMatches.length / (arMatches.length + latMatches.length);
+      if (ratio < 0.4) {
+        return token.replace(/[A-Za-z]+/g, '');
+      }
+      needsNameFallback = true;
+      return token.replace(/[A-Za-z]+/g, '');
+    }
+    return token;
+  });
+
+  working = sanitizeCorruptedAiText(working);
+  const unrecoverable = original.trim().length > 0 && working.length === 0;
+  return {
+    text: working,
+    repaired: working !== original,
+    unrecoverable,
+    needsNameFallback,
+  };
 }
 
 export function containsPlaceholderCharacterLabel(text: string): boolean {

@@ -290,4 +290,57 @@ describe('casegen fallback tiers', () => {
 
     expect(res.generationMeta.fallbackReason).toContain('logical_hole');
   });
+
+  it('repairs corrupted mixed Arabic/Latin text and mid-word dots on attempt 1 without falling back', async () => {
+    const corruptedBase = makeValidBasePayload({
+      title: 'لغز د.أحمد في الس.وهاجي',
+    });
+    corruptedBase.suspects[1] = {
+      ...corruptedBase.suspects[1]!,
+      name: 'الشamy',
+    };
+
+    const repairedCaller: LlmCaller = async <T>(
+      opts: LlmJsonCallOptions,
+    ): Promise<LlmJsonCallResult<T>> => {
+      if (opts.systemPrompt === EBI_VERIFIER_SYSTEM_PROMPT) {
+        return {
+          provider: 'gemini',
+          model: 'gemini-test',
+          data: {
+            culpritId: 's1',
+            evidenceClueIds: ['c5'],
+            logicalHoles: [],
+            invalidContradictionIds: [],
+            equallyImplicatedInnocentIds: [],
+            requiresInterrogation: true,
+            forensicNarrowsToSingleSuspect: false,
+            forensicConsistent: true,
+            reasoning: 'الأدلة تشير لعادل.',
+          } as unknown as T,
+        };
+      }
+      return {
+        provider: 'gemini',
+        model: 'gemini-test',
+        data: corruptedBase as unknown as T,
+      };
+    };
+
+    const res = await generateOrLoadCase({
+      seed: 'TIER-REPAIR-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+      bypassCache: true,
+      llmCaller: repairedCaller,
+    });
+
+    expect(res.generationMeta.mode).toBe('ai_gemini');
+    expect(res.generationMeta.verifiedByAi).toBe(true);
+    expect(res.generationMeta.attempts).toBe(1);
+    expect(res.title).toContain('د. أحمد');
+    expect(res.title).not.toContain('الس.وهاجي');
+    expect(res.suspects[1]!.name).not.toContain('amy');
+  });
 });

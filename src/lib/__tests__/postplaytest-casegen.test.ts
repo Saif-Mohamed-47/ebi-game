@@ -206,10 +206,10 @@ describe('Post-Playtest C2: Tiered Validation, Repair, and Relaxation Ladder', (
     expect(validateCaseForensic(result).valid).toBe(true);
   });
 
-  it('never relaxes hard safety/sanitization errors (e.g. mixed Arabic+Latin word)', async () => {
+  it('never relaxes hard safety/sanitization errors (e.g. unrecoverable foreign script)', async () => {
     const llmCaller: LlmCaller = async <T>(): Promise<LlmJsonCallResult<T>> => {
       const flawed = makeSoftFlawedAiPayload();
-      flawed.suspects[1]!.name = 'علاء الشamy';
+      flawed.title = '漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字';
       return {
         provider: 'gemini',
         model: 'gemini-test',
