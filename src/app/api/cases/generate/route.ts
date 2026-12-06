@@ -52,7 +52,7 @@ const VALID_SETTINGS = new Set<EgyptianSetting>([
   'wust_elbalad',
 ]);
 
-const VALID_MODES = new Set(['online', 'single_phone', 'duel']);
+const VALID_MODES = new Set(['online', 'single_phone', 'duel', '3', '5', '6', '7']);
 
 export async function POST(req: NextRequest) {
   const routeStartedAt = Date.now();
@@ -230,6 +230,18 @@ export async function POST(req: NextRequest) {
     });
     console.info(
       `[EBI CaseGen][tally] key=${modeKey} servedFrom=${serverMeta.servedFrom} totalMs=${serverMeta.serverTimings.totalMs} attempts=${fullCase.generationMeta.attempts} failure=${failureTag ?? 'none'}`,
+    );
+    console.info(
+      '[EBI CaseGen][request]',
+      JSON.stringify({
+        mode: modeKey,
+        suspectCount,
+        servedFrom: serverMeta.servedFrom,
+        attempts: fullCase.generationMeta.attempts,
+        attemptKinds: serverMeta.attemptKinds ?? [],
+        totalMs: serverMeta.serverTimings.totalMs,
+        requestId,
+      }),
     );
     console.info('[EBI CaseGen][served]', JSON.stringify(serverMeta));
 

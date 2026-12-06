@@ -45,6 +45,14 @@ export function resolveCaseGenModeKey(params: {
   suspectCount: number;
 }): CaseGenModeKey {
   if (params.mode === 'duel') return 'duel';
+  if (
+    params.mode === '3' ||
+    params.mode === '5' ||
+    params.mode === '6' ||
+    params.mode === '7'
+  ) {
+    return `s${Number(params.mode)}`;
+  }
   return `s${params.suspectCount}`;
 }
 

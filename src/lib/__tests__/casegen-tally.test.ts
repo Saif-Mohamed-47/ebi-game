@@ -14,6 +14,9 @@ describe('casegen-tally', () => {
   it('tracks generated, unverified, fallback, and cacheFallback separately with p50/p95 and duel isolation', () => {
     expect(resolveCaseGenModeKey({ mode: 'duel', suspectCount: 5 })).toBe('duel');
     expect(resolveCaseGenModeKey({ mode: 'online', suspectCount: 5 })).toBe('s5');
+    expect(resolveCaseGenModeKey({ mode: '3', suspectCount: 3 })).toBe('s3');
+    expect(resolveCaseGenModeKey({ mode: '6', suspectCount: 5 })).toBe('s6');
+    expect(resolveCaseGenModeKey({ mode: '7', suspectCount: 7 })).toBe('s7');
     expect(resolveCaseGenModeKey({ suspectCount: 6 })).toBe('s6');
 
     recordCaseGenOutcome({
