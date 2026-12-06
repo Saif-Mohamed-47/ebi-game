@@ -1262,8 +1262,11 @@ export function applyHeartbeatSnapshot(
   }
 
   const rev = payload.stateRev;
+  const phaseAhead = Boolean(
+    rev?.phase && phaseOrderIndex(rev.phase) > phaseOrderIndex(room.phase),
+  );
   const needsFullFetch = Boolean(
-    (rev?.phase && rev.phase !== room.phase) ||
+    phaseAhead ||
       (typeof rev?.votesCount === 'number' &&
         rev.votesCount !== (room.voting?.votes.length ?? 0)) ||
       (rev?.closedAt && rev.closedAt !== (room.voting?.closedAt ?? null)) ||
@@ -1271,7 +1274,7 @@ export function applyHeartbeatSnapshot(
         incomingTurnIndex > currentTurnIndex) ||
       (typeof rev?.lastAutoSkipAt === 'number' &&
         rev.lastAutoSkipAt > (room.interrogation?.lastAutoSkip?.at ?? 0)) ||
-      (typeof rev?.updatedAt === 'number' && rev.updatedAt > room.updatedAt),
+      (typeof rev?.updatedAt === 'number' && rev.updatedAt > room.updatedAt + 1),
   );
 
   return {
@@ -1301,4 +1304,91 @@ export function shouldAnnounceAutoSkip(
     return false;
   }
   return !prevSeenAt || nextAt > prevSeenAt;
+}
+
+const PHASE_ORDER: readonly RoomPhase[] = [
+  'lobby',
+  'briefing_preview',
+  'case_briefing',
+  'interrogation',
+  'duel',
+  'discussion',
+  'voting',
+  'reveal',
+];
+
+function phaseOrderIndex(phase: RoomPhase): number {
+  const idx = PHASE_ORDER.indexOf(phase);
+  return idx >= 0 ? idx : 0;
+}
+
+function mergePresenceMonotonic(
+  localPresence?: Record<string, number>,
+  serverPresence?: Record<string, number>,
+): Record<string, number> | undefined {
+  if (!localPresence && !serverPresence) return undefined;
+  const merged: Record<string, number> = { ...(localPresence ?? {}) };
+  if (serverPresence) {
+    for (const [id, ts] of Object.entries(serverPresence)) {
+      if (typeof ts === 'number' && Number.isFinite(ts)) {
+        merged[id] = Math.max(merged[id] ?? 0, ts);
+      }
+    }
+  }
+  return merged;
+}
+
+/**
+ * Pure monotonic merge of an incoming server snapshot onto the local room state.
+ * Prevents stale server snapshots (still in lobby or lower phase) from rolling back
+ * a freshly started local case.
+ */
+export function mergeServerSnapshot(
+  local: RoomState,
+  server: RoomState,
+): RoomState {
+  if (server.code !== local.code) {
+    return server;
+  }
+
+  const mergedPresence = mergePresenceMonotonic(
+    local.presence,
+    server.presence,
+  );
+
+  // If local already has an active case and server is behind without one, keep local case & phase
+  if (
+    local.activeCase &&
+    !server.activeCase &&
+    server.updatedAt <= local.updatedAt
+  ) {
+    return {
+      ...local,
+      hostId: server.hostId,
+      players: server.players,
+      settings: server.settings,
+      presence: mergedPresence,
+    };
+  }
+
+  // Same active case: server is authoritative for progress, but never move phase backwards
+  if (
+    local.activeCase?.id &&
+    server.activeCase?.id === local.activeCase.id
+  ) {
+    const safePhase =
+      phaseOrderIndex(server.phase) < phaseOrderIndex(local.phase)
+        ? local.phase
+        : server.phase;
+    return {
+      ...server,
+      phase: safePhase,
+      presence: mergedPresence,
+    };
+  }
+
+  return {
+    ...server,
+    presence: mergedPresence,
+  };
 }

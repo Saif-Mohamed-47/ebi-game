@@ -42,6 +42,7 @@ import type {
   CaseClue,
   CaseContradiction,
   CaseForensic,
+  CaseGenDiagnostic,
   CaseSuspect,
   GeneratedCase,
   HistoricalCaseRecord,
@@ -834,6 +835,7 @@ export interface GenerateCaseParams {
   forceFallback?: boolean;
   fallbackReasonOverride?: string;
   bypassCache?: boolean;
+  diagnostics?: CaseGenDiagnostic[];
   llmCaller?: LlmCaller;
 }
 
@@ -1080,6 +1082,7 @@ export async function generateOrLoadCase(
     hardFailureCode: string;
     attempt: number;
   } | null = null;
+  const diagnostics: CaseGenDiagnostic[] = params.diagnostics ?? [];
   const generationStartedAt = Date.now();
   const deadlineAt = generationStartedAt + CASE_GEN_DEADLINE_MS;
   const remaining = () => deadlineAt - Date.now();
@@ -1096,6 +1099,10 @@ export async function generateOrLoadCase(
     attemptsUsed = attempt;
     const attemptStart = Date.now();
     let attemptProvider: string = 'unknown';
+    let attemptModel: string | undefined;
+    let generationMs = 0;
+    let verificationMs: number | undefined;
+    let outputChars: number | undefined;
     try {
       const userPrompt =
         params.category === 'inspired_by_real'
@@ -1122,7 +1129,8 @@ export async function generateOrLoadCase(
         1_000,
         Math.min(GENERATOR_TIMEOUT_CAP_MS, remBeforeGen - 1_500),
       );
-      const { data, provider } = await llmCaller<RawAiCasePayload>({
+      const genStart = Date.now();
+      const { data, provider, model } = await llmCaller<RawAiCasePayload>({
         systemPrompt: EBI_CASE_SYSTEM_PROMPT,
         userPrompt,
         temperature: 0.7,
@@ -1131,7 +1139,10 @@ export async function generateOrLoadCase(
         maxRetries: 0,
         maxModelFallbacks: 1,
       });
+      generationMs = Date.now() - genStart;
       attemptProvider = provider;
+      attemptModel = model;
+      outputChars = JSON.stringify(data).length;
 
       const suspects = normalizeSuspects(data.suspects, cleanSeed);
       const clues = normalizeClues(data.clues);
@@ -1193,6 +1204,16 @@ export async function generateOrLoadCase(
       // Step 1: Tiered Structural & Safety Validation (proceed directly to verifier on soft warnings)
       const tiered = validateGeneratedCaseStructureTiered(candidate, suspectCount);
       if (!tiered.valid) {
+        diagnostics.push({
+          attempt,
+          provider: attemptProvider,
+          ...(attemptModel ? { model: attemptModel } : {}),
+          durationMs: Date.now() - attemptStart,
+          generationMs,
+          ...(outputChars !== undefined ? { outputChars } : {}),
+          hardFailures: tiered.hard,
+          softWarnings: tiered.soft,
+        });
         retryFeedback = `أخطاء هيكلية حرجة: ${tiered.hard.join(' | ')}`;
         lastFailureCode = 'structural';
         console.warn(
@@ -1247,11 +1268,30 @@ export async function generateOrLoadCase(
         1_000,
         Math.min(VERIFIER_TIMEOUT_CAP_MS, remBeforeVer - 1_500),
       );
+      const verStart = Date.now();
       const verdict = await verifyCaseWithAi(candidate, llmCaller, verTimeoutMs);
+      verificationMs = Date.now() - verStart;
       const acceptance = decideCaseAcceptance({
         verdict,
         candidate,
         attempt,
+      });
+      diagnostics.push({
+        attempt,
+        provider: attemptProvider,
+        ...(attemptModel ? { model: attemptModel } : {}),
+        durationMs: Date.now() - attemptStart,
+        generationMs,
+        verificationMs,
+        ...(outputChars !== undefined ? { outputChars } : {}),
+        hardFailures: acceptance.hardFailures,
+        softWarnings: [...tiered.soft, ...acceptance.softWarnings],
+        verifier: {
+          culpritMatched: verdict.culpritId === candidate.solution.culpritId,
+          holes: verdict.logicalHoles.length,
+          invalidContradictions: verdict.invalidContradictionIds.length,
+          equallyImplicated: verdict.equallyImplicatedInnocentIds.length,
+        },
       });
       if (acceptance.softWarnings.includes('forensic_flag')) {
         console.warn('[EBI CaseGen] replacing forensic per verifier check with offline builder');
@@ -1275,6 +1315,7 @@ export async function generateOrLoadCase(
       candidate.difficultyTag = acceptance.difficultyTag;
       candidate.generationMeta.verifiedByAi = true;
       candidate.generationMeta.verifierConclusion = verdict.reasoning;
+      candidate.generationMeta.diagnostics = diagnostics;
       console.info(
         `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=${acceptance.salvaged ? 'salvaged_clue_deducible' : 'passed'} reason=${acceptance.softWarnings.join(',') || 'ok'}`,
       );
@@ -1283,6 +1324,17 @@ export async function generateOrLoadCase(
       return candidate;
     } catch (err) {
       const rawErr = err instanceof Error ? err.message : String(err);
+      diagnostics.push({
+        attempt,
+        provider: attemptProvider,
+        ...(attemptModel ? { model: attemptModel } : {}),
+        durationMs: Date.now() - attemptStart,
+        ...(generationMs ? { generationMs } : {}),
+        ...(verificationMs !== undefined ? { verificationMs } : {}),
+        ...(outputChars !== undefined ? { outputChars } : {}),
+        hardFailures: ['provider_error'],
+        softWarnings: [],
+      });
       lastFailureCode = 'provider_error';
       console.warn(
         `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${attemptProvider} verdict=provider_error reason=${rawErr}`,
@@ -1299,6 +1351,7 @@ export async function generateOrLoadCase(
     unverified.generationMeta.verifiedByAi = false;
     unverified.generationMeta.attempts = attemptsUsed;
     unverified.generationMeta.failureReason = bestCandidate.hardFailureCode;
+    unverified.generationMeta.diagnostics = diagnostics;
     unverified.generationMeta.fallbackReason = `قضية مولّدة بالذكاء الاصطناعي من غير تحقق منطقي كامل (المراجع رفضها: ${bestCandidate.hardFailureCode}). تقدر تلعبها، أو جرّب توليد تاني.`;
     console.info(
       `[EBI CaseGen] returning unverified_ai fallback category=${params.category} suspects=${suspectCount} attempts=${attemptsUsed} code=${bestCandidate.hardFailureCode}`,
@@ -1330,6 +1383,7 @@ export async function generateOrLoadCase(
   });
   fallback.generationMeta.attempts = attemptsUsed;
   fallback.generationMeta.failureReason = lastFailureCode;
+  fallback.generationMeta.diagnostics = diagnostics;
   setCachedCase(cacheKey, fallback);
   return fallback;
 }

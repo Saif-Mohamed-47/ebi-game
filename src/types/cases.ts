@@ -150,6 +150,24 @@ export type CaseGenerationMode =
   | 'historical_direct'
   | 'offline_fallback';
 
+export interface CaseGenDiagnostic {
+  attempt: number;
+  provider: string;
+  model?: string;
+  durationMs: number;
+  generationMs?: number;
+  verificationMs?: number;
+  outputChars?: number;
+  hardFailures: string[];
+  softWarnings: string[];
+  verifier?: {
+    culpritMatched: boolean;
+    holes: number;
+    invalidContradictions: number;
+    equallyImplicated: number;
+  };
+}
+
 export interface CaseGenerationMeta {
   mode: CaseGenerationMode;
   verifiedByAi: boolean;
@@ -159,6 +177,7 @@ export interface CaseGenerationMeta {
   fallbackReason?: string;
   failureReason?: string;
   softWarnings?: string[];
+  diagnostics?: CaseGenDiagnostic[];
   generatedAt: number;
 }
 

@@ -87,6 +87,7 @@ import {
   getRawTurnSlotPlayer,
   handlePeerDisconnect,
   isPlayerAbsent,
+  mergeServerSnapshot,
   mergeTheoriesById,
   recordInterrogationExchange,
   removePlayerFromRoom,
@@ -212,7 +213,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   // Phase 2 case generation state
   const [isGeneratingCase, setIsGeneratingCase] = useState(false);
   const [isCheckingAiStatus, setIsCheckingAiStatus] = useState(false);
-  const [generationError, setGenerationError] = useState('');
+  const [generationIssue, setGenerationIssue] = useState<{
+    message: string;
+    code?: string;
+    requestId?: string;
+  } | null>(null);
+  const syncPendingRef = useRef<boolean>(false);
   const [forceFallbackMode, setForceFallbackMode] = useState(false);
   const [selectedHistoricalId, setSelectedHistoricalId] = useState('');
   const [aiUnavailablePrompt, setAiUnavailablePrompt] = useState<{
@@ -307,12 +313,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   // Initialize room & transport once profile id is ready and onboarded
   const applyServerRoomState = useCallback((serverRoom: RoomState) => {
     setRoom((prev) => {
-      const merged: RoomState = prev
-        ? {
-            ...serverRoom,
-            presence: mergePresenceMaps(prev.presence, serverRoom.presence),
-          }
-        : serverRoom;
+      const merged = prev ? mergeServerSnapshot(prev, serverRoom) : serverRoom;
       roomRef.current = merged;
       saveRoomSnapshotLocal(merged);
       return merged;
@@ -853,33 +854,53 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const broadcastRoomUpdate = useCallback(
     (nextRoom: RoomState) => {
       setRoom(nextRoom);
+      roomRef.current = nextRoom;
+      saveRoomSnapshotLocal(nextRoom);
+
       // Only the host broadcasts room:state or performs host syncs
       if (
         profile &&
         nextRoom.settings.mode !== 'single_phone' &&
         nextRoom.hostId === profile.id
       ) {
-        void transportRef.current?.send({
-          type: 'room:state',
-          room: nextRoom,
-          senderId: profile.id,
-        });
-        // Also keep /api/rooms server state synchronized when Supabase transport is active
         const token = roomTokenRef.current;
         if (transportRef.current?.mode === 'supabase' && token) {
-          void fetch('/api/rooms', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-ebi-room-token': token,
-            },
-            body: JSON.stringify({
-              action: 'sync',
-              code: nextRoom.code,
+          void (async () => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 1_500);
+            try {
+              const syncRes = await fetch('/api/rooms', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-ebi-room-token': token,
+                },
+                signal: controller.signal,
+                body: JSON.stringify({
+                  action: 'sync',
+                  code: nextRoom.code,
+                  room: nextRoom,
+                  roomToken: token,
+                }),
+              });
+              syncPendingRef.current = !syncRes.ok;
+            } catch {
+              syncPendingRef.current = true;
+            } finally {
+              clearTimeout(timer);
+            }
+            void transportRef.current?.send({
+              type: 'room:state',
               room: nextRoom,
-              roomToken: token,
-            }),
-          }).catch(() => {});
+              senderId: profile.id,
+            });
+          })();
+        } else {
+          void transportRef.current?.send({
+            type: 'room:state',
+            room: nextRoom,
+            senderId: profile.id,
+          });
         }
       }
     },
@@ -960,6 +981,33 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
         const currentSnap = roomRef.current;
         if (currentSnap) {
+          if (
+            syncPendingRef.current &&
+            transportRef.current?.mode === 'supabase' &&
+            currentSnap.hostId === profile?.id
+          ) {
+            syncPendingRef.current = false;
+            void fetch('/api/rooms', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-ebi-room-token': tok,
+              },
+              body: JSON.stringify({
+                action: 'sync',
+                code: currentSnap.code,
+                room: currentSnap,
+                roomToken: tok,
+              }),
+            })
+              .then((r) => {
+                if (!r.ok) syncPendingRef.current = true;
+              })
+              .catch(() => {
+                syncPendingRef.current = true;
+              });
+          }
+
           const applied = applyHeartbeatSnapshot(currentSnap, payload);
           setRoom(applied.room);
           roomRef.current = applied.room;
@@ -1167,7 +1215,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     bypassCache?: boolean;
   }) => {
     if (!room || !isHost) return;
-    setGenerationError('');
+    setGenerationIssue(null);
     setAiUnavailablePrompt(null);
 
     const effectiveFallback =
@@ -1392,9 +1440,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       };
       broadcastRoomUpdate(nextRoom);
     } catch (err) {
-      setGenerationError(
-        err instanceof Error ? err.message : 'حصل خطأ أثناء توليد القضية.',
-      );
+      const errObj = err as Error & { code?: string; requestId?: string };
+      setGenerationIssue({
+        message:
+          err instanceof Error ? err.message : 'حصل خطأ أثناء توليد القضية.',
+        ...(errObj?.code ? { code: errObj.code } : {}),
+        ...(errObj?.requestId ? { requestId: errObj.requestId } : {}),
+      });
     } finally {
       setIsGeneratingCase(false);
     }
@@ -2520,6 +2572,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           isHost={isHost}
           isRegenerating={isGeneratingCase}
           hasActiveInterrogation={Boolean(room.interrogation?.messages.length)}
+          issue={generationIssue}
+          onRetry={handleRegenerateNewSeed}
+          onUseFallback={() => setGenerationIssue(null)}
           onStartInterrogation={handleStartInterrogation}
           onRegenerateNewSeed={handleRegenerateNewSeed}
           onBackToLobby={handleBackToLobby}
@@ -3141,12 +3196,17 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 </div>
               )}
 
-              {generationError && (
+              {generationIssue && (
                 <div
                   role="alert"
                   className="mb-4 rounded-2xl border border-red-500/40 bg-red-950/50 px-4 py-3 text-xs font-bold text-red-200"
                 >
-                  {generationError}
+                  <p>{generationIssue.message}</p>
+                  {generationIssue.code && (
+                    <p className="mt-0.5 font-mono text-[10px] text-red-300/80">
+                      code: {generationIssue.code}
+                    </p>
+                  )}
                 </div>
               )}
 

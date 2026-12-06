@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { generateOrLoadCase } from '@/lib/cases/case-engine';
 import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
+import type { CaseGenDiagnostic } from '@/types/cases';
 import { clampSuspectCount } from '@/lib/difficulty';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
@@ -130,6 +131,7 @@ export async function POST(req: NextRequest) {
     const combinedExcluded =
       clientExcluded.length >= serverUsed.length ? clientExcluded : serverUsed;
 
+    const diagnostics: CaseGenDiagnostic[] = [];
     const fullCase = await generateOrLoadCase({
       seed,
       category,
@@ -140,8 +142,12 @@ export async function POST(req: NextRequest) {
       forceFallback: Boolean(body.forceFallback) || Boolean(quotaExceededFallbackReason),
       fallbackReasonOverride: quotaExceededFallbackReason,
       bypassCache: Boolean(body.bypassCache),
+      diagnostics,
       clientKey,
     });
+    if (diagnostics.length > 0) {
+      console.info('[EBI CaseGen][diag]', JSON.stringify(diagnostics));
+    }
 
     const fallbackMatch = fullCase.id.match(/^(FB-[A-Z]+-\d+)/);
     const usedTemplateId =

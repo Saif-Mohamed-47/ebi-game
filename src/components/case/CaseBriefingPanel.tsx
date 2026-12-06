@@ -35,6 +35,9 @@ interface CaseBriefingPanelProps {
   isHost: boolean;
   isRegenerating: boolean;
   hasActiveInterrogation?: boolean;
+  issue?: { message: string; code?: string; requestId?: string } | null;
+  onRetry?: () => void;
+  onUseFallback?: () => void;
   onStartInterrogation: () => void;
   onRegenerateNewSeed: () => void;
   onBackToLobby: () => void;
@@ -46,6 +49,9 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
   isHost,
   isRegenerating,
   hasActiveInterrogation = false,
+  issue = null,
+  onRetry,
+  onUseFallback,
   onStartInterrogation,
   onRegenerateNewSeed,
   onBackToLobby,
@@ -156,6 +162,44 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
             </div>
           </div>
 
+          {issue && (
+            <div
+              role="alert"
+              className="mb-4 rounded-2xl border-2 border-red-500/50 bg-red-950/60 px-4 py-3 text-xs font-bold text-red-100 shadow-lg"
+            >
+              <p>{issue.message}</p>
+              {issue.code && (
+                <p className="mt-0.5 text-[10px] font-mono text-red-300/80">
+                  code: {issue.code}
+                </p>
+              )}
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {isHost && (
+                  <button
+                    type="button"
+                    disabled={isRegenerating}
+                    onClick={onRetry ?? onRegenerateNewSeed}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/50 bg-red-500/25 px-3 py-1 text-[11px] font-black text-red-100 hover:bg-red-500/35 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${isRegenerating ? 'animate-spin' : ''}`}
+                    />
+                    <span>جرّب توليد تاني</span>
+                  </button>
+                )}
+                {onUseFallback && (
+                  <button
+                    type="button"
+                    onClick={onUseFallback}
+                    className="rounded-xl border border-slate-600 bg-slate-900/80 px-3 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+                  >
+                    كمّل بالقضية الحالية
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {caseData.generationMeta.fallbackReason && (
             <div className="mb-4 flex items-start gap-2.5 rounded-2xl border-2 border-amber-500/50 bg-amber-950/50 px-4 py-3 text-xs font-bold text-amber-100 shadow-lg">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
@@ -181,6 +225,34 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                     <span>جرّب توليد تاني</span>
                   </button>
                 )}
+                {isHost &&
+                  caseData.generationMeta.diagnostics &&
+                  caseData.generationMeta.diagnostics.length > 0 && (
+                    <details className="pt-1 text-[11px] font-normal text-amber-200/80">
+                      <summary className="cursor-pointer select-none font-bold text-amber-300/90">
+                        {(() => {
+                          const diags = caseData.generationMeta.diagnostics!;
+                          const totalMs = diags.reduce(
+                            (sum, d) => sum + d.durationMs,
+                            0,
+                          );
+                          const last = diags[diags.length - 1]!;
+                          const lastReason =
+                            last.hardFailures[0] ??
+                            caseData.generationMeta.failureReason ??
+                            'ok';
+                          return `تشخيص التوليد: ${diags.length} محاولات • آخر سبب: ${lastReason} • ${(totalMs / 1000).toFixed(1)}s`;
+                        })()}
+                      </summary>
+                      <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-950/80 p-2 text-[10px] font-mono text-slate-300">
+                        {JSON.stringify(
+                          caseData.generationMeta.diagnostics,
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </details>
+                  )}
               </div>
             </div>
           )}
