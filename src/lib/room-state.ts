@@ -23,7 +23,15 @@ import type {
 
 export const MAX_ROOM_PLAYERS = 12;
 export const PRESENCE_ABSENT_MS = 25_000;
+export const INTERROGATION_PRESENCE_ABSENT_MS = 15_000;
 export const HEARTBEAT_INTERVAL_MS = 10_000;
+export const INTERROGATION_HEARTBEAT_INTERVAL_MS = 5_000;
+
+export function getPresenceAbsentMs(phase?: RoomPhase): number {
+  return phase === 'interrogation'
+    ? INTERROGATION_PRESENCE_ABSENT_MS
+    : PRESENCE_ABSENT_MS;
+}
 
 export function recordPlayerPresence(
   room: RoomState,
@@ -49,14 +57,15 @@ export function isPlayerAbsent(
   if (room.settings.mode === 'single_phone') return false;
   if (!room.presence) return false;
 
+  const absentThresholdMs = getPresenceAbsentMs(room.phase);
   const lastSeen = room.presence[playerId];
   if (typeof lastSeen === 'number' && Number.isFinite(lastSeen)) {
-    return now - lastSeen > PRESENCE_ABSENT_MS;
+    return now - lastSeen > absentThresholdMs;
   }
 
   const player = room.players.find((p) => p.id === playerId);
   const baseline = player?.joinedAt ?? room.createdAt;
-  return now - baseline > PRESENCE_ABSENT_MS;
+  return now - baseline > absentThresholdMs;
 }
 
 export function getConnectedPlayers(
@@ -766,6 +775,47 @@ export function autoSkipAbsentTurnHolder(
     },
     skipped: true,
     skippedPlayer: slotPlayer,
+  };
+}
+
+export interface TurnSkippedPayload {
+  playerId: string;
+  playerName: string;
+  at: number;
+  turnIndex: number;
+  reason: 'absent' | 'manual';
+}
+
+/**
+ * Applies an explicit `turn:skipped` event once per timestamp/turnIndex.
+ */
+export function applyTurnSkippedEvent(
+  room: RoomState,
+  event: TurnSkippedPayload,
+): { room: RoomState; applied: boolean } {
+  if (room.phase !== 'interrogation' || !room.interrogation) {
+    return { room, applied: false };
+  }
+  const prevAt = room.interrogation.lastAutoSkip?.at ?? 0;
+  if (event.at <= prevAt && event.turnIndex <= room.interrogation.turnIndex) {
+    return { room, applied: false };
+  }
+  const nextTurnIndex = Math.max(room.interrogation.turnIndex, event.turnIndex);
+  return {
+    room: {
+      ...room,
+      interrogation: {
+        ...room.interrogation,
+        turnIndex: nextTurnIndex,
+        lastAutoSkip: {
+          playerId: event.playerId,
+          playerName: event.playerName,
+          at: event.at,
+        },
+      },
+      updatedAt: Math.max(room.updatedAt, event.at),
+    },
+    applied: true,
   };
 }
 

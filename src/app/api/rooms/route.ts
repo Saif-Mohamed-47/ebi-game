@@ -140,6 +140,29 @@ function inferRoomErrorCode(status: number, messageAr: string): {
   return { code: 'bad_request', retryable: false };
 }
 
+async function normalizeRoomResponse(
+  res: NextResponse,
+  requestId: string,
+): Promise<NextResponse> {
+  if (res.status < 400) {
+    const body = (await res.clone().json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null;
+    if (body && body.ok === true && body.room && typeof body.stateRev !== 'number') {
+      const r = body.room as { updatedAt?: number };
+      return NextResponse.json(
+        {
+          ...body,
+          stateRev: typeof r.updatedAt === 'number' ? r.updatedAt : Date.now(),
+        },
+        { status: res.status, headers: res.headers },
+      );
+    }
+    return res;
+  }
+  return normalizeRoomErrorResponse(res, requestId);
+}
 async function normalizeRoomErrorResponse(
   res: NextResponse,
   requestId: string,
@@ -471,7 +494,7 @@ export async function POST(req: NextRequest) {
   const requestId = crypto.randomUUID();
   try {
     const res = await handlePostRooms(req, requestId);
-    return await normalizeRoomErrorResponse(res, requestId);
+    return await normalizeRoomResponse(res, requestId);
   } catch (err) {
     if (isSessionSecretConfigError(err)) {
       return await normalizeRoomErrorResponse(

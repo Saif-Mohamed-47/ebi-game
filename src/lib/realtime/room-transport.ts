@@ -22,7 +22,16 @@ export type RoomWireMessage =
       reason?: 'presence' | 'explicit';
     }
   | { type: 'player:toggle_ready'; playerId: string; senderId: string }
-  | { type: 'theory:append'; theory: PlayerTheory; senderId: string };
+  | { type: 'theory:append'; theory: PlayerTheory; senderId: string }
+  | {
+      type: 'turn:skipped';
+      playerId: string;
+      playerName: string;
+      at: number;
+      turnIndex: number;
+      reason: 'absent' | 'manual';
+      senderId: string;
+    };
 
 export interface RoomTransportOptions {
   code: string;
@@ -84,13 +93,20 @@ export function loadRoomSnapshotLocal(code: string): RoomState | null {
 export async function fetchRoomFromLocalServer(
   code: string,
   roomToken?: string | null,
+  timeoutMs: number = 8_000,
 ): Promise<RoomState | null> {
   if (!roomToken) return null;
   const maxAttempts = 3; // Initial attempt + 2 retries for serverless cold-start propagation
+  const deadlineAt = Date.now() + timeoutMs;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 200) return null;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), remaining);
     try {
       const res = await fetch(`/api/rooms?code=${encodeURIComponent(code)}`, {
         cache: 'no-store',
+        signal: ac.signal,
         headers: {
           'x-ebi-room-token': roomToken,
         },
@@ -104,9 +120,14 @@ export async function fetchRoomFromLocalServer(
       }
     } catch {
       // Transient network error: retry below
+    } finally {
+      clearTimeout(timer);
     }
     if (attempt < maxAttempts - 1) {
-      await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+      const sleepMs = Math.min(350 * (attempt + 1), Math.max(0, deadlineAt - Date.now()));
+      if (sleepMs > 0) {
+        await new Promise((r) => setTimeout(r, sleepMs));
+      }
     }
   }
   return null;

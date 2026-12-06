@@ -1,6 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
+import {
+  BOOTSTRAP_TIMEOUT_MS,
+  bootstrapWithTimeout,
+  submitStartVotingToServer,
+} from '@/lib/realtime/room-sync';
 import type { RoomWireMessage } from '@/lib/realtime/room-transport';
 import { connectRoomTransport } from '@/lib/realtime/room-transport';
+import {
+  INTERROGATION_PRESENCE_ABSENT_MS,
+  PRESENCE_ABSENT_MS,
+  applyTurnSkippedEvent,
+  autoSkipAbsentTurnHolder,
+  createInitialInterrogationState,
+  createInitialRoomState,
+  getPresenceAbsentMs,
+  startVotingPhase,
+  upsertPlayerInRoom,
+} from '@/lib/room-state';
 
 type PresenceHandler = (payload: { key?: string; currentPresences?: unknown[] }) => void;
 
@@ -112,5 +129,126 @@ describe('connectRoomTransport presence leave debounce', () => {
     await handle.disconnect();
     vi.advanceTimersByTime(10_000);
     expect(messages).toHaveLength(0);
+  });
+});
+
+describe('Batch 6 room sync: turn:skipped, bootstrap timeout, voting rollback & 15s interrogation absence', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('applies turn:skipped event once at the target turnIndex and deduplicates replays', () => {
+    let room = createInitialRoomState({
+      code: 'SKIPAB',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 1_000,
+    });
+    room = upsertPlayerInRoom(
+      room,
+      { id: 'p2', name: 'عمر', avatar: DEFAULT_AVATAR_CONFIG },
+      1_000,
+    );
+    room = {
+      ...room,
+      phase: 'interrogation',
+      interrogation: createInitialInterrogationState(['s1', 's2', 's3'], ['p1', 'p2']),
+    };
+
+    const first = applyTurnSkippedEvent(room, {
+      playerId: 'p1',
+      playerName: 'سيف',
+      at: 5_000,
+      turnIndex: 1,
+      reason: 'absent',
+    });
+    expect(first.applied).toBe(true);
+    expect(first.room.interrogation?.turnIndex).toBe(1);
+    expect(first.room.interrogation?.lastAutoSkip).toEqual({
+      playerId: 'p1',
+      playerName: 'سيف',
+      at: 5_000,
+    });
+
+    const replay = applyTurnSkippedEvent(first.room, {
+      playerId: 'p1',
+      playerName: 'سيف',
+      at: 5_000,
+      turnIndex: 1,
+      reason: 'absent',
+    });
+    expect(replay.applied).toBe(false);
+  });
+
+  it('rejects bootstrapWithTimeout after 8s so UI never spins forever', async () => {
+    vi.useFakeTimers();
+    const hung = new Promise<string>(() => {});
+    const p = bootstrapWithTimeout(hung, BOOTSTRAP_TIMEOUT_MS).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(BOOTSTRAP_TIMEOUT_MS + 10);
+    const err = (await p) as Error;
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain('8 ثواني');
+  });
+
+  it('returns ok=false with errorMessage when server responds 403 to start_voting (enabling rollback)', async () => {
+    const room = createInitialRoomState({
+      code: 'VOTEAB',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 1_000,
+    });
+    const votingRoom = startVotingPhase(room);
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'unauthorized',
+          messageAr: 'المضيف فقط يقدر يبدأ التصويت.',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const result = await submitStartVotingToServer({
+      code: 'VOTEAB',
+      votingRoom,
+      token: 'tok',
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errorMessage).toContain('المضيف');
+  });
+
+  it('uses 15s absence threshold during interrogation and 25s in other phases', () => {
+    expect(INTERROGATION_PRESENCE_ABSENT_MS).toBe(15_000);
+    expect(PRESENCE_ABSENT_MS).toBe(25_000);
+    expect(getPresenceAbsentMs('interrogation')).toBe(15_000);
+    expect(getPresenceAbsentMs('discussion')).toBe(25_000);
+
+    let room = createInitialRoomState({
+      code: 'ABSNCE',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 10_000,
+    });
+    room = upsertPlayerInRoom(
+      room,
+      { id: 'p2', name: 'عمر', avatar: DEFAULT_AVATAR_CONFIG },
+      10_000,
+    );
+    room = {
+      ...room,
+      phase: 'interrogation',
+      interrogation: createInitialInterrogationState(['s1', 's2', 's3'], ['p1', 'p2']),
+      presence: { p1: 10_000, p2: 26_000 },
+    };
+
+    const at14s = autoSkipAbsentTurnHolder(room, 24_000);
+    expect(at14s.skipped).toBe(false);
+
+    const at16s = autoSkipAbsentTurnHolder(room, 26_000);
+    expect(at16s.skipped).toBe(true);
+    expect(at16s.skippedPlayer?.id).toBe('p1');
   });
 });

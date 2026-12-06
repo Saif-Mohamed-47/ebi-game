@@ -56,6 +56,11 @@ import {
   sanitizeCaseForClient,
 } from '@/lib/cases/case-sanitizer';
 import {
+  BOOTSTRAP_TIMEOUT_MS,
+  bootstrapWithTimeout,
+  submitStartVotingToServer,
+} from '@/lib/realtime/room-sync';
+import {
   connectRoomTransport,
   fetchRoomFromLocalServer,
   loadRoomSnapshotLocal,
@@ -71,13 +76,14 @@ import {
 import { generateCaseSeed, generateId, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   HEARTBEAT_INTERVAL_MS,
+  INTERROGATION_HEARTBEAT_INTERVAL_MS,
   MAX_ROOM_PLAYERS,
-  PRESENCE_ABSENT_MS,
   addLocalPassAndPlayPlayer,
   adjustDiscussionDuration,
   appendPlayerTheory,
   applyConfirmedHintToRoom,
   applyHeartbeatSnapshot,
+  applyTurnSkippedEvent,
   castPlayerVote,
   closeVotingAndStartReveal,
   createInitialInterrogationState,
@@ -85,6 +91,7 @@ import {
   createInitialRoomState,
   extendInterrogationBudget,
   getCurrentTurnPlayer,
+  getPresenceAbsentMs,
   getRawTurnSlotPlayer,
   handlePeerDisconnect,
   isPlayerAbsent,
@@ -236,6 +243,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [, setPresenceClockTick] = useState<number>(0);
   const [joinError, setJoinError] = useState('');
+  const [bootstrapError, setBootstrapError] = useState('');
+  const [bootstrapRetryNonce, setBootstrapRetryNonce] = useState(0);
   const [isSubmittingVote, setIsSubmittingVote] = useState(false);
   const [voteError, setVoteError] = useState('');
   const [isClosingVoting, setIsClosingVoting] = useState(false);
@@ -337,7 +346,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     let activeHandle: RoomTransportHandle | null = null;
 
     const bootstrap = async () => {
+      setBootstrapError('');
       const localSnapshot = loadRoomSnapshotLocal(code);
+      if (localSnapshot && localSnapshot.code === code && !roomRef.current && !cancelled) {
+        setRoom(localSnapshot);
+        roomRef.current = localSnapshot;
+      }
       const savedToken = loadRoomTokenLocal(code, currentProfile.id);
       if (savedToken && !cancelled) {
         setRoomToken(savedToken);
@@ -609,6 +623,25 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           return;
         }
 
+        if (msg.type === 'turn:skipped') {
+          setRoom((prev) => {
+            if (!prev) return prev;
+            const res = applyTurnSkippedEvent(prev, {
+              playerId: msg.playerId,
+              playerName: msg.playerName,
+              at: msg.at,
+              turnIndex: msg.turnIndex,
+              reason: msg.reason,
+            });
+            if (res.applied) {
+              roomRef.current = res.room;
+              saveRoomSnapshotLocal(res.room);
+            }
+            return res.room;
+          });
+          return;
+        }
+
         if (msg.type === 'room:refresh_from_server') {
           const tok = roomTokenRef.current;
           if (tok) {
@@ -681,11 +714,12 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             );
             if (combinedPresence) {
               const estNow = Date.now() + serverClockOffsetRef.current;
+              const absentWindow = getPresenceAbsentMs(msg.room.phase);
               setOfflinePlayerIds((prev) =>
                 prev.filter((id) => {
                   const ts = combinedPresence[id];
                   return !(
-                    typeof ts === 'number' && estNow - ts <= PRESENCE_ABSENT_MS
+                    typeof ts === 'number' && estNow - ts <= absentWindow
                   );
                 }),
               );
@@ -844,7 +878,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       transportRef.current = activeHandle;
     };
 
-    void bootstrap();
+    void bootstrapWithTimeout(bootstrap(), BOOTSTRAP_TIMEOUT_MS).catch((err) => {
+      if (cancelled) return;
+      if (!roomRef.current) {
+        setBootstrapError(
+          err instanceof Error ? err.message : 'تعذر تحميل الغرفة حالياً.',
+        );
+      }
+    });
 
     return () => {
       cancelled = true;
@@ -853,7 +894,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
       transportRef.current = null;
     };
-  }, [activeProfileId, applyServerRoomState, code, needsOnboarding, validCode]);
+  }, [activeProfileId, applyServerRoomState, bootstrapRetryNonce, code, needsOnboarding, validCode]);
 
   const broadcastRoomUpdate = useCallback(
     (nextRoom: RoomState) => {
@@ -861,17 +902,17 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       roomRef.current = nextRoom;
       saveRoomSnapshotLocal(nextRoom);
 
-      // Only the host broadcasts room:state or performs host syncs
+      // Only the host broadcasts room:state or performs host syncs across all online modes
       if (
         profile &&
         nextRoom.settings.mode !== 'single_phone' &&
         nextRoom.hostId === profile.id
       ) {
         const token = roomTokenRef.current;
-        if (transportRef.current?.mode === 'supabase' && token) {
+        if (token) {
           void (async () => {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 1_500);
+            const timer = setTimeout(() => controller.abort(), 3_000);
             try {
               const syncRes = await fetch('/api/rooms', {
                 method: 'POST',
@@ -930,6 +971,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   // 1.A.3: 10s online heartbeat + 5s local presence re-evaluation tick
   const roomMode = room?.settings.mode;
+  const roomPhase = room?.phase;
   const activeRoomCode = room?.code ?? '';
   const lastHeartbeatFetchAtRef = useRef<number>(0);
 
@@ -975,10 +1017,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
         if (payload.presence) {
           const freshPresence = payload.presence;
+          const absentWindowMs = getPresenceAbsentMs(roomRef.current?.phase);
           setOfflinePlayerIds((prev) =>
             prev.filter((id) => {
               const ts = freshPresence[id];
-              return !(typeof ts === 'number' && nowEst - ts <= PRESENCE_ABSENT_MS);
+              return !(typeof ts === 'number' && nowEst - ts <= absentWindowMs);
             }),
           );
         }
@@ -987,7 +1030,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         if (currentSnap) {
           if (
             syncPendingRef.current &&
-            transportRef.current?.mode === 'supabase' &&
+            currentSnap.settings.mode !== 'single_phone' &&
             currentSnap.hostId === profile?.id
           ) {
             syncPendingRef.current = false;
@@ -1037,9 +1080,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
     };
 
+    const hbIntervalMs =
+      roomPhase === 'interrogation'
+        ? INTERROGATION_HEARTBEAT_INTERVAL_MS
+        : HEARTBEAT_INTERVAL_MS;
     const hbTimer = window.setInterval(() => {
       void sendHeartbeat();
-    }, HEARTBEAT_INTERVAL_MS);
+    }, hbIntervalMs);
 
     const uiTickTimer = window.setInterval(() => {
       setPresenceClockTick((t) => t + 1);
@@ -1050,7 +1097,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       window.clearInterval(hbTimer);
       window.clearInterval(uiTickTimer);
     };
-  }, [activeRoomCode, applyServerRoomState, profile?.id, roomMode, roomToken, syncServerClock]);
+  }, [activeRoomCode, applyServerRoomState, profile?.id, roomMode, roomPhase, roomToken, syncServerClock]);
 
   // 1.B.2: Automatic host token upgrade when old host leaves and local player becomes room.hostId
   useEffect(() => {
@@ -1676,6 +1723,17 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       handleSyncServerRoom(serverRoom);
       const activeProf = profileRef.current;
       if (activeProf) {
+        if (serverRoom.interrogation?.lastAutoSkip) {
+          void transportRef.current?.send({
+            type: 'turn:skipped',
+            playerId: serverRoom.interrogation.lastAutoSkip.playerId,
+            playerName: serverRoom.interrogation.lastAutoSkip.playerName,
+            at: serverRoom.interrogation.lastAutoSkip.at,
+            turnIndex: serverRoom.interrogation.turnIndex,
+            reason: 'manual',
+            senderId: activeProf.id,
+          });
+        }
         if (serverRoom.hostId === activeProf.id) {
           void transportRef.current?.send({
             type: 'room:state',
@@ -1936,23 +1994,44 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     if (!room || !isHost) return;
     setRevealError('');
     setVoteError('');
+    const prevRoom = room;
     const votingRoom = startVotingPhase(room);
-    broadcastRoomUpdate(votingRoom);
+
+    if (room.settings.mode === 'single_phone') {
+      broadcastRoomUpdate(votingRoom);
+      return;
+    }
+
     const activeToken = roomTokenRef.current;
-    if (activeToken) {
-      await fetch('/api/rooms', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-ebi-room-token': activeToken,
-        },
-        body: JSON.stringify({
-          action: 'start_voting',
-          code: room.code,
-          roomToken: activeToken,
-          room: votingRoom,
-        }),
-      }).catch(() => {});
+    if (!activeToken) {
+      setRevealError('جلسة المضيف غير مكتملة لبدء التصويت.');
+      return;
+    }
+
+    setRoom(votingRoom);
+    roomRef.current = votingRoom;
+    const result = await submitStartVotingToServer({
+      code: room.code,
+      votingRoom,
+      token: activeToken,
+    });
+    syncServerClock(result.serverNow);
+    if (!result.ok || !result.room) {
+      // Rollback optimistic transition if server rejected start_voting
+      setRoom(prevRoom);
+      roomRef.current = prevRoom;
+      saveRoomSnapshotLocal(prevRoom);
+      setRevealError(result.errorMessage || 'تعذر بدء التصويت على السيرفر.');
+      return;
+    }
+
+    handleSyncServerRoom(result.room);
+    if (profile) {
+      void transportRef.current?.send({
+        type: 'room:state',
+        room: result.room,
+        senderId: profile.id,
+      });
     }
   };
 
@@ -2357,6 +2436,49 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   }
 
   if (!room || !profile) {
+    const savedLocal =
+      typeof window !== 'undefined' && validCode
+        ? loadRoomSnapshotLocal(code)
+        : null;
+    if (bootstrapError) {
+      return (
+        <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center px-4 text-center">
+          <div className="w-full space-y-4 rounded-3xl border border-red-500/40 bg-slate-900/90 p-6 shadow-xl">
+            <h1 className="text-lg font-black text-red-300">
+              تعذر تحميل الغرفة
+            </h1>
+            <p className="text-xs leading-relaxed text-slate-300">
+              {bootstrapError}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBootstrapError('');
+                  setBootstrapRetryNonce((n) => n + 1);
+                }}
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
+              >
+                إعادة المحاولة
+              </button>
+              {savedLocal && profile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBootstrapError('');
+                    setRoom(savedLocal);
+                    roomRef.current = savedLocal;
+                  }}
+                  className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  ادخل بالحالة المحفوظة
+                </button>
+              )}
+            </div>
+          </div>
+        </main>
+      );
+    }
     return (
       <main className="flex min-h-screen items-center justify-center">
         <div className="flex items-center gap-3 text-sm font-bold text-amber-300">
