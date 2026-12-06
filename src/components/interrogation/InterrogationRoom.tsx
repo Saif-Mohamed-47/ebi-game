@@ -26,7 +26,7 @@ import {
   getInterrogationBudgetStatus,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
-  resolveAutoSkipAnnouncement,
+  type AutoSkipAnnouncement,
 } from '@/lib/room-state';
 import type { ClientCaseData } from '@/types/cases';
 import type {
@@ -48,6 +48,7 @@ interface InterrogationRoomProps {
   offlinePlayerIds?: string[];
   estimatedServerNow?: number;
   isHydrating?: boolean;
+  autoSkipNotice?: AutoSkipAnnouncement | null;
   onSyncServerRoom?: (serverRoom: RoomState) => void;
   onRecordExchange: (exchange: {
     playerId: string;
@@ -125,6 +126,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   offlinePlayerIds = [],
   estimatedServerNow,
   isHydrating = false,
+  autoSkipNotice = null,
   onSyncServerRoom,
   onRecordExchange,
   onSkipTurn,
@@ -155,15 +157,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const [askError, setAskError] = useState('');
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [dockTab, setDockTab] = useState<'clues' | 'hints' | 'forensic' | 'summary'>('clues');
-  const [autoSkipToast, setAutoSkipToast] = useState<{
-    text: string;
-    persistent: boolean;
-  } | null>(null);
+  const [dismissedSkipKey, setDismissedSkipKey] = useState<string | null>(null);
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
-  const seenAutoSkipKey = `ebi_skip_seen_v2_${room.code}_${localPlayerId}`;
-  const seenToastKeysRef = useRef<Set<string>>(new Set());
 
   const nowForTurns = estimatedServerNow ?? Date.now();
   const currentTurnPlayer = getCurrentTurnPlayer(room, nowForTurns);
@@ -172,62 +169,11 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
     room.settings.mode === 'single_phone'
       ? currentTurnPlayer
       : (rawTurnSlotPlayer ?? currentTurnPlayer);
-
-  useEffect(() => {
-    const lastSkip = interrogation?.lastAutoSkip;
-    if (!lastSkip) return;
-    try {
-      const raw = window.localStorage.getItem(seenAutoSkipKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed)) {
-          for (const k of parsed) {
-            if (typeof k === 'string') seenToastKeysRef.current.add(k);
-          }
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
-
-    const announcement = resolveAutoSkipAnnouncement({
-      room,
-      localPlayerId,
-      nowEst: estimatedServerNow ?? Date.now(),
-      seenKeys: seenToastKeysRef.current,
-    });
-    try {
-      window.localStorage.setItem(
-        seenAutoSkipKey,
-        JSON.stringify(Array.from(seenToastKeysRef.current).slice(-30)),
-      );
-    } catch {
-      // Ignore storage errors
-    }
-
-    // Non-skipped players already see the header banner; only show the persistent in-room toast to the skipped player.
-    if (!announcement || !announcement.persistent) return;
-    setAutoSkipToast({
-      text: announcement.text,
-      persistent: true,
-    });
-  }, [
-    room,
-    interrogation?.lastAutoSkip,
-    interrogation?.turnIndex,
-    localPlayerId,
-    estimatedServerNow,
-    seenAutoSkipKey,
-  ]);
-
-  useEffect(() => {
-    if (
-      autoSkipToast?.persistent &&
-      displayedTurnPlayer?.id === localPlayerId
-    ) {
-      setAutoSkipToast(null);
-    }
-  }, [autoSkipToast?.persistent, displayedTurnPlayer?.id, localPlayerId]);
+  const showPersistentAutoSkipToast = Boolean(
+    autoSkipNotice?.persistent &&
+      autoSkipNotice.key !== dismissedSkipKey &&
+      displayedTurnPlayer?.id !== localPlayerId,
+  );
 
   const budgetStatus = getInterrogationBudgetStatus(room);
   const foundContradictionMessages = useMemo(
@@ -443,15 +389,15 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
 
   return (
     <div className="space-y-5">
-      {autoSkipToast && (
+      {showPersistentAutoSkipToast && autoSkipNotice && (
         <div
           role="status"
           className="rounded-2xl border border-amber-400/45 bg-amber-950/50 px-4 py-2.5 text-xs font-bold text-amber-100 flex items-center justify-between gap-3"
         >
-          <span>{autoSkipToast.text}</span>
+          <span>{autoSkipNotice.text}</span>
           <button
             type="button"
-            onClick={() => setAutoSkipToast(null)}
+            onClick={() => setDismissedSkipKey(autoSkipNotice.key)}
             className="text-amber-300 hover:text-amber-100 underline shrink-0"
           >
             إغلاق

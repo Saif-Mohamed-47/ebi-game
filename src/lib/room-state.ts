@@ -911,31 +911,35 @@ export interface AutoSkipAnnouncement {
   persistent: boolean;
 }
 
+export function isAutoSkipSeen(key: string, seenKeys: Set<string>): boolean {
+  return seenKeys.has(key);
+}
+
+export function markAutoSkipSeen(key: string, seenKeys: Set<string>): void {
+  seenKeys.add(key);
+}
+
 /**
- * Pure room-wide skip announcement resolver shared by RoomLobby and InterrogationRoom.
- * Deduplicates by `(playerId, turnIndex)` and suppresses stale (> 12s) events on mount/refresh.
+ * Pure room-wide skip announcement resolver.
+ * Never mutates any external state; callers check/mark `seenKeys` only when actually displaying.
  */
 export function resolveAutoSkipAnnouncement(input: {
   room: RoomState;
   localPlayerId: string;
   nowEst: number;
-  seenKeys: Set<string>;
 }): AutoSkipAnnouncement | null {
-  const { room, localPlayerId, nowEst, seenKeys } = input;
+  const { room, localPlayerId, nowEst } = input;
   if (room.settings.mode === 'single_phone') return null;
   const skip = room.interrogation?.lastAutoSkip;
   if (!skip) return null;
 
   const turnIndex = room.interrogation?.turnIndex ?? 0;
   const key = buildSkipEventKey(skip, turnIndex);
-  if (seenKeys.has(key)) return null;
 
   if (nowEst - skip.at > AUTO_SKIP_BANNER_WINDOW_MS) {
-    seenKeys.add(key);
     return null;
   }
 
-  seenKeys.add(key);
   const nextHolder =
     getRawTurnSlotPlayer(room) ?? getCurrentTurnPlayer(room, nowEst);
   const nextName = nextHolder?.name ?? 'المحقق التالي';

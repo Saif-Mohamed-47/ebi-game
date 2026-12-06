@@ -4,6 +4,8 @@ import {
   AUTO_SKIP_BANNER_WINDOW_MS,
   createInitialInterrogationState,
   createInitialRoomState,
+  isAutoSkipSeen,
+  markAutoSkipSeen,
   resolveAutoSkipAnnouncement,
 } from '@/lib/room-state';
 import type { RoomState } from '@/types/game';
@@ -55,7 +57,7 @@ function makeInterrogationRoom(overrides?: Partial<RoomState>): RoomState {
 }
 
 describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
-  it('announces once per (playerId, turnIndex) across 5 room updates for non-skipped players', () => {
+  it('announces once per event when caller marks seen only upon display', () => {
     const room = makeInterrogationRoom();
     const seenKeys = new Set<string>();
     const nowEst = 1_005_000;
@@ -64,21 +66,22 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
       room,
       localPlayerId: 'p2',
       nowEst,
-      seenKeys,
     });
     expect(first).not.toBeNull();
     expect(first!.persistent).toBe(false);
     expect(first!.text).toContain('تم تخطي أحمد لأنه غايب');
+    expect(seenKeys.size).toBe(0);
+
+    markAutoSkipSeen(first!.key, seenKeys);
 
     for (let i = 0; i < 4; i += 1) {
-      expect(
-        resolveAutoSkipAnnouncement({
-          room: { ...room, updatedAt: room.updatedAt + i + 1 },
-          localPlayerId: 'p2',
-          nowEst: nowEst + i * 500,
-          seenKeys,
-        }),
-      ).toBeNull();
+      const next = resolveAutoSkipAnnouncement({
+        room: { ...room, updatedAt: room.updatedAt + i + 1 },
+        localPlayerId: 'p2',
+        nowEst: nowEst + i * 500,
+      });
+      expect(next).not.toBeNull();
+      expect(isAutoSkipSeen(next!.key, seenKeys)).toBe(true);
     }
   });
 
@@ -88,7 +91,6 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
       room,
       localPlayerId: 'p1',
       nowEst: 1_003_000,
-      seenKeys: new Set<string>(),
     });
     expect(res).not.toBeNull();
     expect(res!.persistent).toBe(true);
@@ -96,17 +98,16 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
     expect(res!.text).toContain('باسم');
   });
 
-  it('suppresses stale events older than 12s (server clock) and marks them seen', () => {
+  it('stale skip is dropped without consuming its key', () => {
     const room = makeInterrogationRoom();
     const seenKeys = new Set<string>();
     const res = resolveAutoSkipAnnouncement({
       room,
       localPlayerId: 'p3',
       nowEst: 1_000_000 + AUTO_SKIP_BANNER_WINDOW_MS + 1,
-      seenKeys,
     });
     expect(res).toBeNull();
-    expect(seenKeys.has('p1:1')).toBe(true);
+    expect(seenKeys.size).toBe(0);
   });
 
   it('returns null in single_phone mode and differentiates manual skips', () => {
@@ -117,7 +118,6 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
         room: spRoom,
         localPlayerId: 'p1',
         nowEst: 1_001_000,
-        seenKeys: new Set<string>(),
       }),
     ).toBeNull();
 
@@ -127,7 +127,6 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
       room: manualRoom,
       localPlayerId: 'p3',
       nowEst: 1_001_000,
-      seenKeys: new Set<string>(),
     });
     expect(manualRes?.text).toContain('اتخطى دور أحمد');
     expect(manualRes?.text).not.toContain('غايب');

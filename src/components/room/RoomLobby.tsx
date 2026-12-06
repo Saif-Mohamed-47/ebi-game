@@ -103,7 +103,9 @@ import {
   getPresenceAbsentMs,
   getRawTurnSlotPlayer,
   handlePeerDisconnect,
+  isAutoSkipSeen,
   isPlayerAbsent,
+  markAutoSkipSeen,
   mergeServerSnapshot,
   mergeTheoriesById,
   recordInterrogationExchange,
@@ -1054,8 +1056,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       room,
       localPlayerId: profile.id,
       nowEst,
-      seenKeys: seenSkipKeysRef.current,
     });
+    if (!announcement || isAutoSkipSeen(announcement.key, seenSkipKeysRef.current)) {
+      return;
+    }
+
+    setAutoSkipBanner(announcement);
+    markAutoSkipSeen(announcement.key, seenSkipKeysRef.current);
     try {
       window.localStorage.setItem(
         seenStorageKey,
@@ -1065,8 +1072,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       // Ignore storage errors
     }
 
-    if (!announcement) return;
-    setAutoSkipBanner(announcement);
     if (!announcement.persistent) {
       const timer = window.setTimeout(() => {
         setAutoSkipBanner((cur) => (cur?.key === announcement.key ? null : cur));
@@ -3112,6 +3117,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           offlinePlayerIds={effectiveOfflinePlayerIds}
           estimatedServerNow={estimatedServerNow}
           isHydrating={syncState === 'hydrating'}
+          autoSkipNotice={autoSkipBanner}
           onSyncServerRoom={handleSyncServerRoom}
           onRecordExchange={handleRecordExchange}
           onSkipTurn={handleSkipTurn}
