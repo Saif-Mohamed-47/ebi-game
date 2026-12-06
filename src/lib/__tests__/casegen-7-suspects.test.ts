@@ -62,7 +62,7 @@ describe('7-suspects case generation path', () => {
   });
 
   it('allocates +5s deadline for 7 suspects and returns a valid 7-suspect case within budget', async () => {
-    expect(getCaseGenDeadlineMs(5)).toBe(38_000);
+    expect(getCaseGenDeadlineMs(5)).toBe(24_000);
     expect(getCaseGenDeadlineMs(7)).toBe(42_000);
 
     const payload = make7SuspectPayload();

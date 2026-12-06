@@ -17,6 +17,20 @@ describe('planCaseGenBudget & Condition A/B invariants', () => {
     }
   });
 
+  it('uses tight 24_000/14_000/5_000/6_000 budget for 5-6 suspects', () => {
+    const b5 = planCaseGenBudget(5);
+    const b6 = planCaseGenBudget(6);
+    for (const b of [b5, b6]) {
+      expect(b.deadlineMs).toBe(24_000);
+      expect(b.genCapMs).toBe(14_000);
+      expect(b.verifierCapMs).toBe(5_000);
+      expect(b.repairCapMs).toBe(6_000);
+      expect(b.genCapMs + b.verifierCapMs + 1_000).toBeLessThanOrEqual(
+        b.deadlineMs,
+      );
+    }
+  });
+
   it('enforces Condition B: disallows second attempt when remaining < repairCapMs + minVerifierMs + 500', () => {
     const b6 = planCaseGenBudget(6);
     expect(

@@ -123,7 +123,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                 <span
                   dir="ltr"
                   data-testid="casegen-served-from"
-                  title={`requestId: ${serverMeta.requestId}`}
+                  title={`requestId: ${serverMeta.requestId} | gen: ${(serverMeta.serverTimings.generationMs / 1000).toFixed(1)}s | verify: ${(serverMeta.serverTimings.verificationMs / 1000).toFixed(1)}s | queue: ${(serverMeta.serverTimings.queueMs / 1000).toFixed(1)}s`}
                   className="inline-flex items-center gap-1 rounded-full border border-slate-600 bg-slate-900/80 px-2.5 py-1 font-mono text-[10px] font-bold text-slate-300"
                 >
                   {serverMeta.servedFrom} •{' '}

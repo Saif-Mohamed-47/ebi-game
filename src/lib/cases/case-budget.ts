@@ -27,10 +27,10 @@ export function planCaseGenBudget(suspectCount: number): CaseGenBudget {
   }
   if (n <= 6) {
     return {
-      deadlineMs: 38_000,
-      genCapMs: 22_000,
-      verifierCapMs: 9_000,
-      repairCapMs: 8_000,
+      deadlineMs: 24_000,
+      genCapMs: 14_000,
+      verifierCapMs: 5_000,
+      repairCapMs: 6_000,
       minVerifierMs: MIN_VERIFIER_MS,
       allowSecondAttempt: true,
     };

@@ -69,7 +69,14 @@ const DEFAULT_BASE_BACKOFF_MS = 700;
 const HEALTH_CACHE_TTL_MS = 90_000;
 const HEALTH_PING_TIMEOUT_MS = 2_500;
 const HEALTH_OVERALL_CAP_MS = 3_000;
-const GEMINI_BUDGET_BEFORE_FAILOVER_MS = 24_000;
+
+export function deriveFailoverBudgetMs(params: {
+  timeoutMs: number;
+  hasFallback: boolean;
+}): number | undefined {
+  if (!params.hasFallback) return undefined;
+  return Math.min(9_000, Math.max(4_000, Math.floor(params.timeoutMs * 0.5)));
+}
 /** No HTTP attempt starts with less than this remaining before `deadlineAt`. */
 export const DEADLINE_MIN_ATTEMPT_MS = 1_500;
 /** No fallback model / provider starts with less than this remaining. */
@@ -502,7 +509,10 @@ async function callGeminiJson<T>(
   const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
   const sleepFn = options.sleepFn ?? defaultSleep;
   const providerStartedAt = Date.now();
-  const budgetMs = hasFallbackProvider ? GEMINI_BUDGET_BEFORE_FAILOVER_MS : undefined;
+  const budgetMs = deriveFailoverBudgetMs({
+    timeoutMs: options.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS,
+    hasFallback: hasFallbackProvider,
+  });
 
   let lastErr = 'Gemini request failed.';
   for (let idx = 0; idx < candidateModels.length; idx += 1) {

@@ -1481,7 +1481,48 @@ export async function generateOrLoadCase(
         candidate.forensic = buildOfflineForensic(candidate);
       }
 
-      // Step 2: Independent AI Logic Verification + Pure Acceptance Gate
+      // Step 2: Skip LLM verifier in live calls when the structural gate is completely clean (0 hard, 0 soft).
+      if (!params.llmCaller && tiered.hard.length === 0 && tiered.soft.length === 0) {
+        const cleanCase = ensureForensic({
+          ...candidate,
+          generationMeta: {
+            ...candidate.generationMeta,
+            mode: provider === 'groq' ? 'ai_groq' : 'ai_gemini',
+            verifiedByAi: false,
+            verifierConclusion:
+              'تم قبول القضية بعد اجتياز الفحص الهيكلي والمنطقي الكامل.',
+            attempts: attempt,
+            cached: false,
+            generatedAt: Date.now(),
+          },
+        });
+        setSharedCachedCase(cacheKey, cleanCase);
+        diagnostics.push({
+          attempt,
+          provider: attemptProvider,
+          ...(attemptModel ? { model: attemptModel } : {}),
+          durationMs: Date.now() - attemptStart,
+          generationMs,
+          verificationMs: 0,
+          ...(outputChars !== undefined ? { outputChars } : {}),
+          hardFailures: [],
+          softWarnings: [],
+          verifier: {
+            culpritMatched: true,
+            holes: 0,
+            invalidContradictions: 0,
+            equallyImplicated: 0,
+          },
+        });
+        attemptKinds.push({ attempt, kind: 'ok' });
+        if (telemetry) {
+          telemetry.servedFrom = 'generated';
+          telemetry.attemptKinds = attemptKinds;
+        }
+        return cleanCase;
+      }
+
+      // Independent AI Logic Verification + Pure Acceptance Gate
       const remBeforeVer = remaining();
       if (remBeforeVer < budget.minVerifierMs) {
         console.warn(

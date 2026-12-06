@@ -1681,6 +1681,84 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     broadcastRoomUpdate(next);
   };
 
+  const prefetchedCacheKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !room ||
+      !isHost ||
+      room.phase !== 'lobby' ||
+      room.settings.category === 'real_old' ||
+      forceFallbackMode
+    ) {
+      return;
+    }
+    const sharedKey = buildCaseCacheKey({
+      seed: room.settings.seed,
+      category: room.settings.category,
+      egyptianSetting: room.settings.egyptianSetting,
+      suspectCount: room.settings.suspectCount,
+    });
+    const clientCacheKey = `${CURRENT_CASE_CACHE_PREFIX}${room.code}_${sharedKey}_ai`;
+    if (prefetchedCacheKeyRef.current === clientCacheKey) return;
+    if (typeof window !== 'undefined' && window.localStorage.getItem(clientCacheKey)) {
+      prefetchedCacheKeyRef.current = clientCacheKey;
+      return;
+    }
+    prefetchedCacheKeyRef.current = clientCacheKey;
+    const ac = new AbortController();
+    const tok = roomTokenRef.current;
+    void fetch('/api/cases/generate', {
+      method: 'POST',
+      signal: ac.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { 'x-ebi-room-token': tok } : {}),
+      },
+      body: JSON.stringify({
+        roomCode: room.code,
+        roomToken: tok ?? undefined,
+        seed: room.settings.seed,
+        category: room.settings.category,
+        egyptianSetting: room.settings.egyptianSetting,
+        suspectCount: room.settings.suspectCount,
+        mode: room.settings.mode,
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const json = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          caseData?: ClientCaseData;
+          caseSeal?: string;
+        } | null;
+        if (json?.ok && json.caseData && json.caseSeal && typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(
+              clientCacheKey,
+              JSON.stringify({ caseData: json.caseData, caseSeal: json.caseSeal }),
+            );
+          } catch {
+            // Ignore quota errors
+          }
+        }
+      })
+      .catch(() => {
+        // Prefetch is best-effort
+      });
+    return () => ac.abort();
+  }, [
+    forceFallbackMode,
+    isHost,
+    room,
+    room?.code,
+    room?.phase,
+    room?.settings.category,
+    room?.settings.egyptianSetting,
+    room?.settings.mode,
+    room?.settings.seed,
+    room?.settings.suspectCount,
+  ]);
+
   const requestAndStartCase = async (options?: {
     overrideSeed?: string;
     skipReadinessCheck?: boolean;
