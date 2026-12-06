@@ -1,4 +1,83 @@
-import type { CaseContradiction, GeneratedCase } from '@/types/cases';
+import type {
+  CaseContradiction,
+  CaseGenerationMeta,
+  GeneratedCase,
+} from '@/types/cases';
+
+export type CaseStatusKind =
+  | 'verified_ai'
+  | 'unverified_ai'
+  | 'historical_direct'
+  | 'offline_fallback';
+
+export interface CaseStatusBadge {
+  kind: CaseStatusKind;
+  label: string;
+  color: string;
+  verified: boolean;
+  reasonAr?: string;
+}
+
+/**
+ * Translates internal verifier/generation failure codes into player-safe Arabic
+ * without ever exposing internal identifiers like `wrong_culprit` or `verifier`.
+ */
+export function formatFailureReasonForPlayer(failureReason?: string): string {
+  switch (failureReason?.trim()) {
+    case 'wrong_culprit':
+      return 'الأدلة المبدئية محتاجة تدقيق في الاستجواب عشان تحددوا الجاني بثقة.';
+    case 'ambiguous_case':
+      return 'القضية فيها أكتر من خيط متشابك، ركزوا في كشف التناقضات.';
+    case 'logical_hole':
+      return 'فيه تفصيلة في التسلسل المنطقي ما اتراجعتش بالكامل.';
+    case 'invalid_contradiction':
+      return 'بعض التناقضات محتاجة تأكيد مباشر أثناء استجواب المشتبهين.';
+    case 'structural':
+      return 'بعض تفاصيل الملف اتبسطت تلقائياً، تقدروا تلعبوها أو تولدوا غيرها.';
+    default:
+      return 'المراجع المنطقي ما لحقش يكمل فحص كل التفاصيل في الوقت المحدد.';
+  }
+}
+
+/**
+ * Single source of truth for displaying a case's verification status in the UI.
+ * Never grants a verified "✓" badge unless `verifiedByAi === true` (or historical archive).
+ */
+export function deriveCaseStatusLabel(
+  meta: Pick<CaseGenerationMeta, 'mode' | 'verifiedByAi' | 'failureReason'>,
+): CaseStatusBadge {
+  if (meta.mode === 'historical_direct') {
+    return {
+      kind: 'historical_direct',
+      label: 'أرشيف القضايا الحقيقية الموثّق ✓',
+      color: 'border-sky-500/40 bg-sky-500/15 text-sky-200',
+      verified: true,
+    };
+  }
+  if (meta.mode === 'offline_fallback') {
+    return {
+      kind: 'offline_fallback',
+      label: 'الوضع المبسط (بدون ذكاء اصطناعي)',
+      color: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+      verified: false,
+    };
+  }
+  if (meta.verifiedByAi === true) {
+    return {
+      kind: 'verified_ai',
+      label: 'تحقيق ذكي + تحقق منطقي ✓',
+      color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
+      verified: true,
+    };
+  }
+  return {
+    kind: 'unverified_ai',
+    label: 'قضية مولّدة، التحقق المنطقي ما اكتملش',
+    color: 'border-amber-400/50 bg-amber-500/15 text-amber-100',
+    verified: false,
+    reasonAr: formatFailureReasonForPlayer(meta.failureReason),
+  };
+}
 
 export const CASE_SCHEMA_VERSION = 3;
 

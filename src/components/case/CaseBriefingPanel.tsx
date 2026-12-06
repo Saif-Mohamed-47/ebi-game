@@ -22,6 +22,7 @@ import {
   Users,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { deriveCaseStatusLabel } from '@/lib/cases/case-shape';
 import type { CaseServerMeta, ClientCaseData } from '@/types/cases';
 import type { Player } from '@/types/game';
 
@@ -75,27 +76,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
     }
   };
 
-  const modeBadge = (() => {
-    switch (caseData.generationMeta.mode) {
-      case 'ai_gemini':
-      case 'ai_groq':
-        return {
-          label: 'تحقيق ذكي + تحقق منطقي ✓',
-          color: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200',
-        };
-      case 'historical_direct':
-        return {
-          label: 'أرشيف القضايا الحقيقية الموثّق ✓',
-          color: 'border-sky-500/40 bg-sky-500/15 text-sky-200',
-        };
-      case 'offline_fallback':
-      default:
-        return {
-          label: 'الوضع المبسط (بدون ذكاء اصطناعي)',
-          color: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
-        };
-    }
-  })();
+  const modeBadge = deriveCaseStatusLabel(caseData.generationMeta);
 
   return (
     <div className="space-y-6">
@@ -112,9 +93,26 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${modeBadge.color}`}
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
+                {modeBadge.kind === 'unverified_ai' ? (
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                )}
                 <span>{modeBadge.label}</span>
               </span>
+              {isHost && modeBadge.kind === 'unverified_ai' && (
+                <button
+                  type="button"
+                  disabled={isRegenerating}
+                  onClick={onRegenerateNewSeed}
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-1 text-[11px] font-black text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${isRegenerating ? 'animate-spin' : ''}`}
+                  />
+                  <span>جرّب توليد تاني</span>
+                </button>
+              )}
               {caseData.generationMeta.cached && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-1 text-[11px] font-bold text-purple-200">
                   <Database className="h-3 w-3" />
@@ -224,9 +222,13 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                     : 'تنبيه حول توليد القضية'}
                 </div>
                 <p className="font-semibold text-amber-100/90">
-                  {caseData.generationMeta.fallbackReason}
+                  {modeBadge.kind === 'unverified_ai' && modeBadge.reasonAr
+                    ? modeBadge.reasonAr
+                    : caseData.generationMeta.fallbackReason}
                 </p>
-                {isHost && caseData.generationMeta.mode === 'offline_fallback' && (
+                {isHost &&
+                  (caseData.generationMeta.mode === 'offline_fallback' ||
+                    modeBadge.kind === 'unverified_ai') && (
                   <button
                     type="button"
                     disabled={isRegenerating}
