@@ -102,8 +102,11 @@ export function buildOfflineForensic(caseData: Pick<
         'مطابقة الألياف وبقايا الغبار المجهري العالقة في مسرح الحادث تحت المجهر.',
       questionCost: 2,
       resultAr:
-        'كشف الفحص المجهري عن ألياف دقيقة وبصمة احتكاك حديثة في نقطة الاقتراب المباشر تتطابق زمنياً ومكانياً مع حركة أحد المشتبه فيهم في نافذة الوفاة.',
-      consistentSuspectIds: [culpritId],
+        'كشف الفحص المجهري عن ألياف دقيقة وبصمة احتكاك حديثة في نقطة الاقتراب المباشر تتطابق زمنياً ومكانياً مع حركة بعض المشتبه فيهم في نافذة الوفاة.',
+      consistentSuspectIds: [
+        culpritId,
+        ...innocents.slice(0, 1).map((s) => s.id),
+      ],
       ...(clueIds[1] ? { supportsClueIds: [clueIds[1]] } : {}),
       isDecoy: false,
     },
@@ -133,8 +136,14 @@ export function buildOfflineForensic(caseData: Pick<
         'مقارنة علامات الأداة أو السطح الصلب مع الأدوات المتاحة في محيط الواقعة.',
       questionCost: 2,
       resultAr:
-        'أثبتت المطابقة الميكانيكية استخدام أداة صلبة ذات حافة مميزة يمكن الوصول إليها من نطاق حركة محدود كان متاحاً لواحد بس من المشتبه فيهم.',
-      consistentSuspectIds: [culpritId],
+        'أثبتت مطابقة العلامات استخدام أداة صلبة ذات حافة مميزة يمكن الوصول إليها من نطاق حركة محدود كان متاحاً لأكثر من شخص في محيط الواقعة.',
+      consistentSuspectIds: [
+        culpritId,
+        ...(innocents.slice(2, 3).length > 0
+          ? innocents.slice(2, 3)
+          : innocents.slice(0, 1)
+        ).map((s) => s.id),
+      ],
       ...(clueIds[2] ? { supportsClueIds: [clueIds[2]] } : {}),
       isDecoy: false,
     });

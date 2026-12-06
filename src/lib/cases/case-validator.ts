@@ -855,6 +855,14 @@ export function validateCaseForensic(
       errors.push('Forensic tests must include at least one decoy test.');
     }
     for (const t of f.tests) {
+      const validConsistent = (t.consistentSuspectIds ?? []).filter((sid) =>
+        suspectIds.has(sid),
+      );
+      if (!t.isDecoy && validConsistent.length < 2) {
+        errors.push(
+          `Forensic test "${t.id}" narrows to fewer than 2 suspects (consistentSuspectIds.length=${validConsistent.length}); must include at least one innocent suspect or mark isDecoy.`,
+        );
+      }
       for (const sid of t.consistentSuspectIds ?? []) {
         if (!suspectIds.has(sid)) {
           errors.push(`Forensic test "${t.id}" references unknown suspectId "${sid}".`);

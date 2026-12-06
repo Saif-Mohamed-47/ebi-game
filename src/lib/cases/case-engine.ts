@@ -915,7 +915,7 @@ export async function generateOrLoadCase(
     if (telemetry) telemetry.cacheMs += Date.now() - cacheStart;
     if (cached) {
       if (telemetry) telemetry.servedFrom = 'cache';
-      return cached;
+      return ensureForensic(cached);
     }
   }
   if (telemetry) telemetry.servedFrom = 'fallback';
@@ -1434,10 +1434,11 @@ export async function generateOrLoadCase(
       console.info(
         `[EBI CaseGen] attempt=${attempt} durationMs=${Date.now() - attemptStart} provider=${provider} verdict=${acceptance.salvaged ? 'salvaged_clue_deducible' : 'passed'} reason=${acceptance.softWarnings.join(',') || 'ok'}`,
       );
-      addToWarmPool(candidate);
+      const verifiedCase = ensureForensic(candidate);
+      addToWarmPool(verifiedCase);
       if (telemetry) telemetry.servedFrom = 'generated';
-      await setSharedCachedCase(cacheKey, candidate);
-      return candidate;
+      await setSharedCachedCase(cacheKey, verifiedCase);
+      return verifiedCase;
     } catch (err) {
       const rawErr = err instanceof Error ? err.message : String(err);
       diagnostics.push({

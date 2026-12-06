@@ -171,4 +171,117 @@ describe('forensic spoiler prevention', () => {
     expect(resultsJoined).not.toContain('عادل');
     expect(resultsJoined).not.toContain('السيوفي');
   });
+
+  it('rejects any non-decoy test with consistentSuspectIds.length === 1 and ensures all offline + generated cases have >= 2 or isDecoy', async () => {
+    const c = buildFallbackCase({
+      seed: 'SINGLE-SUSPECT-TEST',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 5,
+    });
+    const culprit = c.suspects.find((s) => s.isCulprit)!;
+    const tampered = {
+      ...c,
+      forensic: {
+        ...c.forensic!,
+        tests: c.forensic!.tests.map((t, idx) =>
+          idx === 0 ? { ...t, isDecoy: false, consistentSuspectIds: [culprit.id] } : t,
+        ),
+      },
+    };
+    const report = validateCaseForensic(tampered, { requireForensic: true });
+    expect(report.valid).toBe(false);
+    expect(report.errors.some((e) => e.includes('fewer than 2 suspects'))).toBe(true);
+
+    // Every offline fallback case across all templates passes with zero single-suspect tests & zero name/role leaks
+    const seen = new Set<string>();
+    for (let i = 0; i < OFFLINE_FALLBACK_CASES.length; i += 1) {
+      const fb = buildFallbackCase({
+        seed: `ALL-FB-${i}`,
+        category: 'fictional',
+        egyptianSetting: 'random',
+        suspectCount: i % 3 === 0 ? 7 : 5,
+        excludeCaseIds: Array.from(seen),
+      });
+      seen.add(fb.id.split('-ALL-FB-')[0]!);
+      const fbCulprit = fb.suspects.find((s) => s.isCulprit)!;
+      for (const test of fb.forensic!.tests) {
+        expect(test.consistentSuspectIds.length >= 2 || test.isDecoy === true).toBe(
+          true,
+        );
+        for (const s of fb.suspects) {
+          for (const tok of s.name.split(/\s+/).filter((w) => w.length >= 3)) {
+            expect(test.resultAr).not.toContain(tok);
+          }
+        }
+        if (fbCulprit.role.trim().length >= 4) {
+          expect(test.resultAr).not.toContain(fbCulprit.role.trim());
+        }
+      }
+    }
+
+    // 10 generated cases (with single-suspect tests in raw AI payload) get hardened before delivery
+    clearCaseCache();
+    clearWarmPool();
+    resetAllApiRateLimits();
+    for (let g = 0; g < 10; g += 1) {
+      const seed = `GEN-HARDEN-${g}`;
+      const base = buildFallbackCase({
+        seed,
+        category: 'fictional',
+        egyptianSetting: 'ahwa',
+        suspectCount: 3,
+      });
+      const caller: LlmCaller = async <T,>(
+        opts: LlmJsonCallOptions,
+      ): Promise<LlmJsonCallResult<T>> => {
+        if (opts.systemPrompt === EBI_VERIFIER_SYSTEM_PROMPT) {
+          return {
+            provider: 'gemini',
+            model: 'gemini-test',
+            data: {
+              culpritId: base.solution.culpritId,
+              evidenceClueIds: [base.keyClueId ?? 'c5'],
+              logicalHoles: [],
+              invalidContradictionIds: [],
+              equallyImplicatedInnocentIds: [],
+              requiresInterrogation: true,
+              forensicNarrowsToSingleSuspect: false,
+              forensicConsistent: true,
+              reasoning: 'متسق.',
+            } as unknown as T,
+          };
+        }
+        return {
+          provider: 'gemini',
+          model: 'gemini-test',
+          data: {
+            ...base,
+            forensic: {
+              ...base.forensic!,
+              tests: base.forensic!.tests.map((t, idx) =>
+                idx === 0
+                  ? { ...t, isDecoy: false, consistentSuspectIds: [base.solution.culpritId] }
+                  : t,
+              ),
+            },
+          } as unknown as T,
+        };
+      };
+
+      const generated = await generateOrLoadCase({
+        seed,
+        category: 'fictional',
+        egyptianSetting: 'ahwa',
+        suspectCount: 3,
+        bypassCache: true,
+        llmCaller: caller,
+      });
+      for (const test of generated.forensic!.tests) {
+        expect(test.consistentSuspectIds.length >= 2 || test.isDecoy === true).toBe(
+          true,
+        );
+      }
+    }
+  });
 });
