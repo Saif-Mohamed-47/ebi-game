@@ -281,6 +281,11 @@ export interface DuelPublicState {
   result?: DuelResult;
 }
 
+export interface PresenceStateEntry {
+  at: number;
+  state: 'active' | 'away' | 'gone';
+}
+
 export interface RoomState {
   code: string;
   phase: RoomPhase;
@@ -288,6 +293,7 @@ export interface RoomState {
   settings: RoomSettings;
   players: Player[];
   presence?: Record<string, number>;
+  presenceState?: Record<string, PresenceStateEntry>;
   formerPlayerJoinedAt?: Record<string, number>;
   duel?: DuelPublicState | null;
   activeCase?: ClientCaseData | null;

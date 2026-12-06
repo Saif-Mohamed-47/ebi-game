@@ -213,7 +213,29 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
           if (Array.isArray(stillPresent) && stillPresent.length > 0) {
             return;
           }
-          onMessage({ type: 'player:leave', playerId: key, senderId: key });
+          onMessage({
+            type: 'player:leave',
+            playerId: key,
+            senderId: key,
+            reason: 'presence',
+          });
+          const token = getRoomToken?.();
+          if (token) {
+            void fetch('/api/rooms', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-ebi-room-token': token,
+              },
+              body: JSON.stringify({
+                action: 'leave',
+                code,
+                roomToken: token,
+                playerId: key,
+                reason: 'presence',
+              }),
+            }).catch(() => {});
+          }
         }, PRESENCE_LEAVE_DEBOUNCE_MS);
         pendingLeaveTimers.set(key, timer);
       })
@@ -239,6 +261,25 @@ export function connectRoomTransport(options: RoomTransportOptions): RoomTranspo
           event: 'ebi_msg',
           payload: msg,
         });
+        if (msg.type === 'player:leave') {
+          const token = getRoomToken?.();
+          if (token) {
+            void fetch('/api/rooms', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-ebi-room-token': token,
+              },
+              body: JSON.stringify({
+                action: 'leave',
+                code,
+                roomToken: token,
+                playerId: msg.playerId,
+                reason: msg.reason ?? 'explicit',
+              }),
+            }).catch(() => {});
+          }
+        }
       },
       disconnect: async () => {
         disposed = true;

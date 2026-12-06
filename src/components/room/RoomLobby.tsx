@@ -100,6 +100,7 @@ import {
   mergeTheoriesById,
   recordInterrogationExchange,
   removePlayerFromRoom,
+  resolveTurnState,
   setAllPlayersExpression,
   setRevealStep,
   skipInterrogationTurn,
@@ -974,6 +975,57 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const roomPhase = room?.phase;
   const activeRoomCode = room?.code ?? '';
   const lastHeartbeatFetchAtRef = useRef<number>(0);
+  const hiddenSinceRef = useRef<number | null>(null);
+  const stuckSlotRef = useRef<{ playerId: string; since: number } | null>(null);
+  const [autoSkipBanner, setAutoSkipBanner] = useState<{
+    playerName: string;
+    at: number;
+  } | null>(null);
+
+  // Track visibilitychange + pagehide/beforeunload -> away beacon
+  useEffect(() => {
+    if (!activeRoomCode || !profile?.id || roomMode === 'single_phone') {
+      return;
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (hiddenSinceRef.current === null) {
+          hiddenSinceRef.current = Date.now();
+        }
+      } else {
+        hiddenSinceRef.current = null;
+      }
+    };
+    const sendAwayBeacon = () => {
+      const tok = roomTokenRef.current;
+      if (!tok || typeof navigator === 'undefined' || !navigator.sendBeacon) {
+        return;
+      }
+      try {
+        const blob = new Blob(
+          [
+            JSON.stringify({
+              action: 'away',
+              code: activeRoomCode,
+              roomToken: tok,
+            }),
+          ],
+          { type: 'application/json' },
+        );
+        navigator.sendBeacon('/api/rooms', blob);
+      } catch {
+        // Ignore beacon errors on unload
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', sendAwayBeacon);
+    window.addEventListener('beforeunload', sendAwayBeacon);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', sendAwayBeacon);
+      window.removeEventListener('beforeunload', sendAwayBeacon);
+    };
+  }, [activeRoomCode, profile?.id, roomMode]);
 
   useEffect(() => {
     if (
@@ -991,6 +1043,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       const tok = roomTokenRef.current;
       if (!tok || disposed) return;
       try {
+        const hiddenDurationMs =
+          hiddenSinceRef.current !== null
+            ? Date.now() - hiddenSinceRef.current
+            : 0;
+        const actionName =
+          roomRef.current?.phase === 'interrogation' && hiddenDurationMs === 0
+            ? 'tick'
+            : 'heartbeat';
         const res = await fetch('/api/rooms', {
           method: 'POST',
           headers: {
@@ -998,9 +1058,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             'x-ebi-room-token': tok,
           },
           body: JSON.stringify({
-            action: 'heartbeat',
+            action: actionName,
             code: activeRoomCode,
             roomToken: tok,
+            ...(hiddenDurationMs > 0 ? { hiddenDurationMs } : {}),
           }),
         });
         if (!res.ok || disposed) return;
@@ -1008,12 +1069,35 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           | (HeartbeatSnapshotPayload & {
               ok?: boolean;
               serverNow?: number;
+              skipped?: boolean;
+              skippedPlayer?: { id: string; name: string };
+              room?: RoomState;
             })
           | null;
         if (!payload?.ok || disposed) return;
 
         syncServerClock(payload.serverNow);
         const nowEst = payload.serverNow ?? Date.now() + serverClockOffsetRef.current;
+
+        if (payload.room) {
+          applyServerRoomState(payload.room);
+          if (payload.skipped && payload.skippedPlayer && payload.room.interrogation) {
+            setAutoSkipBanner({
+              playerName: payload.skippedPlayer.name,
+              at: nowEst,
+            });
+            void transportRef.current?.send({
+              type: 'turn:skipped',
+              playerId: payload.skippedPlayer.id,
+              playerName: payload.skippedPlayer.name,
+              at: payload.room.interrogation.lastAutoSkip?.at ?? nowEst,
+              turnIndex: payload.room.interrogation.turnIndex,
+              reason: 'absent',
+              senderId: profile?.id ?? '',
+            });
+          }
+          return;
+        }
 
         if (payload.presence) {
           const freshPresence = payload.presence;
@@ -1090,6 +1174,57 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     const uiTickTimer = window.setInterval(() => {
       setPresenceClockTick((t) => t + 1);
+      const snap = roomRef.current;
+      const tok = roomTokenRef.current;
+      if (
+        !disposed &&
+        snap &&
+        tok &&
+        snap.hostId === profile?.id &&
+        snap.phase === 'interrogation' &&
+        snap.settings.mode !== 'single_phone'
+      ) {
+        const estNow = Date.now() + serverClockOffsetRef.current;
+        const turnState = resolveTurnState(snap, estNow);
+        if (turnState.canAutoSkip && turnState.slotPlayerId) {
+          if (
+            !stuckSlotRef.current ||
+            stuckSlotRef.current.playerId !== turnState.slotPlayerId
+          ) {
+            stuckSlotRef.current = {
+              playerId: turnState.slotPlayerId,
+              since: Date.now(),
+            };
+          } else if (Date.now() - stuckSlotRef.current.since >= 20_000) {
+            stuckSlotRef.current = null;
+            void fetch('/api/rooms', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-ebi-room-token': tok,
+              },
+              body: JSON.stringify({
+                action: 'skip_turn',
+                code: snap.code,
+                roomToken: tok,
+              }),
+            })
+              .then(async (r) => {
+                if (!r.ok) return;
+                const d = (await r.json().catch(() => null)) as {
+                  ok?: boolean;
+                  room?: RoomState;
+                } | null;
+                if (d?.ok && d.room) {
+                  applyServerRoomState(d.room);
+                }
+              })
+              .catch(() => {});
+          }
+        } else {
+          stuckSlotRef.current = null;
+        }
+      }
     }, 5_000);
 
     return () => {
@@ -2601,6 +2736,20 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               </>
             )}
           </div>
+
+          {autoSkipBanner && Date.now() - autoSkipBanner.at < 12_000 && (
+            <div
+              role="status"
+              className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-xs font-bold text-amber-200"
+            >
+              تم تخطي {autoSkipBanner.playerName} لأنه غايب
+            </div>
+          )}
+          {isSinglePhone && room.phase === 'interrogation' && (
+            <div className="rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-300">
+              الوضع ده مش فيه تخطي تلقائي
+            </div>
+          )}
 
           {/* Room Code Pill */}
           <button

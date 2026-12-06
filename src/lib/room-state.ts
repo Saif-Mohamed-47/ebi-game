@@ -53,6 +53,7 @@ export function recordPlayerPresence(
   room: RoomState,
   playerId: string,
   now: number = Date.now(),
+  state: 'active' | 'away' | 'gone' = 'active',
 ): RoomState {
   const cleanId = playerId.trim();
   if (!cleanId) return room;
@@ -60,7 +61,11 @@ export function recordPlayerPresence(
     ...room,
     presence: {
       ...(room.presence ?? {}),
-      [cleanId]: now,
+      [cleanId]: state === 'active' ? now : (room.presence?.[cleanId] ?? now),
+    },
+    presenceState: {
+      ...(room.presenceState ?? {}),
+      [cleanId]: { at: now, state },
     },
   };
 }
@@ -71,9 +76,15 @@ export function isPlayerAbsent(
   now: number = Date.now(),
 ): boolean {
   if (room.settings.mode === 'single_phone') return false;
+
+  const explicit = room.presenceState?.[playerId];
+  if (explicit && (explicit.state === 'away' || explicit.state === 'gone')) {
+    return true;
+  }
+
   if (!room.presence) return false;
 
-  const absentThresholdMs = getPresenceAbsentMs(room.phase);
+  const absentThresholdMs = getPresenceAbsentMs(resolveActivePhase(room));
   const lastSeen = room.presence[playerId];
   if (typeof lastSeen === 'number' && Number.isFinite(lastSeen)) {
     return now - lastSeen > absentThresholdMs;
@@ -738,6 +749,42 @@ export function skipInterrogationTurn(
       refusingSuspectIds: [],
     },
     updatedAt: now,
+  };
+}
+
+export interface ResolvedTurnState {
+  slotPlayerId: string | null;
+  activePlayerId: string | null;
+  absentPlayerIds: string[];
+  canAutoSkip: boolean;
+}
+
+/**
+ * Unified turn-ownership & auto-skip eligibility check shared by server and client.
+ */
+export function resolveTurnState(
+  room: RoomState,
+  now: number = Date.now(),
+): ResolvedTurnState {
+  const slotPlayer = getRawTurnSlotPlayer(room);
+  const activePlayer = getCurrentTurnPlayer(room, now);
+  const absentPlayerIds = room.players
+    .filter((p) => isPlayerAbsent(room, p.id, now))
+    .map((p) => p.id);
+  const connected = getConnectedPlayers(room, now);
+  const canAutoSkip =
+    resolveActivePhase(room) === 'interrogation' &&
+    room.settings.mode !== 'single_phone' &&
+    room.players.length > 1 &&
+    Boolean(slotPlayer) &&
+    isPlayerAbsent(room, slotPlayer!.id, now) &&
+    connected.length > 0;
+
+  return {
+    slotPlayerId: slotPlayer?.id ?? null,
+    activePlayerId: activePlayer?.id ?? null,
+    absentPlayerIds,
+    canAutoSkip,
   };
 }
 

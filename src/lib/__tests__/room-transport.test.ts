@@ -85,9 +85,42 @@ describe('connectRoomTransport presence leave debounce', () => {
     expect(messages).toHaveLength(0);
 
     vi.advanceTimersByTime(1);
-    expect(messages).toEqual([{ type: 'player:leave', playerId: 'guest-1', senderId: 'guest-1' }]);
+    expect(messages).toEqual([
+      { type: 'player:leave', playerId: 'guest-1', senderId: 'guest-1', reason: 'presence' },
+    ]);
 
     await handle.disconnect();
+  });
+
+  it('sends POST /api/rooms action=leave in supabase mode when presence:leave debounce fires with a token', async () => {
+    const fetchSpy = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const handle = connectRoomTransport({
+      code: 'SUPALV',
+      localPlayerId: 'host-1',
+      isSinglePhone: false,
+      getRoomToken: () => 'tok-host',
+      onMessage: () => {},
+    });
+
+    handlers.get('presence:leave')?.({ key: 'guest-2', currentPresences: [] });
+    vi.advanceTimersByTime(9_001);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/rooms');
+    const parsed = JSON.parse(String(init.body)) as {
+      action: string;
+      playerId: string;
+      reason: string;
+    };
+    expect(parsed.action).toBe('leave');
+    expect(parsed.playerId).toBe('guest-2');
+    expect(parsed.reason).toBe('presence');
+
+    await handle.disconnect();
+    vi.unstubAllGlobals();
   });
 
   it('never emits player:leave when another tab with the same playerId is present', async () => {

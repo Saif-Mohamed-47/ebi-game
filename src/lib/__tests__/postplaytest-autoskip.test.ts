@@ -12,8 +12,11 @@ import {
   createInitialInterrogationState,
   createInitialRoomState,
   getCurrentTurnPlayer,
+  resolveTurnState,
   shouldAnnounceAutoSkip,
 } from '@/lib/room-state';
+import { setStoredRoom } from '@/lib/security/room-store';
+import { issueRoomSessionToken } from '@/lib/security/server-vault';
 import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
 import { clearMemoryRoomStoreForTests } from '@/lib/security/room-store';
 import { resetServerVaultForTests, sealCaseForServer } from '@/lib/security/server-vault';
@@ -273,5 +276,117 @@ describe('Post-Playtest Batch B: Auto-Skip Absent Turn Holder', () => {
     expect(shouldAnnounceAutoSkip(t0 + 10_000, t0 + 10_000, 'p1')).toBe(false);
     expect(shouldAnnounceAutoSkip(t0 + 12_000, t0 + 10_000, 'p2')).toBe(false);
     expect(shouldAnnounceAutoSkip(0, null, 'p1')).toBe(false);
+  });
+
+  it('Batch G: skips absent player even when room.phase="case_briefing" if activeCase+interrogation exist, and resolves turnState', () => {
+    const t0 = 2_000_000;
+    const base = createInitialRoomState({
+      code: 'BRFINT',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'أحمد', avatar: DEFAULT_AVATAR_CONFIG },
+      now: t0,
+    });
+    const full = buildFallbackCase({
+      seed: 'GSKIP-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 3,
+    });
+    const room: RoomState = {
+      ...base,
+      phase: 'case_briefing',
+      activeCase: sanitizeCaseForClient(full),
+      players: [
+        base.players[0]!,
+        { id: 'p2', name: 'باسم', avatar: DEFAULT_AVATAR_CONFIG, isHost: false, isReady: true, joinedAt: t0, expression: 'neutral' },
+      ],
+      presence: { p1: t0, p2: t0 + 16_000 },
+      interrogation: createInitialInterrogationState(['s1', 's2', 's3'], ['p1', 'p2']),
+    };
+
+    const turnState = resolveTurnState(room, t0 + 16_000);
+    expect(turnState.slotPlayerId).toBe('p1');
+    expect(turnState.activePlayerId).toBe('p2');
+    expect(turnState.canAutoSkip).toBe(true);
+
+    const skipped = autoSkipAbsentTurnHolder(room, t0 + 16_000);
+    expect(skipped.skipped).toBe(true);
+    expect(skipped.skippedPlayer?.id).toBe('p1');
+  });
+
+  it('Batch G: away, hidden >= 20s, and leave in interrogation mark presenceState instead of removing player and trigger skip', async () => {
+    const t0 = Date.now();
+    const code = 'GSIGNA';
+    const p1 = generatePlayerUuid();
+    const p2 = generatePlayerUuid();
+    const full = buildFallbackCase({
+      seed: 'GSIG-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 3,
+    });
+    const base = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: { id: p1, name: 'أحمد', avatar: DEFAULT_AVATAR_CONFIG },
+      now: t0,
+    });
+    const room: RoomState = {
+      ...base,
+      phase: 'interrogation',
+      activeCase: sanitizeCaseForClient(full),
+      players: [
+        base.players[0]!,
+        { id: p2, name: 'باسم', avatar: DEFAULT_AVATAR_CONFIG, isHost: false, isReady: true, joinedAt: t0, expression: 'neutral' },
+      ],
+      presence: { [p1]: t0, [p2]: t0 },
+      interrogation: createInitialInterrogationState(['s1', 's2', 's3'], [p1, p2]),
+    };
+    await setStoredRoom(
+      code,
+      { room, lastTouched: t0, votingStartedAt: null, votingClosed: false },
+      t0,
+    );
+    const t1 = issueRoomSessionToken({ roomCode: code, playerId: p1, isHost: true });
+    const t2 = issueRoomSessionToken({ roomCode: code, playerId: p2, isHost: false });
+
+    // 1) p1 sends hiddenDurationMs >= 20s in heartbeat -> marked away & skipped
+    const hbRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'heartbeat',
+        code,
+        roomToken: t1,
+        hiddenDurationMs: 21_000,
+      }),
+    );
+    expect(hbRes.status).toBe(200);
+    const hbJson = (await hbRes.json()) as { skipped?: boolean; turnIndex?: number };
+    expect(hbJson.skipped).toBe(true);
+    expect(hbJson.turnIndex).toBe(1);
+
+    // 2) p2 sends leave in interrogation -> kept in players with presenceState='gone' & skipped
+    const leaveRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'leave',
+        code,
+        roomToken: t2,
+        playerId: p2,
+        reason: 'presence',
+      }),
+    );
+    expect(leaveRes.status).toBe(200);
+    const leaveJson = (await leaveRes.json()) as { room: RoomState };
+    expect(leaveJson.room.players).toHaveLength(2);
+    expect(leaveJson.room.presenceState?.[p2]?.state).toBe('gone');
+
+    // 3) tick action evaluates without error
+    const tickRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'tick',
+        code,
+        roomToken: t1,
+      }),
+    );
+    expect(tickRes.status).toBe(200);
   });
 });

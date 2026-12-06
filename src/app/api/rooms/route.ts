@@ -23,6 +23,7 @@ import {
   recordPlayerPresence,
   removePlayerFromRoom,
   resolveActivePhase,
+  resolveTurnState,
   skipInterrogationTurn,
   startVotingPhase,
   updateRoomSettings,
@@ -430,6 +431,8 @@ interface RoomsPostBody {
     | 'create'
     | 'join'
     | 'heartbeat'
+    | 'tick'
+    | 'away'
     | 'sync'
     | 'leave'
     | 'kick_player'
@@ -451,6 +454,8 @@ interface RoomsPostBody {
   room?: RoomState;
   roomToken?: string;
   expectedTurnIndex?: number;
+  hiddenDurationMs?: number;
+  reason?: 'presence' | 'explicit';
   player?: {
     id: string;
     name: string;
@@ -660,12 +665,20 @@ async function handlePostRooms(
         );
       }
 
+      const hbState =
+        typeof body.hiddenDurationMs === 'number' && body.hiddenDurationMs >= 20_000
+          ? 'away'
+          : 'active';
       const withPresence = recordPlayerPresence(
         latestEntry.room,
         verified.playerId,
         now,
+        hbState,
       );
-      const { room: updated } = autoSkipAbsentTurnHolder(withPresence, now);
+      const { room: updated, skipped, skippedPlayer } = autoSkipAbsentTurnHolder(
+        withPresence,
+        now,
+      );
       await setStoredRoom(
         code,
         {
@@ -681,8 +694,13 @@ async function handlePostRooms(
           ok: true,
           serverNow: now,
           presence: updated.presence ?? {},
+          presenceState: updated.presenceState ?? {},
           hostId: updated.hostId,
           turnIndex: updated.interrogation?.turnIndex ?? 0,
+          skipped,
+          ...(skippedPlayer
+            ? { skippedPlayer: { id: skippedPlayer.id, name: skippedPlayer.name } }
+            : {}),
           lastAutoSkip: updated.interrogation?.lastAutoSkip ?? null,
           stateRev: {
             updatedAt: updated.updatedAt,
@@ -693,6 +711,105 @@ async function handlePostRooms(
             closedAt: updated.voting?.closedAt ?? null,
             lastAutoSkipAt: updated.interrogation?.lastAutoSkip?.at ?? null,
           },
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 1c) TICK: lightweight 5s interrogation auto-skip evaluator callable by any member
+  if (body.action === 'tick') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return roomError(403, 'unauthorized', 'لازم يكون معاك توكن لاعب صالح.', requestId);
+    }
+
+    return withLockedRoom(code, requestId, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return roomError(404, 'not_found', 'الغرفة غير موجودة أو انتهت صلاحيتها.', requestId);
+      }
+      const isMember = latestEntry.room.players.some((p) => p.id === verified.playerId);
+      if (!isMember) {
+        return roomError(403, 'not_member', 'ممنوع: اللاعب ده مش مسجل جوه الغرفة.', requestId);
+      }
+      const withPresence = recordPlayerPresence(
+        latestEntry.room,
+        verified.playerId,
+        now,
+        'active',
+      );
+      const { room: updated, skipped, skippedPlayer } = autoSkipAbsentTurnHolder(
+        withPresence,
+        now,
+      );
+      if (skipped || now - (latestEntry.room.presence?.[verified.playerId] ?? 0) >= 4_000) {
+        await setStoredRoom(
+          code,
+          {
+            ...latestEntry,
+            room: updated,
+            lastTouched: now,
+          },
+          now,
+        );
+      }
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          skipped,
+          ...(skippedPlayer
+            ? { skippedPlayer: { id: skippedPlayer.id, name: skippedPlayer.name } }
+            : {}),
+          turnState: resolveTurnState(updated, now),
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
+        },
+        { headers: NO_STORE_HEADERS },
+      );
+    });
+  }
+
+  // 1d) AWAY: fast beacon from pagehide/beforeunload marking player away immediately
+  if (body.action === 'away') {
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      return roomError(403, 'unauthorized', 'لازم يكون معاك توكن لاعب صالح.', requestId);
+    }
+
+    return withLockedRoom(code, requestId, async () => {
+      const latestEntry = await getStoredRoom(code, now);
+      if (!latestEntry) {
+        return roomError(404, 'not_found', 'الغرفة غير موجودة أو انتهت صلاحيتها.', requestId);
+      }
+      const withAway = recordPlayerPresence(
+        latestEntry.room,
+        verified.playerId,
+        now,
+        'away',
+      );
+      const { room: updated, skipped, skippedPlayer } = autoSkipAbsentTurnHolder(
+        withAway,
+        now,
+      );
+      await setStoredRoom(
+        code,
+        {
+          ...latestEntry,
+          room: updated,
+          lastTouched: now,
+        },
+        now,
+      );
+      return NextResponse.json(
+        {
+          ok: true,
+          serverNow: now,
+          skipped,
+          ...(skippedPlayer
+            ? { skippedPlayer: { id: skippedPlayer.id, name: skippedPlayer.name } }
+            : {}),
+          room: scrubRoomActiveCaseIfNeeded(updated, latestEntry.votingClosed),
         },
         { headers: NO_STORE_HEADERS },
       );
@@ -2627,7 +2744,28 @@ async function handlePostRooms(
     if (!existing) {
       return NextResponse.json({ ok: true, room: null });
     }
-    const updated = removePlayerFromRoom(existing, body.playerId.trim(), now);
+    const targetId = body.playerId.trim();
+    const keepInRoster = body.reason === 'presence';
+    if (keepInRoster) {
+      const withGone = recordPlayerPresence(existing, targetId, now, 'gone');
+      const { room: updated } = autoSkipAbsentTurnHolder(withGone, now);
+      await setStoredRoom(
+        code,
+        {
+          room: updated,
+          lastTouched: now,
+          votingStartedAt: existingEntry?.votingStartedAt ?? null,
+          votingClosed: existingEntry?.votingClosed ?? false,
+        },
+        now,
+      );
+      return NextResponse.json({
+        ok: true,
+        room: scrubRoomActiveCaseIfNeeded(updated, existingEntry?.votingClosed ?? false),
+      });
+    }
+
+    const updated = removePlayerFromRoom(existing, targetId, now);
     if (updated.players.length === 0) {
       await deleteStoredRoom(code);
     } else {
