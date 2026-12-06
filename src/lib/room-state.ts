@@ -908,6 +908,7 @@ export function applyTurnSkippedEvent(
 }
 
 export const AUTO_SKIP_BANNER_WINDOW_MS = 12_000;
+export const AUTO_SKIP_BANNER_MAX_AGE_MS = 10 * 60_000;
 
 export interface AutoSkipAnnouncement {
   key: string;
@@ -924,8 +925,8 @@ export function markAutoSkipSeen(key: string, seenKeys: Set<string>): void {
 }
 
 /**
- * Pure room-wide skip announcement resolver.
- * Never mutates any external state; callers check/mark `seenKeys` only when actually displaying.
+ * Pure room-wide skip announcement resolver derived directly from room state.
+ * Visible while `lastAutoSkip` is the latest transition in the room and < 10 minutes old.
  */
 export function resolveAutoSkipAnnouncement(input: {
   room: RoomState;
@@ -934,21 +935,34 @@ export function resolveAutoSkipAnnouncement(input: {
 }): AutoSkipAnnouncement | null {
   const { room, localPlayerId, nowEst } = input;
   if (room.settings.mode === 'single_phone') return null;
-  const skip = room.interrogation?.lastAutoSkip;
-  if (!skip) return null;
+  if (room.phase !== 'interrogation') return null;
+  const interrogation = room.interrogation;
+  const skip = interrogation?.lastAutoSkip;
+  if (!interrogation || !skip) return null;
 
   const eventTurnIndex =
     typeof skip.turnIndex === 'number' && Number.isFinite(skip.turnIndex)
       ? skip.turnIndex
-      : (room.interrogation?.turnIndex ?? 0);
+      : interrogation.turnIndex;
+
+  // Hide once a newer question or turn transition has moved past this skip event.
+  if (interrogation.turnIndex > eventTurnIndex) {
+    return null;
+  }
+  const latestMessage =
+    interrogation.messages[interrogation.messages.length - 1];
+  if (latestMessage && latestMessage.createdAt > skip.at) {
+    return null;
+  }
+
+  if (nowEst - skip.at >= AUTO_SKIP_BANNER_MAX_AGE_MS) {
+    return null;
+  }
+
   const key = buildSkipEventKey({
     playerId: skip.playerId,
     turnIndex: eventTurnIndex,
   });
-
-  if (nowEst - skip.at > AUTO_SKIP_BANNER_WINDOW_MS) {
-    return null;
-  }
 
   const nextHolder =
     getRawTurnSlotPlayer(room) ?? getCurrentTurnPlayer(room, nowEst);

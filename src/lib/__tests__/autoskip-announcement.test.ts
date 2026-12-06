@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
 import {
-  AUTO_SKIP_BANNER_WINDOW_MS,
+  AUTO_SKIP_BANNER_MAX_AGE_MS,
   createInitialInterrogationState,
   createInitialRoomState,
   isAutoSkipSeen,
@@ -99,13 +99,70 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
     expect(res!.text).toContain('باسم');
   });
 
-  it('stale skip is dropped without consuming its key', () => {
+  it('returns announcement on reload 60s after skip when still the latest transition', () => {
+    const room = makeInterrogationRoom();
+    const res = resolveAutoSkipAnnouncement({
+      room,
+      localPlayerId: 'p3',
+      nowEst: 1_000_000 + 60_000,
+    });
+    expect(res).not.toBeNull();
+    expect(res!.text).toContain('تم تخطي أحمد لأنه غايب');
+  });
+
+  it('drops announcement once a new question advances turnIndex or records a newer message', () => {
+    const room = makeInterrogationRoom(); // lastAutoSkip.turnIndex = 1
+    const afterAdvance: RoomState = {
+      ...room,
+      interrogation: { ...room.interrogation!, turnIndex: 2 },
+    };
+    expect(
+      resolveAutoSkipAnnouncement({
+        room: afterAdvance,
+        localPlayerId: 'p2',
+        nowEst: 1_006_000,
+      }),
+    ).toBeNull();
+
+    const afterNewMsg: RoomState = {
+      ...room,
+      interrogation: {
+        ...room.interrogation!,
+        messages: [
+          {
+            id: 'm1',
+            round: 1,
+            turnNumber: 2,
+            playerId: 'p2',
+            playerName: 'باسم',
+            playerAvatar: room.players[1]!.avatar,
+            suspectId: 's1',
+            suspectName: 'مشتبه',
+            question: 'سؤال',
+            answer: 'جواب',
+            suspectExpression: 'neutral',
+            mode: 'offline_scripted',
+            createdAt: 1_005_000,
+          },
+        ],
+      },
+    };
+    expect(
+      resolveAutoSkipAnnouncement({
+        room: afterNewMsg,
+        localPlayerId: 'p2',
+        nowEst: 1_006_000,
+      }),
+    ).toBeNull();
+  });
+
+  it('drops announcement after 10 minutes without mutating seenKeys', () => {
     const room = makeInterrogationRoom();
     const seenKeys = new Set<string>();
     const res = resolveAutoSkipAnnouncement({
       room,
       localPlayerId: 'p3',
-      nowEst: 1_000_000 + AUTO_SKIP_BANNER_WINDOW_MS + 1,
+      nowEst: 1_000_000 + AUTO_SKIP_BANNER_MAX_AGE_MS + 1,
     });
     expect(res).toBeNull();
     expect(seenKeys.size).toBe(0);
@@ -133,19 +190,15 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
     expect(manualRes?.text).not.toContain('غايب');
   });
 
-  it('key stays stable after the room advances to the next question', () => {
+  it('key stays stable within the same turn transition', () => {
     const room = makeInterrogationRoom(); // lastAutoSkip.turnIndex = 1
     const first = resolveAutoSkipAnnouncement({
       room,
       localPlayerId: 'p2',
       nowEst: 1_005_000,
     });
-    const afterQuestion: RoomState = {
-      ...room,
-      interrogation: { ...room.interrogation!, turnIndex: 2 },
-    };
     const second = resolveAutoSkipAnnouncement({
-      room: afterQuestion,
+      room: { ...room, updatedAt: room.updatedAt + 1 },
       localPlayerId: 'p2',
       nowEst: 1_006_000,
     });
