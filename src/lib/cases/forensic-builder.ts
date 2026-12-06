@@ -49,7 +49,6 @@ export function buildOfflineForensic(caseData: Pick<
   const minConsistent = Math.max(2, Math.ceil(suspects.length / 2));
 
   const culpritId = culprit?.id ?? 's1';
-  const culpritName = culprit?.name ?? 'الجاني';
   const clueIds = caseData.clues.map((c) => c.id);
 
   const f1Ids = [
@@ -74,7 +73,8 @@ export function buildOfflineForensic(caseData: Pick<
       descriptionAr:
         'فحص دقيق لزاوية الضربة وقوة التأثير لتحديد موضع الجاني النسبي أثناء الحادث.',
       questionCost: 2,
-      resultAr: `أظهر التشريح الدقيق أن الإصابة وقعت في مواجهة قريبة وأن الجاني استخدم يده المهيمنة بسرعة عالية، وهو ما يتسق مع حركة ${culpritName} المذكورة في التحقيق.`,
+      resultAr:
+        'أظهر التشريح الدقيق أن الإصابة وقعت في مواجهة مباشرة وأن الجاني استخدم يده المهيمنة بسرعة عالية، وهو ما يتسق مع رواية أحد المشتبه فيهم الذي تواجد عند نقطة الحادث.',
       consistentSuspectIds: [
         culpritId,
         ...innocents.slice(0, 1).map((s) => s.id),
@@ -101,7 +101,8 @@ export function buildOfflineForensic(caseData: Pick<
       descriptionAr:
         'مطابقة الألياف وبقايا الغبار المجهري العالقة في مسرح الحادث تحت المجهر.',
       questionCost: 2,
-      resultAr: `كشف الفحص المجهري عن ألياف دقيقة وبصمة احتكاك حديثة في نقطة الاقتراب المباشر تتطابق زمنياً ومكانياً مع ${culpritName}.`,
+      resultAr:
+        'كشف الفحص المجهري عن ألياف دقيقة وبصمة احتكاك حديثة في نقطة الاقتراب المباشر تتطابق زمنياً ومكانياً مع حركة أحد المشتبه فيهم في نافذة الوفاة.',
       consistentSuspectIds: [culpritId],
       ...(clueIds[1] ? { supportsClueIds: [clueIds[1]] } : {}),
       isDecoy: false,
@@ -131,7 +132,8 @@ export function buildOfflineForensic(caseData: Pick<
       descriptionAr:
         'مقارنة علامات الأداة أو السطح الصلب مع الأدوات المتاحة في محيط الواقعة.',
       questionCost: 2,
-      resultAr: `أثبتت المطابقة الميكانيكية استخدام أداة صلبة ذات حافة مميزة يمكن الوصول إليها من نطاق حركة ${culpritName} فقط.`,
+      resultAr:
+        'أثبتت المطابقة الميكانيكية استخدام أداة صلبة ذات حافة مميزة يمكن الوصول إليها من نطاق حركة محدود كان متاحاً لواحد بس من المشتبه فيهم.',
       consistentSuspectIds: [culpritId],
       ...(clueIds[2] ? { supportsClueIds: [clueIds[2]] } : {}),
       isDecoy: false,
@@ -189,7 +191,7 @@ export function buildOfflineForensic(caseData: Pick<
       trueCause:
         'اعتداء مباشر سريع أدى إلى الوفاة الفورية عند نقطة الاحتكاك الرئيسية.',
       trueTimeOfDeath: '21:20',
-      fitNote: `تتطابق الفحوصات التفصيلية وزمن الحادث الدقيق (21:20) مع ثغرة رواية ${culpritName}.`,
+      fitNote: 'تتطابق الفحوصات مع الثغرة الزمنية في رواية الجاني.',
     },
   };
 }

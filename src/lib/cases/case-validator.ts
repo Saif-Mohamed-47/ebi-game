@@ -676,6 +676,27 @@ export function validateCaseForensic(
     ...f.tests.map((t) => t.resultAr),
   ].join(' ');
 
+  const testResultsText = f.tests.map((t) => t.resultAr).join(' ');
+  for (const s of candidate.suspects) {
+    const tokens = s.name
+      .replace(/["«»]/g, '')
+      .split(/\s+/)
+      .filter((tok) => tok.length >= 3);
+    for (const tok of tokens) {
+      if (testResultsText.includes(tok)) {
+        errors.push(`Forensic test resultAr leaks suspect name token "${tok}".`);
+        break;
+      }
+    }
+  }
+  if (
+    culprit?.role &&
+    culprit.role.trim().length >= 4 &&
+    testResultsText.includes(culprit.role.trim())
+  ) {
+    errors.push('Forensic test resultAr leaks culprit role.');
+  }
+
   if (
     containsForeignScriptCharacters(allForensicText) ||
     containsMixedArabicLatinWord(allForensicText) ||
