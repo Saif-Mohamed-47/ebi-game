@@ -214,7 +214,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   // Phase 2 case generation state
   const [isGeneratingCase, setIsGeneratingCase] = useState(false);
-  const [isCheckingAiStatus, setIsCheckingAiStatus] = useState(false);
   const [generationIssue, setGenerationIssue] = useState<{
     message: string;
     code?: string;
@@ -1276,41 +1275,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
     }
 
-    // Fast pre-flight AI readiness check before waiting ~60s on AI generation
-    if (
-      !cachedEntry &&
-      !effectiveFallback &&
-      nextSettings.category !== 'real_old' &&
-      !options?.skipReadinessCheck
-    ) {
-      setIsCheckingAiStatus(true);
-      try {
-        const statusRes = await fetch('/api/ai/status?refresh=1', {
-          cache: 'no-store',
-        });
-        const statusPayload = (await statusRes.json().catch(() => null)) as {
-          ok?: boolean;
-          ready?: boolean;
-          messageAr?: string;
-        } | null;
-
-        if (statusRes.ok && statusPayload && statusPayload.ready === false) {
-          setIsCheckingAiStatus(false);
-          setAiUnavailablePrompt({
-            messageAr:
-              statusPayload.messageAr ||
-              'خدمة الذكاء الاصطناعي مشغولة دلوقتي. تحبوا تكملوا بقضية احتياطية ولا تستنوا شوية؟',
-            overrideSeed: options?.overrideSeed,
-          });
-          return;
-        }
-      } catch {
-        // Ignore readiness probe network hiccup and proceed
-      } finally {
-        setIsCheckingAiStatus(false);
-      }
-    }
-
+    // Never probe /api/ai/status before starting case generation — hit /api/cases/generate immediately.
     setIsGeneratingCase(true);
 
     try {
@@ -3251,16 +3216,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               {isHost ? (
                 <button
                   type="button"
-                  disabled={isGeneratingCase || isCheckingAiStatus}
+                  disabled={isGeneratingCase}
                   onClick={() => void requestAndStartCase()}
                   className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-l from-amber-500 to-amber-600 py-4 text-base font-black text-slate-950 shadow-lg transition hover:brightness-105 active:scale-[0.99] disabled:opacity-70"
                 >
-                  {isCheckingAiStatus ? (
-                    <>
-                      <RefreshCw className="h-5 w-5 animate-spin" />
-                      <span>جاري فحص جاهزية الذكاء الاصطناعي...</span>
-                    </>
-                  ) : isGeneratingCase ? (
+                  {isGeneratingCase ? (
                     <>
                       <RefreshCw className="h-5 w-5 animate-spin" />
                       <span>جاري توليد القضية والتحقق المنطقي...</span>

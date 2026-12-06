@@ -1,4 +1,6 @@
+import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GET as aiStatusRoute } from '@/app/api/ai/status/route';
 import {
   callLlmJson,
   checkAiReadiness,
@@ -7,6 +9,7 @@ import {
   resetAiHealthCacheForTests,
 } from '@/lib/llm/provider';
 import { toFriendlyArabicAiError } from '@/lib/security/error-messages';
+import { resetAllApiRateLimits } from '@/lib/security/rate-limit';
 
 describe('Fix 3 AI Stability: retries, exponential backoff, Groq fallback, readiness, and friendly Arabic errors', () => {
   const origEnv = { ...process.env };
@@ -154,9 +157,14 @@ describe('Fix 3 AI Stability: retries, exponential backoff, Groq fallback, readi
       );
     }) as typeof fetch;
 
-    const health = await checkAiReadiness({ forceRefresh: true, timeoutMs: 2000 });
-    expect(health.ready).toBe(true);
-    expect(health.activeProvider).toBe('gemini');
+    const res = await callLlmJson<{ ok: boolean }>({
+      systemPrompt: 'sys',
+      userPrompt: 'usr',
+      maxRetries: 0,
+      timeoutMs: 2000,
+    });
+    expect(res.data.ok).toBe(true);
+    expect(res.provider).toBe('gemini');
     expect(modelsTried.some((u) => u.includes('gemini-3.5-flash-lite'))).toBe(true);
   });
 
@@ -213,5 +221,71 @@ describe('Fix 3 AI Stability: retries, exponential backoff, Groq fallback, readi
     expect(llmRes.data.rescuedByGroq).toBe(true);
     const primaryCalls = calledUrls.filter((u) => u.includes('gemini-3-flash-preview'));
     expect(primaryCalls).toHaveLength(1);
+  });
+
+  it('caps checkAiReadiness to 1 model and <= 3.5s when provider sleeps 5s per model', async () => {
+    vi.useFakeTimers();
+    const t0 = 5_000_000;
+    vi.setSystemTime(t0);
+
+    const fetchSpy = vi.fn((_url: string, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('slept 5s')), 5_000);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            const err = new Error('The operation was aborted.');
+            err.name = 'AbortError';
+            reject(err);
+          },
+          { once: true },
+        );
+      });
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const promise = checkAiReadiness({ forceRefresh: true });
+    await vi.advanceTimersByTimeAsync(3_100);
+    const health = await promise;
+    const elapsed = Date.now() - t0;
+
+    vi.useRealTimers();
+    expect(elapsed).toBeLessThanOrEqual(3_500);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(health.ready).toBe(false);
+  });
+
+  it('/api/ai/status?refresh=1 serves fresh 90s cache without any network fetch', async () => {
+    resetAllApiRateLimits();
+    const fetchSpy = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: JSON.stringify({ ok: true }) }] } },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    // Warm the cache once
+    const first = await aiStatusRoute(
+      new NextRequest('http://localhost/api/ai/status', {
+        headers: { 'x-forwarded-for': '203.0.113.88' },
+      }),
+    );
+    expect(first.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Even with ?refresh=1, fresh cache (< 90s) makes 0 network calls
+    const second = await aiStatusRoute(
+      new NextRequest('http://localhost/api/ai/status?refresh=1', {
+        headers: { 'x-forwarded-for': '203.0.113.88' },
+      }),
+    );
+    expect(second.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });

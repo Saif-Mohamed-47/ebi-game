@@ -65,7 +65,9 @@ export interface AiReadinessResult {
 export const DEFAULT_ATTEMPT_TIMEOUT_MS = 20_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_BASE_BACKOFF_MS = 700;
-const HEALTH_CACHE_TTL_MS = 25_000;
+const HEALTH_CACHE_TTL_MS = 90_000;
+const HEALTH_PING_TIMEOUT_MS = 2_500;
+const HEALTH_OVERALL_CAP_MS = 3_000;
 const GEMINI_BUDGET_BEFORE_FAILOVER_MS = 24_000;
 /** No HTTP attempt starts with less than this remaining before `deadlineAt`. */
 export const DEADLINE_MIN_ATTEMPT_MS = 1_500;
@@ -118,6 +120,7 @@ function createLinkedAbort(
 
 const globalForHealth = globalThis as unknown as {
   __ebiAiHealthCache?: AiReadinessResult;
+  __ebiAiHealthRefreshing?: Promise<AiReadinessResult>;
 };
 
 function defaultSleep(ms: number): Promise<void> {
@@ -677,24 +680,10 @@ export async function callLlmJson<T>(
     : new Error('All configured LLM providers failed.');
 }
 
-/**
- * Fast pre-flight AI readiness check before generating a full case, returning exact
- * per-provider failure diagnostics when unavailable so /api/ai/status pinpoints issues.
- */
-export async function checkAiReadiness(options?: {
-  forceRefresh?: boolean;
+async function probeAiReadinessNow(options?: {
   timeoutMs?: number;
 }): Promise<AiReadinessResult> {
   const now = Date.now();
-  const cached = globalForHealth.__ebiAiHealthCache;
-  if (
-    !options?.forceRefresh &&
-    cached &&
-    now - cached.checkedAt < HEALTH_CACHE_TTL_MS
-  ) {
-    return cached;
-  }
-
   const providers = getAvailableProviders();
   if (providers.length === 0) {
     const failureReason =
@@ -715,12 +704,20 @@ export async function checkAiReadiness(options?: {
     return result;
   }
 
-  const pingTimeout = options?.timeoutMs ?? 10_000;
+  const pingTimeout = Math.min(
+    options?.timeoutMs ?? HEALTH_PING_TIMEOUT_MS,
+    HEALTH_OVERALL_CAP_MS,
+  );
+  const deadlineAt = now + HEALTH_OVERALL_CAP_MS;
   const diagnostics: AiAttemptDiagnostic[] = [];
   const providerErrors: string[] = [];
   let lastErr: unknown = null;
 
   for (let i = 0; i < providers.length; i += 1) {
+    const rem = deadlineAt - Date.now();
+    if (i > 0 && rem < 1_000) {
+      break;
+    }
     const provider = providers[i];
     try {
       const pingOpts: LlmJsonCallOptions = {
@@ -728,8 +725,10 @@ export async function checkAiReadiness(options?: {
         userPrompt: '{"ping":1}',
         temperature: 0,
         maxTokens: 256,
-        timeoutMs: pingTimeout,
+        timeoutMs: Math.max(1, Math.min(pingTimeout, rem)),
         maxRetries: 0,
+        maxModelFallbacks: 0,
+        deadlineAt,
         diagnosticsOut: diagnostics,
       };
       const out =
@@ -744,8 +743,8 @@ export async function checkAiReadiness(options?: {
         activeModel: out.model,
         messageAr:
           i === 0
-            ? `الذكاء الاصطناعي جاهز (${provider === 'gemini' ? 'Gemini' : 'Groq'}).`
-            : `المزوّد الأساسي مشغول حالياً، والبديل (${provider === 'groq' ? 'Groq' : 'Gemini'}) جاهز وهيشتغل تلقائياً!`,
+            ? 'خدمة الذكاء الاصطناعي جاهزة.'
+            : 'خدمة الذكاء الاصطناعي جاهزة عبر المسار البديل.',
         diagnostics,
         checkedAt: Date.now(),
       };
@@ -779,6 +778,44 @@ export async function checkAiReadiness(options?: {
   return unavailable;
 }
 
+/**
+ * Cache-first + stale-while-revalidate AI readiness check (90s TTL, 1 model, 3s cap).
+ */
+export async function checkAiReadiness(options?: {
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+}): Promise<AiReadinessResult> {
+  const now = Date.now();
+  const cached = globalForHealth.__ebiAiHealthCache;
+  if (cached) {
+    const isFresh = now - cached.checkedAt < HEALTH_CACHE_TTL_MS;
+    if (isFresh) {
+      return cached;
+    }
+    if (!options?.forceRefresh) {
+      if (!globalForHealth.__ebiAiHealthRefreshing) {
+        globalForHealth.__ebiAiHealthRefreshing = probeAiReadinessNow(options).finally(
+          () => {
+            globalForHealth.__ebiAiHealthRefreshing = undefined;
+          },
+        );
+      }
+      return cached;
+    }
+  }
+
+  if (globalForHealth.__ebiAiHealthRefreshing) {
+    return globalForHealth.__ebiAiHealthRefreshing;
+  }
+
+  const pending = probeAiReadinessNow(options).finally(() => {
+    globalForHealth.__ebiAiHealthRefreshing = undefined;
+  });
+  globalForHealth.__ebiAiHealthRefreshing = pending;
+  return pending;
+}
+
 export function resetAiHealthCacheForTests(): void {
   globalForHealth.__ebiAiHealthCache = undefined;
+  globalForHealth.__ebiAiHealthRefreshing = undefined;
 }
