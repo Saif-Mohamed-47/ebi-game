@@ -58,7 +58,9 @@ import {
 } from '@/lib/cases/case-sanitizer';
 import {
   BOOTSTRAP_RETRY_BACKOFFS_MS,
+  HOST_TOKEN_LOST_MESSAGE_AR,
   resolveBootstrapSource,
+  resolveRejoinOutcome,
 } from '@/lib/realtime/bootstrap';
 import {
   BOOTSTRAP_TIMEOUT_MS,
@@ -745,23 +747,122 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 : null,
             hasToken: Boolean(savedToken),
             now: estNow,
+            canRejoin: true,
           });
 
-          if (resolved.source === 'blocked' || !resolved.room) {
+          if (resolved.source === 'rejoin') {
+            let rejoinRes: Response | null = null;
+            let rejoinPayload: {
+              ok?: boolean;
+              room?: RoomState | null;
+              roomToken?: string;
+              error?: string;
+              messageAr?: string;
+              code?: string;
+              requestId?: string;
+            } | null = null;
+            try {
+              rejoinRes = await fetch('/api/rooms', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  action: 'join',
+                  code,
+                  player: {
+                    id: currentProfile.id,
+                    name: currentProfile.name,
+                    avatar: currentProfile.avatar,
+                    isReady: false,
+                  },
+                }),
+              });
+              rejoinPayload = (await rejoinRes.json().catch(() => null)) as {
+                ok?: boolean;
+                room?: RoomState | null;
+                roomToken?: string;
+                error?: string;
+                messageAr?: string;
+                code?: string;
+                requestId?: string;
+              } | null;
+            } catch {
+              rejoinRes = null;
+              rejoinPayload = null;
+            }
+            if (cancelled) return;
+
+            const outcome = resolveRejoinOutcome({
+              status: rejoinRes?.status ?? null,
+              code: rejoinPayload?.code ?? null,
+              error: rejoinPayload?.error ?? rejoinPayload?.messageAr ?? null,
+              hasLocalSnapshot: Boolean(resolved.room),
+            });
+
+            if (outcome.kind === 'joined' && rejoinPayload?.room) {
+              initialRoom = rejoinPayload.room;
+              if (rejoinPayload.roomToken) {
+                saveRoomTokenLocal(code, currentProfile.id, rejoinPayload.roomToken);
+                setRoomToken(rejoinPayload.roomToken);
+                roomTokenRef.current = rejoinPayload.roomToken;
+              }
+              setJoinPhase('idle');
+              setJoinFailure(null);
+              setBootstrapError('');
+            } else if (outcome.kind === 'host_token_lost') {
+              const baseFailure = toJoinFailureFromResponse({
+                status: rejoinRes?.status ?? null,
+                payload: rejoinPayload,
+              });
+              setJoinPhase('failed');
+              setJoinFailure({
+                ...baseFailure,
+                messageAr: HOST_TOKEN_LOST_MESSAGE_AR,
+                retryable: false,
+              });
+              setRoom(null);
+              roomRef.current = null;
+              return;
+            } else if (outcome.kind === 'not_found' || outcome.kind === 'rejected') {
+              if (outcome.kind === 'not_found') {
+                clearRoomLocalState(code, currentProfile.id);
+              }
+              const failure = toJoinFailureFromResponse({
+                status: rejoinRes?.status ?? null,
+                payload: rejoinPayload,
+              });
+              setJoinPhase('failed');
+              setJoinFailure(failure);
+              setRoom(null);
+              roomRef.current = null;
+              return;
+            } else if (outcome.kind === 'retry_snapshot' && resolved.room) {
+              setRoom(resolved.room);
+              roomRef.current = resolved.room;
+              setSyncState('hydrating');
+              setBootstrapError(outcome.messageAr);
+              scheduleAutoRetry();
+              return;
+            } else {
+              setSyncState('hydrating');
+              setBootstrapError(outcome.messageAr);
+              scheduleAutoRetry();
+              return;
+            }
+          } else if (resolved.source === 'blocked' || !resolved.room) {
             if (!cancelled) {
               setSyncState('hydrating');
               setBootstrapError('تعذر الاتصال بالغرفة حالياً — جاري إعادة المحاولة تلقائياً...');
               scheduleAutoRetry();
             }
             return;
+          } else {
+            initialRoom = upsertPlayerInRoom(resolved.room, {
+              id: currentProfile.id,
+              name: currentProfile.name,
+              avatar: currentProfile.avatar,
+              isReady: resolved.room.hostId === currentProfile.id,
+            });
           }
-
-          initialRoom = upsertPlayerInRoom(resolved.room, {
-            id: currentProfile.id,
-            name: currentProfile.name,
-            avatar: currentProfile.avatar,
-            isReady: resolved.room.hostId === currentProfile.id,
-          });
 
           if (resolved.source === 'server' && initialRoom.hostId === currentProfile.id && savedToken) {
             try {
@@ -2911,9 +3012,24 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 onClick={() => router.push(`/?join=${encodeURIComponent(code)}`)}
                 className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
               >
-                تعديل الكود
+                ادخل بالكود
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  void navigator.clipboard?.writeText(code);
+                  setCopiedSupportInfo(true);
+                  setTimeout(() => setCopiedSupportInfo(false), 1500);
+                } catch {
+                  // Ignore clipboard fallback
+                }
+              }}
+              className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+            >
+              نسخ الكود
+            </button>
             <Link
               href="/"
               className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
@@ -2974,6 +3090,34 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   ادخل بالحالة المحفوظة
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => router.push(`/?join=${encodeURIComponent(code)}`)}
+                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                ادخل بالكود
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    void navigator.clipboard?.writeText(code);
+                    setCopiedSupportInfo(true);
+                    setTimeout(() => setCopiedSupportInfo(false), 1500);
+                  } catch {
+                    // Ignore clipboard fallback
+                  }
+                }}
+                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                نسخ الكود
+              </button>
+              <Link
+                href="/"
+                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                الرجوع للرئيسية
+              </Link>
             </div>
           </div>
         </main>

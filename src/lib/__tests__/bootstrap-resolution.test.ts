@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
-import { resolveBootstrapSource } from '@/lib/realtime/bootstrap';
+import {
+  HOST_TOKEN_LOST_MESSAGE_AR,
+  resolveBootstrapSource,
+  resolveRejoinOutcome,
+  shouldShowCodeEntry,
+} from '@/lib/realtime/bootstrap';
 import { createInitialRoomState } from '@/lib/room-state';
 
 function makeRoom(code = 'BOOT01', phase: 'lobby' | 'interrogation' = 'interrogation') {
@@ -54,5 +59,80 @@ describe('Batch 1: resolveBootstrapSource', () => {
     });
     expect(res.source).toBe('blocked');
     expect(res.room).toBeNull();
+  });
+
+  it('returns rejoin when serverRoom is null, hasToken is false, and canRejoin is true', () => {
+    const localEnvelope = {
+      room: makeRoom('BOOTAA', 'interrogation'),
+      savedAt: 99_000,
+    };
+    const res = resolveBootstrapSource({
+      serverRoom: null,
+      localEnvelope,
+      hasToken: false,
+      now: 100_000,
+      canRejoin: true,
+    });
+    expect(res.source).toBe('rejoin');
+    expect(res.room?.code).toBe('BOOTAA');
+
+    const resNoSnap = resolveBootstrapSource({
+      serverRoom: null,
+      localEnvelope: null,
+      hasToken: false,
+      now: 100_000,
+      canRejoin: true,
+    });
+    expect(resNoSnap.source).toBe('rejoin');
+    expect(resNoSnap.room).toBeNull();
+  });
+
+  it('classifies tokenless rejoin outcomes and code-entry visibility', () => {
+    expect(
+      resolveRejoinOutcome({
+        status: 200,
+        hasLocalSnapshot: false,
+      }).kind,
+    ).toBe('joined');
+
+    const hostLost = resolveRejoinOutcome({
+      status: 403,
+      error: 'محاولة انتحال هوية المضيف مرفوضة.',
+      hasLocalSnapshot: true,
+    });
+    expect(hostLost.kind).toBe('host_token_lost');
+    expect(hostLost.messageAr).toBe(HOST_TOKEN_LOST_MESSAGE_AR);
+
+    expect(
+      resolveRejoinOutcome({
+        status: 404,
+        code: 'not_found',
+        hasLocalSnapshot: true,
+      }).kind,
+    ).toBe('not_found');
+
+    expect(
+      resolveRejoinOutcome({
+        status: null,
+        hasLocalSnapshot: true,
+      }).kind,
+    ).toBe('retry_snapshot');
+
+    expect(
+      resolveRejoinOutcome({
+        status: 503,
+        hasLocalSnapshot: false,
+      }).kind,
+    ).toBe('retry_blocked');
+
+    expect(
+      shouldShowCodeEntry({ hasRoom: false, source: 'blocked', joinFailed: false }),
+    ).toBe(true);
+    expect(
+      shouldShowCodeEntry({ hasRoom: false, source: 'rejoin', joinFailed: true }),
+    ).toBe(true);
+    expect(
+      shouldShowCodeEntry({ hasRoom: true, source: 'server', joinFailed: false }),
+    ).toBe(false);
   });
 });

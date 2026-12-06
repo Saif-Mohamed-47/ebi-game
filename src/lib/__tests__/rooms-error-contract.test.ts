@@ -82,5 +82,43 @@ describe('/api/rooms unified error contract { ok, code, messageAr, requestId, re
     expect(jJoin404.retryable).toBe(false);
     expect(typeof jJoin404.requestId).toBe('string');
     expect(typeof jJoin404.messageAr).toBe('string');
+
+    // 403 on POST action=join impersonating host without token
+    const cr = await roomsPost(
+      new NextRequest('http://localhost/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create',
+          code: 'ERRHST',
+          room: {
+            code: 'ERRHST',
+            hostId: 'host-err-1',
+            players: [{ id: 'host-err-1', name: 'سيف', isHost: true }],
+            settings: { mode: 'online' },
+          },
+        }),
+      }),
+    );
+    expect(cr.status).toBe(200);
+
+    const rHost403 = await roomsPost(
+      new NextRequest('http://localhost/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'join',
+          code: 'ERRHST',
+          player: { id: 'host-err-1', name: 'سيف' },
+        }),
+      }),
+    );
+    expect(rHost403.status).toBe(403);
+    const jHost403 = (await rHost403.json()) as Record<string, unknown>;
+    expect(jHost403.ok).toBe(false);
+    expect(typeof jHost403.code).toBe('string');
+    expect(typeof jHost403.messageAr).toBe('string');
+    expect(typeof jHost403.requestId).toBe('string');
+    expect(jHost403.retryable).toBe(false);
   });
 });

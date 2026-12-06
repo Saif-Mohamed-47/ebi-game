@@ -1,6 +1,6 @@
 import type { RoomState } from '@/types/game';
 
-export type BootstrapSource = 'server' | 'snapshot' | 'blocked';
+export type BootstrapSource = 'server' | 'snapshot' | 'rejoin' | 'blocked';
 
 export const BOOTSTRAP_RETRY_BACKOFFS_MS = [
   1_000,
@@ -9,6 +9,9 @@ export const BOOTSTRAP_RETRY_BACKOFFS_MS = [
   8_000,
   8_000,
 ] as const;
+
+export const HOST_TOKEN_LOST_MESSAGE_AR =
+  'التوكن بتاعك ضاع. افتح غرفة جديدة، أو خلي لاعب تاني يفتح الغرفة ويكمّل.';
 
 /**
  * Pure resolver deciding how `RoomLobby` bootstraps an existing room code.
@@ -19,14 +22,90 @@ export function resolveBootstrapSource(params: {
   localEnvelope: { room: RoomState; savedAt: number } | null;
   hasToken: boolean;
   now: number;
+  canRejoin?: boolean;
 }): { source: BootstrapSource; room: RoomState | null } {
-  void params.hasToken;
   void params.now;
   if (params.serverRoom) {
     return { source: 'server', room: params.serverRoom };
+  }
+  if (!params.hasToken && params.canRejoin) {
+    return { source: 'rejoin', room: params.localEnvelope?.room ?? null };
   }
   if (params.localEnvelope?.room?.code) {
     return { source: 'snapshot', room: params.localEnvelope.room };
   }
   return { source: 'blocked', room: null };
+}
+
+export interface RejoinOutcome {
+  kind:
+    | 'joined'
+    | 'host_token_lost'
+    | 'not_found'
+    | 'rejected'
+    | 'retry_snapshot'
+    | 'retry_blocked';
+  messageAr: string;
+}
+
+/**
+ * Classifies the outcome of a tokenless `POST /api/rooms { action: 'join' }` attempt.
+ */
+export function resolveRejoinOutcome(params: {
+  status: number | null;
+  code?: string | null;
+  error?: string | null;
+  hasLocalSnapshot: boolean;
+}): RejoinOutcome {
+  if (params.status === 200) {
+    return { kind: 'joined', messageAr: '' };
+  }
+  if (
+    params.status === 403 &&
+    typeof params.error === 'string' &&
+    params.error.includes('انتحال هوية المضيف')
+  ) {
+    return {
+      kind: 'host_token_lost',
+      messageAr: HOST_TOKEN_LOST_MESSAGE_AR,
+    };
+  }
+  if (params.status === 404 || params.code === 'not_found') {
+    return {
+      kind: 'not_found',
+      messageAr: 'الغرفة غير موجودة أو انتهت صلاحيتها.',
+    };
+  }
+  if (
+    params.status !== null &&
+    params.status >= 400 &&
+    params.status < 500 &&
+    params.status !== 429
+  ) {
+    return {
+      kind: 'rejected',
+      messageAr: params.error || 'تعذر الانضمام للغرفة.',
+    };
+  }
+  if (params.hasLocalSnapshot) {
+    return {
+      kind: 'retry_snapshot',
+      messageAr: 'جاري استرجاع الجلسة...',
+    };
+  }
+  return {
+    kind: 'retry_blocked',
+    messageAr: 'تعذر الاتصال بالغرفة حالياً — جاري إعادة المحاولة تلقائياً...',
+  };
+}
+
+/**
+ * Determines whether the room UI should present the code entry / blocked recovery actions.
+ */
+export function shouldShowCodeEntry(params: {
+  hasRoom: boolean;
+  source: BootstrapSource;
+  joinFailed: boolean;
+}): boolean {
+  return !params.hasRoom && (params.source === 'blocked' || params.joinFailed);
 }
