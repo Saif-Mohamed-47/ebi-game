@@ -30,6 +30,7 @@ import { GameStageStepper } from '@/components/GameStageStepper';
 import { AvatarBuilder } from '@/components/avatar/AvatarBuilder';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { CaseBriefingPanel } from '@/components/case/CaseBriefingPanel';
+import { resolveInviteMode } from '@/lib/duel/duel-wiring';
 import { DuelRoom } from '@/components/duel/DuelRoom';
 import { InterrogationRoom } from '@/components/interrogation/InterrogationRoom';
 import { DiscussionRoom } from '@/components/investigation/DiscussionRoom';
@@ -699,6 +700,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
           if (joinRes?.ok && joinPayload?.ok && joinPayload.room) {
             initialRoom = joinPayload.room;
+            if (initialRoom.settings.mode !== currentInitialMode) {
+              console.info('[EBI mode] adopted room mode', {
+                code,
+                urlMode: currentInitialMode,
+                roomMode: initialRoom.settings.mode,
+              });
+            }
             if (!cancelled) {
               setJoinPhase('idle');
               setJoinFailure(null);
@@ -1617,7 +1625,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   const handleCopyInviteLink = async () => {
     try {
-      const url = `${window.location.origin}/room/${code}?mode=online&join=1`;
+      const inviteMode = resolveInviteMode(room?.settings.mode ?? initialMode);
+      const url = `${window.location.origin}/room/${code}?mode=${inviteMode}&join=1`;
       await navigator.clipboard.writeText(url);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
@@ -1979,10 +1988,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         activeCase: caseData,
         caseSeal,
         revealToken: null,
-        interrogation: createInitialInterrogationState(
-          caseData.suspects.map((s) => s.id),
-          room.players.map((p) => p.id),
-        ),
+        interrogation:
+          nextSettings.mode === 'duel'
+            ? null
+            : createInitialInterrogationState(
+                caseData.suspects.map((s) => s.id),
+                room.players.map((p) => p.id),
+              ),
         investigation: createInitialInvestigationProgress(
           nextSettings.discussionMinutes,
         ),
@@ -3239,6 +3251,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         <CaseBriefingPanel
           caseData={room.activeCase}
           players={room.players}
+          mode={room.settings.mode}
           isHost={isHost}
           isRegenerating={isGeneratingCase}
           hasActiveInterrogation={Boolean(room.interrogation?.messages.length)}

@@ -24,7 +24,7 @@ import {
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { deriveCaseStatusLabel } from '@/lib/cases/case-shape';
 import type { CaseServerMeta, ClientCaseData } from '@/types/cases';
-import type { Player } from '@/types/game';
+import type { Player, RoomMode } from '@/types/game';
 
 const ENABLE_DEV_SPOILER =
   process.env.NODE_ENV === 'development' &&
@@ -33,6 +33,7 @@ const ENABLE_DEV_SPOILER =
 interface CaseBriefingPanelProps {
   caseData: ClientCaseData;
   players: Player[];
+  mode?: RoomMode;
   isHost: boolean;
   isRegenerating: boolean;
   hasActiveInterrogation?: boolean;
@@ -49,6 +50,7 @@ interface CaseBriefingPanelProps {
 export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
   caseData,
   players,
+  mode = 'online',
   isHost,
   isRegenerating,
   hasActiveInterrogation = false,
@@ -352,14 +354,18 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                   className="ebi-btn-amber flex w-full items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3.5 text-sm font-black text-slate-950"
                 >
                   <span>
-                    {hasActiveInterrogation
-                      ? 'العودة لغرفة الاستجواب'
-                      : 'دخول غرفة الاستجواب ←'}
+                    {mode === 'duel'
+                      ? 'ابدأ التحدي 1vs1'
+                      : hasActiveInterrogation
+                        ? 'العودة لغرفة الاستجواب'
+                        : 'دخول غرفة الاستجواب ←'}
                   </span>
                 </button>
               ) : (
                 <div className="rounded-2xl border border-slate-800 bg-slate-950/80 py-3 text-center text-xs font-bold text-slate-300">
-                  في انتظار المضيف يفتح باب الاستجواب...
+                  {mode === 'duel'
+                    ? 'في انتظار المضيف يبدأ التحدي 1vs1...'
+                    : 'في انتظار المضيف يفتح باب الاستجواب...'}
                 </div>
               )}
             </div>

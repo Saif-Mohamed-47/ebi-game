@@ -261,4 +261,98 @@ describe('Batch 4: 1vs1 Duel Engine & Leak Isolation', () => {
       expect(realNow).toBeGreaterThan(0);
     }
   });
+
+  it('rejects mode changes via update_settings, rejects duel_start on online room, and preserves mode on sync', async () => {
+    const code = 'DLKABC';
+    const p1 = generatePlayerUuid();
+    const p2 = generatePlayerUuid();
+    const baseCase = buildFallbackCase({
+      seed: 'duel-lock-seed',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+    });
+    const publicCase = sanitizeCaseForClient(baseCase);
+    const seal = sealCaseForServer(baseCase, code);
+
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: {
+        id: p1,
+        name: 'عمر',
+        avatar: DEFAULT_AVATAR_CONFIG,
+      },
+    });
+    const crRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'create',
+        code,
+        room: hostRoom,
+      }),
+    );
+    expect(crRes.status).toBe(200);
+    const crJson = (await crRes.json()) as {
+      room: Record<string, unknown>;
+      roomToken: string;
+    };
+    const tok1 = crJson.roomToken;
+
+    const joinRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'join',
+        code,
+        player: { id: p2, name: 'ريم', avatar: DEFAULT_AVATAR_CONFIG },
+      }),
+    );
+    expect(joinRes.status).toBe(200);
+
+    // 1. update_settings cannot change mode
+    const updRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'update_settings',
+        code,
+        roomToken: tok1,
+        settings: { mode: 'duel' },
+      }),
+    );
+    expect(updRes.status).toBe(400);
+    const updJson = (await updRes.json()) as { code?: string };
+    expect(updJson.code).toBe('mode_locked');
+
+    // 2. sync cannot overwrite mode
+    const syncRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'sync',
+        code,
+        roomToken: tok1,
+        room: {
+          ...crJson.room,
+          settings: {
+            ...(crJson.room.settings as Record<string, unknown>),
+            mode: 'duel',
+          },
+          activeCase: publicCase,
+          caseSeal: seal,
+        },
+      }),
+    );
+    expect(syncRes.status).toBe(200);
+    const syncJson = (await syncRes.json()) as {
+      room: { settings: { mode: string } };
+    };
+    expect(syncJson.room.settings.mode).toBe('online');
+
+    // 3. duel_start rejected on online room
+    const dsRes = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'duel_start',
+        code,
+        roomToken: tok1,
+      }),
+    );
+    expect(dsRes.status).toBe(400);
+    const dsJson = (await dsRes.json()) as { code?: string };
+    expect(dsJson.code).toBe('mode_not_duel');
+  });
 });

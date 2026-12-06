@@ -56,6 +56,12 @@ export function resolveActivePhase(room: RoomState): RoomPhase {
  * renders `'interrogation'` immediately.
  */
 export function resolveRenderPhase(room: RoomState): RoomPhase {
+  if (room.settings.mode === 'duel') {
+    return room.phase;
+  }
+  if (room.phase === 'duel') {
+    return 'duel';
+  }
   if (
     room.activeCase &&
     room.interrogation &&

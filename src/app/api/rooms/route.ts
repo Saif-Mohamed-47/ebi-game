@@ -1075,6 +1075,10 @@ async function handlePostRooms(
         const merged: RoomState = {
           ...incoming,
           hostId: freshExisting.hostId,
+          settings: {
+            ...incoming.settings,
+            mode: freshExisting.settings.mode,
+          },
           players: mergedPlayers,
           activeCase: incoming.activeCase ?? freshExisting.activeCase,
           caseSeal: incoming.caseSeal ?? freshExisting.caseSeal,
@@ -1210,6 +1214,16 @@ async function handlePostRooms(
       return NextResponse.json(
         { ok: false, error: 'المضيف فقط يقدر يعدل إعدادات الغرفة.' },
         { status: 403 },
+      );
+    }
+    if (body.settings?.mode && body.settings.mode !== existing.settings.mode) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'mode_locked',
+          error: 'لا يمكن تغيير وضع الغرفة بعد إنشائها.',
+        },
+        { status: 400, headers: NO_STORE_HEADERS },
       );
     }
     const updated = recordPlayerPresence(
@@ -2196,9 +2210,19 @@ async function handlePostRooms(
           { status: 404, headers: NO_STORE_HEADERS },
         );
       }
-      if (latestEntry.room.players.length < 2) {
+      if (latestEntry.room.settings.mode !== 'duel') {
         return NextResponse.json(
-          { ok: false, error: 'لازم يكون فيه لاعبين اتنين في الغرفة لبدء التحدي.' },
+          {
+            ok: false,
+            code: 'mode_not_duel',
+            error: 'الغرفة دي مش في وضع التحدي الثنائي 1vs1.',
+          },
+          { status: 400, headers: NO_STORE_HEADERS },
+        );
+      }
+      if (latestEntry.room.players.length !== 2) {
+        return NextResponse.json(
+          { ok: false, error: 'وضع التحدي الثنائي يتطلب لاعبين اتنين بالضبط.' },
           { status: 400, headers: NO_STORE_HEADERS },
         );
       }

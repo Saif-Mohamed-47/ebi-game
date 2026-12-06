@@ -77,4 +77,32 @@ describe('Batch 1: resolveRenderPhase', () => {
     };
     expect(resolveRenderPhase(revealRoom)).toBe('reveal');
   });
+
+  it('keeps duel mode on case_briefing even when activeCase is present', () => {
+    const room: RoomState = {
+      ...makeBaseRoom(),
+      settings: {
+        ...makeBaseRoom().settings,
+        mode: 'duel',
+      },
+      phase: 'case_briefing',
+      activeCase: c,
+      interrogation: null,
+    };
+    expect(resolveRenderPhase(room)).toBe('case_briefing');
+  });
+
+  it('resolves duel phase to duel', () => {
+    const room: RoomState = {
+      ...makeBaseRoom(),
+      settings: {
+        ...makeBaseRoom().settings,
+        mode: 'duel',
+      },
+      phase: 'duel',
+      activeCase: c,
+      interrogation: null,
+    };
+    expect(resolveRenderPhase(room)).toBe('duel');
+  });
 });

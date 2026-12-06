@@ -12,7 +12,11 @@ export default async function RoomPage({ params, searchParams }: RoomPageProps) 
   const { code } = await params;
   const { mode, join } = await searchParams;
   const initialMode: RoomMode =
-    mode === 'single_phone' ? 'single_phone' : 'online';
+    mode === 'single_phone'
+      ? 'single_phone'
+      : mode === 'duel'
+        ? 'duel'
+        : 'online';
   const isJoinFlow = join === '1';
 
   const db = loadCasesDatabase();
