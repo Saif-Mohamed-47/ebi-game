@@ -255,6 +255,27 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
                     تم استلام النتيجة
                   </span>
                 )}
+                {errorState && errorState.testId === test.id && (
+                  <div
+                    role="alert"
+                    data-testid={`forensic-card-error-${test.id}`}
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-950/60 px-2.5 py-1.5 text-[11px] font-bold text-red-200"
+                  >
+                    <span>
+                      {errorState.message} ({errorState.code})
+                    </span>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        disabled={Boolean(loadingId)}
+                        onClick={() => void handleConfirm(test.id)}
+                        className="rounded border border-red-400/50 bg-red-500/25 px-2 py-0.5 text-[10px] font-black text-red-100 hover:bg-red-500/35"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}

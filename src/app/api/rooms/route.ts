@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { toPublicForensic } from '@/lib/cases/case-sanitizer';
+import { validateCaseForensic } from '@/lib/cases/case-validator';
+import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   MAX_ROOM_PLAYERS,
@@ -20,6 +22,7 @@ import {
   recordInterrogationExchange,
   recordPlayerPresence,
   removePlayerFromRoom,
+  resolveActivePhase,
   skipInterrogationTurn,
   startVotingPhase,
   updateRoomSettings,
@@ -81,11 +84,14 @@ const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 const ROOM_LOCK_TIMEOUT_MS = 8_000;
 
 export type RoomErrorCode =
+  | 'phase_inactive'
   | 'turn_mismatch'
-  | 'phase_changed'
-  | 'not_found'
+  | 'not_member'
   | 'cap_reached'
   | 'budget_exhausted'
+  | 'duplicate_request'
+  | 'phase_changed'
+  | 'not_found'
   | 'rate_limited'
   | 'internal'
   | 'unauthorized'
@@ -1115,14 +1121,27 @@ async function handlePostRooms(
         { status: 403 },
       );
     }
-    const updated: RoomState = recordPlayerPresence(
-      {
-        ...existing,
-        phase: body.phase,
-        updatedAt: now,
-      },
-      verified.playerId,
-      now,
+    const nextActiveCase = existing.activeCase ?? body.room?.activeCase;
+    const nextCaseSeal = existing.caseSeal ?? body.caseSeal ?? body.room?.caseSeal ?? null;
+    const nextInterrogation =
+      body.room?.interrogation ?? existing.interrogation;
+    const nextInvestigation =
+      body.room?.investigation ?? existing.investigation;
+    const updated: RoomState = scrubRoomActiveCaseIfNeeded(
+      recordPlayerPresence(
+        {
+          ...existing,
+          phase: body.phase,
+          ...(nextActiveCase ? { activeCase: nextActiveCase } : {}),
+          ...(nextCaseSeal ? { caseSeal: nextCaseSeal } : {}),
+          ...(nextInterrogation ? { interrogation: nextInterrogation } : {}),
+          ...(nextInvestigation ? { investigation: nextInvestigation } : {}),
+          updatedAt: now,
+        },
+        verified.playerId,
+        now,
+      ),
+      false,
     );
     await setStoredRoom(
       code,
@@ -1134,6 +1153,11 @@ async function handlePostRooms(
       },
       now,
     );
+    return NextResponse.json({
+      ok: true,
+      room: updated,
+      serverNow: now,
+    });
     return NextResponse.json({
       ok: true,
       room: scrubRoomActiveCaseIfNeeded(updated, false),
@@ -1286,12 +1310,14 @@ async function handlePostRooms(
         now,
       );
       if (
-        roomWithPresence.phase !== 'interrogation' &&
+        resolveActivePhase(roomWithPresence) !== 'interrogation' &&
         roomWithPresence.phase !== 'case_briefing'
       ) {
-        return NextResponse.json(
-          { ok: false, error: 'مرحلة الاستجواب غير نشطة حالياً في الغرفة.' },
-          { status: 400, headers: NO_STORE_HEADERS },
+        return roomError(
+          400,
+          'phase_inactive',
+          'مرحلة الاستجواب غير نشطة حالياً في الغرفة.',
+          requestId,
         );
       }
 
@@ -1677,10 +1703,10 @@ async function handlePostRooms(
         withPresence,
         now,
       );
-      if (roomWithPresence.phase !== 'interrogation') {
+      if (resolveActivePhase(roomWithPresence) !== 'interrogation') {
         return roomError(
           400,
-          'phase_changed',
+          'phase_inactive',
           'طلبات الطب الشرعي متاحة أثناء مرحلة الاستجواب فقط.',
           requestId,
         );
@@ -1749,7 +1775,7 @@ async function handlePostRooms(
         now,
       });
       const testObj = fullCase?.forensic?.tests.find((t) => t.id === testId);
-      if (!testObj) {
+      if (!fullCase || !testObj) {
         return roomError(
           404,
           'not_found',
@@ -1769,13 +1795,28 @@ async function handlePostRooms(
         );
       }
 
+      let safeResultAr = testObj.resultAr;
+      const forensicReport = validateCaseForensic(fullCase, {
+        requireForensic: true,
+      });
+      if (!forensicReport.valid) {
+        const offline = buildOfflineForensic(fullCase);
+        const testIdx = fullCase.forensic?.tests.findIndex(
+          (t) => t.id === testObj.id,
+        ) ?? 0;
+        safeResultAr =
+          offline.tests[testIdx]?.resultAr ??
+          offline.tests[0]?.resultAr ??
+          'النتائج المعملية غير حاسمة وتستدعي مطابقة أقوال المشتبهين.';
+      }
+
       const updated = recordForensicRequestInRoom(
         roomWithPresence,
         {
           testId: testObj.id,
           requestedByPlayerId: turnPlayer.id,
           requestedByName: turnPlayer.name,
-          resultAr: testObj.resultAr,
+          resultAr: safeResultAr,
           questionCost: cost,
         },
         now,

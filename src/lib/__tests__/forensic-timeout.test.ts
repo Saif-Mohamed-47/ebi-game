@@ -150,7 +150,7 @@ describe('forensic timeout, /api/rooms error contract & idempotency', () => {
       retryable?: boolean;
     };
     expect(json.ok).toBe(false);
-    expect(json.code).toBe('phase_changed');
+    expect(json.code).toBe('phase_inactive');
     expect(json.messageAr).toBeTruthy();
     expect(json.requestId).toBeTruthy();
     expect(typeof json.retryable).toBe('boolean');

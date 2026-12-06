@@ -89,3 +89,68 @@ export async function submitStartVotingToServer(params: {
     clearTimeout(timer);
   }
 }
+
+export async function advancePhaseOnServer(params: {
+  code: string;
+  phase: RoomState['phase'];
+  room: RoomState;
+  token: string;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<StartVotingResult> {
+  const fetchImpl = params.fetchFn ?? fetch;
+  const ac = new AbortController();
+  const timer = setTimeout(
+    () => ac.abort(),
+    params.timeoutMs ?? START_VOTING_TIMEOUT_MS,
+  );
+  try {
+    const res = await fetchImpl('/api/rooms', {
+      method: 'POST',
+      signal: ac.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ebi-room-token': params.token,
+      },
+      body: JSON.stringify({
+        action: 'advance_phase',
+        code: params.code,
+        phase: params.phase,
+        caseId: params.room.activeCase?.id,
+        caseSeal: params.room.caseSeal,
+        room: params.room,
+        roomToken: params.token,
+      }),
+    });
+    const payload = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      messageAr?: string;
+      error?: string;
+      serverNow?: number;
+      room?: RoomState;
+    } | null;
+    if (!res.ok || !payload?.ok || !payload.room) {
+      return {
+        ok: false,
+        serverNow: payload?.serverNow,
+        errorMessage:
+          payload?.messageAr || payload?.error || 'تعذر مزامنة المرحلة على السيرفر.',
+      };
+    }
+    return {
+      ok: true,
+      room: payload.room,
+      serverNow: payload.serverNow,
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      errorMessage: isAbort
+        ? 'انتهت مهلة مزامنة المرحلة، حاول تاني.'
+        : 'تعذر الاتصال بالسيرفر لمزامنة المرحلة.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}

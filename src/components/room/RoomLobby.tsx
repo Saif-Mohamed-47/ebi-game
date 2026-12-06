@@ -57,6 +57,7 @@ import {
 } from '@/lib/cases/case-sanitizer';
 import {
   BOOTSTRAP_TIMEOUT_MS,
+  advancePhaseOnServer,
   bootstrapWithTimeout,
   submitStartVotingToServer,
 } from '@/lib/realtime/room-sync';
@@ -902,12 +903,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       roomRef.current = nextRoom;
       saveRoomSnapshotLocal(nextRoom);
 
-      // Only the host broadcasts room:state or performs host syncs across all online modes
-      if (
-        profile &&
-        nextRoom.settings.mode !== 'single_phone' &&
-        nextRoom.hostId === profile.id
-      ) {
+      // Host persists snapshots on the server in ALL modes (including single_phone) so
+      // activeCase, caseSeal, interrogation, and phase stay in sync for forensic/hints/reveal.
+      if (profile && nextRoom.hostId === profile.id) {
         const token = roomTokenRef.current;
         if (token) {
           void (async () => {
@@ -934,13 +932,15 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             } finally {
               clearTimeout(timer);
             }
-            void transportRef.current?.send({
-              type: 'room:state',
-              room: nextRoom,
-              senderId: profile.id,
-            });
+            if (nextRoom.settings.mode !== 'single_phone') {
+              void transportRef.current?.send({
+                type: 'room:state',
+                room: nextRoom,
+                senderId: profile.id,
+              });
+            }
           })();
-        } else {
+        } else if (nextRoom.settings.mode !== 'single_phone') {
           void transportRef.current?.send({
             type: 'room:state',
             room: nextRoom,
@@ -1549,6 +1549,40 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       interrogation: lockedInt,
       updatedAt: Date.now(),
     };
+    setRoom(next);
+    roomRef.current = next;
+    saveRoomSnapshotLocal(next);
+
+    const activeToken = roomTokenRef.current;
+    if (activeToken) {
+      const adv = await advancePhaseOnServer({
+        code: current.code,
+        phase: 'interrogation',
+        room: next,
+        token: activeToken,
+      });
+      syncServerClock(adv.serverNow);
+      if (!adv.ok || !adv.room) {
+        setRoom(current);
+        roomRef.current = current;
+        saveRoomSnapshotLocal(current);
+        setGenerationIssue({
+          message: adv.errorMessage || 'تعذر مزامنة بدء الاستجواب مع السيرفر.',
+          code: 'phase_sync_failed',
+        });
+        return;
+      }
+      handleSyncServerRoom(adv.room);
+      if (current.settings.mode !== 'single_phone' && profile) {
+        void transportRef.current?.send({
+          type: 'room:state',
+          room: adv.room,
+          senderId: profile.id,
+        });
+      }
+      return;
+    }
+
     broadcastRoomUpdate(next);
   };
 
@@ -1792,7 +1826,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     }
   };
 
-  const handleRequestForensic = async (testId: string) => {
+  const handleRequestForensic = async (
+    testId: string,
+    isAutoResyncRetry: boolean = false,
+  ): Promise<void> => {
     const current = roomRef.current;
     if (!current) return;
     const activeToken = roomTokenRef.current;
@@ -1830,18 +1867,47 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       clearTimeout(timer);
     }
 
-    const payload = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      code?: string;
-      messageAr?: string;
-      error?: string;
-      requestId?: string;
-      serverNow?: number;
-      room?: RoomState;
-    } | null;
+    const contentType = res.headers.get('content-type') ?? '';
+    const isJson = contentType.toLowerCase().includes('application/json');
+    const payload = isJson
+      ? ((await res.json().catch(() => null)) as {
+          ok?: boolean;
+          code?: string;
+          messageAr?: string;
+          error?: string;
+          requestId?: string;
+          serverNow?: number;
+          room?: RoomState;
+        } | null)
+      : null;
+
+    if (res.status >= 400 && (!isJson || !payload)) {
+      const vercelId = res.headers.get('x-vercel-id');
+      const headerReqId = res.headers.get('x-request-id');
+      console.error('[EBI forensic_request] non-JSON error response', {
+        status: res.status,
+        contentType,
+        requestId: headerReqId,
+        vercelId,
+      });
+      throw Object.assign(
+        new Error(
+          `تعذر إتمام الفحص حالياً (internal${headerReqId ? ` #${headerReqId.slice(0, 8)}` : ''}).`,
+        ),
+        { code: 'internal', requestId: headerReqId ?? undefined },
+      );
+    }
+
     syncServerClock(payload?.serverNow);
     if (!res.ok || !payload?.ok || !payload.room) {
       const errCode = payload?.code || `http_${res.status}`;
+      if (errCode === 'phase_inactive' && !isAutoResyncRetry && activeToken) {
+        const freshRoom = await fetchRoomFromLocalServer(current.code, activeToken);
+        if (freshRoom) {
+          handleSyncServerRoom(freshRoom);
+          return handleRequestForensic(testId, true);
+        }
+      }
       throw Object.assign(
         new Error(
           payload?.messageAr || payload?.error || 'تعذر طلب فحص الطب الشرعي.',
@@ -1851,7 +1917,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     }
     handleSyncServerRoom(payload.room);
     const activeProf = profileRef.current;
-    if (activeProf && payload.room.hostId === activeProf.id) {
+    if (
+      activeProf &&
+      payload.room.hostId === activeProf.id &&
+      payload.room.settings.mode !== 'single_phone'
+    ) {
       void transportRef.current?.send({
         type: 'room:state',
         room: payload.room,

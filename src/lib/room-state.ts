@@ -33,6 +33,22 @@ export function getPresenceAbsentMs(phase?: RoomPhase): number {
     : PRESENCE_ABSENT_MS;
 }
 
+/**
+ * Single source of truth for the effective room phase across server gates and auto-skip.
+ * If an activeCase + interrogation state are already initialized during `case_briefing`,
+ * treats the effective phase as `'interrogation'` so brief sync lag never causes false 400s.
+ */
+export function resolveActivePhase(room: RoomState): RoomPhase {
+  if (
+    room.activeCase &&
+    room.interrogation &&
+    (room.phase === 'case_briefing' || room.phase === 'interrogation')
+  ) {
+    return 'interrogation';
+  }
+  return room.phase;
+}
+
 export function recordPlayerPresence(
   room: RoomState,
   playerId: string,
@@ -733,7 +749,7 @@ export function autoSkipAbsentTurnHolder(
   room: RoomState,
   now: number = Date.now(),
 ): { room: RoomState; skipped: boolean; skippedPlayer?: Player } {
-  if (room.phase !== 'interrogation') {
+  if (resolveActivePhase(room) !== 'interrogation') {
     return { room, skipped: false };
   }
   if (room.settings.mode === 'single_phone') {
