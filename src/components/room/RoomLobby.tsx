@@ -1236,7 +1236,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         if (currentSnap) {
           if (
             syncPendingRef.current &&
-            currentSnap.settings.mode !== 'single_phone' &&
             currentSnap.hostId === profile?.id
           ) {
             syncPendingRef.current = false;
@@ -1862,13 +1861,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     const current = roomRef.current;
     if (!current) return;
 
-    if (current.settings.mode === 'single_phone') {
-      setRoom((prev) =>
-        prev ? recordInterrogationExchange(prev, exchange) : prev,
-      );
-      return;
-    }
-
     const activeToken = roomTokenRef.current;
     const ac = new AbortController();
     const timeoutId = setTimeout(() => ac.abort(), RECORD_EXCHANGE_TIMEOUT_MS);
@@ -1890,6 +1882,16 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           exchange,
         }),
       });
+    } catch (err) {
+      if (current.settings.mode === 'single_phone') {
+        const localNext = recordInterrogationExchange(current, exchange);
+        setRoom(localNext);
+        roomRef.current = localNext;
+        saveRoomSnapshotLocal(localNext);
+        syncPendingRef.current = true;
+        return;
+      }
+      throw err;
     } finally {
       clearTimeout(timeoutId);
     }
@@ -1940,24 +1942,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     }
 
     const serverRoom = payload.room;
-    setRoom((prev) => {
-      if (!prev) return serverRoom;
-      const prevTurn = prev.interrogation?.turnIndex ?? 0;
-      const srvTurn = serverRoom.interrogation?.turnIndex ?? 0;
-      if (
-        prev.activeCase?.id === serverRoom.activeCase?.id &&
-        srvTurn < prevTurn
-      ) {
-        return prev;
-      }
-      return {
-        ...serverRoom,
-        presence: mergePresenceMaps(prev.presence, serverRoom.presence),
-      };
-    });
+    applyServerRoomState(serverRoom);
 
     const activeProf = profileRef.current;
-    if (activeProf) {
+    if (activeProf && serverRoom.settings.mode !== 'single_phone') {
       if (serverRoom.hostId === activeProf.id) {
         void transportRef.current?.send({
           type: 'room:state',
@@ -1979,7 +1967,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     if (current.settings.mode === 'single_phone') {
       if (!isHost) return;
-      setRoom((prev) => (prev ? skipInterrogationTurn(prev) : prev));
+      broadcastRoomUpdate(skipInterrogationTurn(current));
       return;
     }
 
@@ -2049,7 +2037,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     if (!current || !isHost) return;
 
     if (current.settings.mode === 'single_phone') {
-      setRoom((prev) => (prev ? extendInterrogationBudget(prev, 2, 2) : prev));
+      broadcastRoomUpdate(extendInterrogationBudget(current, 2, 2));
       return;
     }
 
