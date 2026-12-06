@@ -44,19 +44,24 @@ function makeRoom(mode: 'online' | 'single_phone', hostId: string): RoomState {
   });
   const clientCase = sanitizeCaseForClient(fullCase);
   const seal = sealCaseForServer(fullCase, base.code);
-  const withGuest = upsertPlayerInRoom(
+  const withP2 = upsertPlayerInRoom(
     base,
     { id: 'p2', name: 'عمر', avatar: DEFAULT_AVATAR_CONFIG },
     100_000,
   );
+  const withP3 = upsertPlayerInRoom(
+    withP2,
+    { id: 'p3', name: 'كريم', avatar: DEFAULT_AVATAR_CONFIG },
+    100_500,
+  );
   return {
-    ...withGuest,
+    ...withP3,
     phase: 'interrogation',
     activeCase: clientCase,
     caseSeal: seal,
     interrogation: createInitialInterrogationState(
       clientCase.suspects.map((s) => s.id),
-      [hostId, 'p2'],
+      [hostId, 'p2', 'p3'],
       9,
     ),
   };

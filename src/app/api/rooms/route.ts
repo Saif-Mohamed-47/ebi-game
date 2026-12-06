@@ -20,6 +20,7 @@ import {
   isPlayerAbsent,
   mergeInterrogationProgress,
   mergeInvestigationProgress,
+  reconcileInterrogationRoster,
   recordForensicRequestInRoom,
   recordInterrogationExchange,
   recordPlayerPresence,
@@ -891,21 +892,24 @@ async function handlePostRooms(
       }
 
       const updated = scrubRoomActiveCaseIfNeeded(
-        recordPlayerPresence(
-          upsertPlayerInRoom(
-            latestExisting,
-            {
-              id: cleanPlayerId,
-              name: cleanPlayerName,
-              avatar: body.player!.avatar,
-              expression: isClaimingHost ? body.player!.expression : 'neutral',
-              isReady: isClaimingHost ? true : undefined,
-            },
+        reconcileInterrogationRoster(
+          recordPlayerPresence(
+            upsertPlayerInRoom(
+              latestExisting,
+              {
+                id: cleanPlayerId,
+                name: cleanPlayerName,
+                avatar: body.player!.avatar,
+                expression: isClaimingHost ? body.player!.expression : 'neutral',
+                isReady: isClaimingHost ? true : undefined,
+              },
+              now,
+            ),
+            cleanPlayerId,
             now,
           ),
-          cleanPlayerId,
           now,
-        ),
+        ).room,
         latestEntry?.votingClosed ?? false,
       );
 
@@ -1107,7 +1111,11 @@ async function handlePostRooms(
               : null,
           updatedAt: Math.max(incomingUpdatedAt, freshExisting.updatedAt),
         };
-        const { room: finalMerged } = autoSkipAbsentTurnHolder(merged, now);
+        const { room: skippedMerged } = autoSkipAbsentTurnHolder(merged, now);
+        const { room: finalMerged } = reconcileInterrogationRoster(
+          skippedMerged,
+          now,
+        );
 
         await setStoredRoom(
           code,
@@ -1171,7 +1179,10 @@ async function handlePostRooms(
       );
     }
     const updated = recordPlayerPresence(
-      removePlayerFromRoom(existing, targetId, now),
+      reconcileInterrogationRoster(
+        removePlayerFromRoom(existing, targetId, now),
+        now,
+      ).room,
       verified.playerId,
       now,
     );
@@ -1240,19 +1251,22 @@ async function handlePostRooms(
     const nextInvestigation =
       body.room?.investigation ?? existing.investigation;
     const updated: RoomState = scrubRoomActiveCaseIfNeeded(
-      recordPlayerPresence(
-        {
-          ...existing,
-          phase: body.phase,
-          ...(nextActiveCase ? { activeCase: nextActiveCase } : {}),
-          ...(nextCaseSeal ? { caseSeal: nextCaseSeal } : {}),
-          ...(nextInterrogation ? { interrogation: nextInterrogation } : {}),
-          ...(nextInvestigation ? { investigation: nextInvestigation } : {}),
-          updatedAt: now,
-        },
-        verified.playerId,
+      reconcileInterrogationRoster(
+        recordPlayerPresence(
+          {
+            ...existing,
+            phase: body.phase,
+            ...(nextActiveCase ? { activeCase: nextActiveCase } : {}),
+            ...(nextCaseSeal ? { caseSeal: nextCaseSeal } : {}),
+            ...(nextInterrogation ? { interrogation: nextInterrogation } : {}),
+            ...(nextInvestigation ? { investigation: nextInvestigation } : {}),
+            updatedAt: now,
+          },
+          verified.playerId,
+          now,
+        ),
         now,
-      ),
+      ).room,
       false,
     );
     await setStoredRoom(

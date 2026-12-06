@@ -118,6 +118,7 @@ import {
   mergeBroadcastRoom,
   mergeServerSnapshot,
   mergeTheoriesById,
+  reconcileInterrogationRoster,
   recordInterrogationExchange,
   removePlayerFromRoom,
   resolveAutoSkipAnnouncement,
@@ -2033,28 +2034,67 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
       return;
     }
-    const playerIds = current.players.map((p) => p.id);
+    const activeToken = roomTokenRef.current;
+    let rosterPlayers = current.players;
+    if (activeToken && current.settings.mode !== 'single_phone') {
+      const serverRoom = await fetchRoomFromLocalServer(current.code, activeToken);
+      if (serverRoom && serverRoom.players.length > 0) {
+        rosterPlayers = serverRoom.players;
+      } else {
+        const snapPlayers = loadRoomSnapshotEnvelopeLocal(current.code)?.room.players ?? [];
+        const byId = new Map(rosterPlayers.map((p) => [p.id, p]));
+        for (const sp of snapPlayers) {
+          if (!byId.has(sp.id)) byId.set(sp.id, sp);
+        }
+        rosterPlayers = Array.from(byId.values());
+      }
+    }
+
     const existingInt = current.interrogation;
-    const lockedInt =
-      existingInt && existingInt.turnOrder && existingInt.turnOrder.length > 0
-        ? existingInt
-        : existingInt
-          ? { ...existingInt, turnOrder: playerIds }
-          : createInitialInterrogationState(
-              current.activeCase.suspects.map((s) => s.id),
-              playerIds,
-            );
-    const next: RoomState = {
+    const preOrderLen = existingInt?.turnOrder?.length ?? 0;
+    if (existingInt && rosterPlayers.length !== preOrderLen) {
+      console.warn(
+        '[EBI start] roster mismatch',
+        JSON.stringify({
+          room: current.code,
+          players: rosterPlayers.length,
+          turnOrder: preOrderLen,
+          playerIds: rosterPlayers.map((p) => p.id),
+          turnOrderIds: existingInt.turnOrder,
+        }),
+      );
+    }
+
+    const baseInt =
+      existingInt ??
+      createInitialInterrogationState(
+        current.activeCase.suspects.map((s) => s.id),
+        rosterPlayers.map((p) => p.id),
+      );
+    const nextPreReconcile: RoomState = {
       ...current,
+      players: rosterPlayers,
       phase: 'interrogation',
-      interrogation: lockedInt,
+      interrogation: baseInt,
       updatedAt: Date.now(),
     };
+    const reconciled = reconcileInterrogationRoster(nextPreReconcile);
+    const next = reconciled.room;
+    console.info(
+      '[EBI start]',
+      JSON.stringify({
+        room: current.code,
+        players: next.players.length,
+        turnOrder: next.interrogation?.turnOrder?.length ?? 0,
+        added: reconciled.addedIds,
+        budget: next.interrogation?.questionBudget ?? 0,
+      }),
+    );
+
     setRoom(next);
     roomRef.current = next;
     saveRoomSnapshotLocal(next);
 
-    const activeToken = roomTokenRef.current;
     if (activeToken) {
       const adv = await advancePhaseOnServer({
         code: current.code,
@@ -3438,6 +3478,22 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   );
                 })}
               </div>
+
+              {isHost &&
+                room.settings.mode !== 'single_phone' &&
+                room.players.some((p) => !p.isHost && !p.isReady) && (
+                  <div
+                    role="status"
+                    data-testid="unready-players-warning"
+                    className="mt-3 rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2 text-xs font-semibold text-amber-200"
+                  >
+                    {room.players
+                      .filter((p) => !p.isHost && !p.isReady)
+                      .map((p) => p.name)
+                      .join('، ')}{' '}
+                    لسه مش جاهز — هيدخل الترتيب برضه
+                  </div>
+                )}
 
               {/* Expression Preview Bar */}
               <div className="mt-4 rounded-2xl border border-slate-800 bg-slate-950/70 p-3">

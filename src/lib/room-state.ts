@@ -586,23 +586,102 @@ export function getCurrentTurnPlayer(
   return getRawTurnSlotPlayer(room);
 }
 
+export function reconcileInterrogationRoster(
+  room: RoomState,
+  now: number = Date.now(),
+): {
+  room: RoomState;
+  changed: boolean;
+  addedIds: string[];
+  removedIds: string[];
+} {
+  const current = room.interrogation;
+  if (!current) {
+    return { room, changed: false, addedIds: [], removedIds: [] };
+  }
+
+  const playerSet = new Set(room.players.map((p) => p.id));
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  const removedIds: string[] = [];
+
+  for (const id of current.turnOrder ?? []) {
+    if (!id) continue;
+    if (!playerSet.has(id)) {
+      if (!removedIds.includes(id)) removedIds.push(id);
+      continue;
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      kept.push(id);
+    }
+  }
+
+  const missingPlayers = room.players
+    .filter((p) => !seen.has(p.id))
+    .sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
+  const addedIds = missingPlayers.map((p) => p.id);
+  const nextOrder = [...kept, ...addedIds];
+
+  const computed = computeInterrogationBudget({
+    playerCount: Math.max(1, nextOrder.length),
+    suspectCount:
+      room.activeCase?.suspects.length ?? room.settings.suspectCount,
+  });
+  const used = current.questionsUsed ?? current.messages.length;
+  const hasExtendedOrPenalty = (room.investigation?.roomPointsPenalty ?? 0) > 0;
+  const nextBudget =
+    used === 0 && current.messages.length === 0 && !hasExtendedOrPenalty
+      ? computed
+      : Math.max(current.questionBudget ?? computed, computed);
+
+  const prevOrder = current.turnOrder ?? [];
+  const orderChanged =
+    prevOrder.length !== nextOrder.length ||
+    prevOrder.some((id, idx) => id !== nextOrder[idx]);
+  const budgetChanged = current.questionBudget !== nextBudget;
+  const changed = orderChanged || budgetChanged;
+
+  if (!changed) {
+    return { room, changed: false, addedIds: [], removedIds: [] };
+  }
+
+  void now;
+  return {
+    room: {
+      ...room,
+      interrogation: {
+        ...current,
+        turnOrder: nextOrder,
+        questionBudget: nextBudget,
+      },
+    },
+    changed: true,
+    addedIds,
+    removedIds,
+  };
+}
+
 export function alignTurnIndexToPlayer(
   room: RoomState,
   targetPlayerId: string,
   now: number = Date.now(),
 ): RoomState {
+  const reconciledRoom = room.interrogation
+    ? reconcileInterrogationRoster(room, now).room
+    : room;
   const current =
-    room.interrogation ??
+    reconciledRoom.interrogation ??
     createInitialInterrogationState(
-      (room.activeCase?.suspects ?? []).map((s) => s.id),
-      room.players.map((p) => p.id),
+      (reconciledRoom.activeCase?.suspects ?? []).map((s) => s.id),
+      reconciledRoom.players.map((p) => p.id),
     );
   const order =
     current.turnOrder && current.turnOrder.length > 0
       ? current.turnOrder
-      : room.players.map((p) => p.id);
+      : reconciledRoom.players.map((p) => p.id);
   if (order.length <= 1 || !order.includes(targetPlayerId)) {
-    return room;
+    return reconciledRoom;
   }
 
   const orderCount = order.length;
@@ -611,13 +690,16 @@ export function alignTurnIndexToPlayer(
     const candidateId =
       order[((candidateIndex % orderCount) + orderCount) % orderCount];
     if (candidateId === targetPlayerId) {
-      if (step === 0) return room;
+      if (step === 0) return reconciledRoom;
       const nextRound = Math.floor(candidateIndex / orderCount) + 1;
       return {
-        ...room,
+        ...reconciledRoom,
         interrogation: {
           ...current,
-          turnOrder: current.turnOrder && current.turnOrder.length > 0 ? current.turnOrder : order,
+          turnOrder:
+            current.turnOrder && current.turnOrder.length > 0
+              ? current.turnOrder
+              : order,
           turnIndex: candidateIndex,
           roundNumber: nextRound,
         },
