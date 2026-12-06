@@ -43,7 +43,7 @@
 - **Styling:** Tailwind CSS v4 (RTL Arabic layout with `Cairo` & `IBM Plex Mono`)
 - **Database & Realtime:** Supabase Realtime + Supabase Postgres (`ebi_rooms`, schema in `supabase/schema.sql`) + optional Upstash Redis
 - **AI Providers:** Google Gemini REST API & Groq REST API (strictly server-side)
-- **Testing & Quality:** Vitest (**9 test files, 69 unit/integration tests**), TypeScript (`tsc --noEmit`), ESLint, and Playwright E2E
+- **Testing & Quality:** Vitest (**20 test files, 104 unit/integration tests**), TypeScript (`tsc --noEmit`), ESLint, and Playwright E2E
 
 ---
 
@@ -76,13 +76,17 @@
 
 3. **(Optional) Enable persistent Supabase room storage:**
 
-   Run `supabase/schema.sql` once in the **Supabase Dashboard → SQL Editor** to create `public.ebi_rooms`.
+   Run `supabase/schema.sql` once in the **Supabase Dashboard → SQL Editor** to create `public.ebi_rooms` (and apply the idempotent `duel_private jsonb null` column migration for 1vs1 Duel persistence):
+
+   ```sql
+   alter table public.ebi_rooms add column if not exists duel_private jsonb null;
+   ```
 
 4. **Start dev server & run checks:**
 
    ```bash
    npm run dev
-   npm test          # 9 test files, 69 tests
+   npm test          # 20 test files, 104 tests
    npx tsc --noEmit
    npm run lint
    npm run build
@@ -112,4 +116,4 @@
 
 - **الرابط الحي:** [https://ebi-game-cyi2.vercel.app/](https://ebi-game-cyi2.vercel.app/)
 - **أهم الإمكانيات:** غرف بكود 6 حروف (حتى **12 لاعب**)، مصمم أفاتار SVG بتعبيرات متفاعلة، صعوبة متدرجة من **3 لـ 12 مشتبه فيه**، 3 أنماط قضايا (خيالية بالـ AI، مستوحاة من حيل حقيقية، وقضايا حقيقية قديمة موثقة) بالإضافة إلى **24 قضية مصرية احتياطية** مكتوبة يدوياً.
-- **الأمان والبنية:** الحل والجاني محفوظين بالكامل في الـ Server Vault بالتشفير، توكنات موقعة بمفتاح `EBI_SESSION_SECRET` (بطول 32 حرف على الأقل في الإنتاج)، مزامنة نظريات بنظام Append لمنع ضياع التعديلات المتزامنة، وفلتر لتنقية نصوص الـ AI، مع تغطية اختبارات شاملة (**9 ملفات، 69 اختبار Vitest** + اختبارات Playwright).
+- **الأمان والبنية:** الحل والجاني محفوظين بالكامل في الـ Server Vault بالتشفير، توكنات موقعة بمفتاح `EBI_SESSION_SECRET` (بطول 32 حرف على الأقل في الإنتاج)، مزامنة نظريات بنظام Append لمنع ضياع التعديلات المتزامنة، وفلتر لتنقية نصوص الـ AI، مع تغطية اختبارات شاملة (**20 ملف، 104 اختبار Vitest** + اختبارات Playwright).
