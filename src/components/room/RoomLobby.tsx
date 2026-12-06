@@ -2099,6 +2099,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           testId,
           caseId: current.activeCase?.id,
           caseSeal: current.caseSeal,
+          expectedTurnIndex: current.interrogation?.turnIndex ?? 0,
+          expectedQuestionsUsed:
+            current.interrogation?.questionsUsed ??
+            current.interrogation?.messages.length ??
+            0,
+          ...(current.settings.mode === 'single_phone' && isHost
+            ? { clientRoom: current }
+            : {}),
         }),
       });
     } catch (fetchErr) {
@@ -2149,6 +2157,37 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     syncServerClock(payload?.serverNow);
     if (!res.ok || !payload?.ok || !payload.room) {
       const errCode = payload?.code || `http_${res.status}`;
+      if (errCode === 'stale_room') {
+        if (!isAutoResyncRetry && activeToken) {
+          const syncRes = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-ebi-room-token': activeToken,
+            },
+            body: JSON.stringify({
+              action: 'sync',
+              code: current.code,
+              room: current,
+              roomToken: activeToken,
+            }),
+          }).catch(() => null);
+          const syncPayload = syncRes
+            ? ((await syncRes.json().catch(() => null)) as {
+                ok?: boolean;
+                room?: RoomState;
+              } | null)
+            : null;
+          if (syncRes?.ok && syncPayload?.room) {
+            applyServerRoomState(syncPayload.room);
+            return handleRequestForensic(testId, true);
+          }
+        }
+        throw Object.assign(
+          new Error('الغرفة كانت متأخرة، حدّث الصفحة وجرب الفحص تاني'),
+          { code: errCode, requestId: payload?.requestId },
+        );
+      }
       if (errCode === 'phase_inactive' && !isAutoResyncRetry && activeToken) {
         const freshRoom = await fetchRoomFromLocalServer(current.code, activeToken);
         if (freshRoom) {

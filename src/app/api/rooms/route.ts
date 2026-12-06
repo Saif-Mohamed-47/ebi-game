@@ -17,6 +17,8 @@ import {
   getMaxForensicRequests,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
+  mergeInterrogationProgress,
+  mergeInvestigationProgress,
   mergeTheoriesById,
   recordForensicRequestInRoom,
   recordInterrogationExchange,
@@ -454,6 +456,8 @@ interface RoomsPostBody {
   room?: RoomState;
   roomToken?: string;
   expectedTurnIndex?: number;
+  expectedQuestionsUsed?: number;
+  clientRoom?: RoomState;
   hiddenDurationMs?: number;
   reason?: 'presence' | 'explicit';
   player?: {
@@ -1450,8 +1454,53 @@ async function handlePostRooms(
       }
 
       const serverTurnIndex = roomWithPresence.interrogation?.turnIndex ?? 0;
+      const serverQuestionsUsed =
+        roomWithPresence.interrogation?.questionsUsed ??
+        roomWithPresence.interrogation?.messages.length ??
+        0;
       const isSinglePhoneHost =
         roomWithPresence.settings.mode === 'single_phone' && verified.isHost;
+
+      if (
+        typeof body.expectedQuestionsUsed === 'number' &&
+        Number.isFinite(body.expectedQuestionsUsed) &&
+        body.expectedQuestionsUsed !== serverQuestionsUsed
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'stale_room',
+            error: 'الغرفة غير متزامنة.',
+            room: scrubRoomActiveCaseIfNeeded(
+              roomWithPresence,
+              latestEntry.votingClosed,
+            ),
+            serverNow: now,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      if (
+        isSinglePhoneHost &&
+        typeof body.expectedTurnIndex === 'number' &&
+        Number.isFinite(body.expectedTurnIndex) &&
+        body.expectedTurnIndex !== serverTurnIndex
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'stale_room',
+            error: 'الغرفة غير متزامنة.',
+            room: scrubRoomActiveCaseIfNeeded(
+              roomWithPresence,
+              latestEntry.votingClosed,
+            ),
+            serverNow: now,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
 
       if (!isSinglePhoneHost) {
         const requestedPlayerId = body.exchange?.playerId?.trim();
@@ -1618,6 +1667,34 @@ async function handlePostRooms(
         );
       }
 
+      const srvTurn = latestEntry.room.interrogation?.turnIndex ?? 0;
+      const srvUsed =
+        latestEntry.room.interrogation?.questionsUsed ??
+        latestEntry.room.interrogation?.messages.length ??
+        0;
+      if (
+        (typeof body.expectedTurnIndex === 'number' &&
+          Number.isFinite(body.expectedTurnIndex) &&
+          body.expectedTurnIndex !== srvTurn) ||
+        (typeof body.expectedQuestionsUsed === 'number' &&
+          Number.isFinite(body.expectedQuestionsUsed) &&
+          body.expectedQuestionsUsed !== srvUsed)
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'stale_room',
+            error: 'الغرفة غير متزامنة.',
+            room: scrubRoomActiveCaseIfNeeded(
+              latestEntry.room,
+              latestEntry.votingClosed,
+            ),
+            serverNow: now,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
       const updated = recordPlayerPresence(
         extendInterrogationBudget(latestEntry.room, 2, 2, now),
         verified.playerId,
@@ -1778,6 +1855,34 @@ async function handlePostRooms(
         );
       }
 
+      const srvTurn = latestEntry.room.interrogation?.turnIndex ?? 0;
+      const srvUsed =
+        latestEntry.room.interrogation?.questionsUsed ??
+        latestEntry.room.interrogation?.messages.length ??
+        0;
+      if (
+        (typeof body.expectedTurnIndex === 'number' &&
+          Number.isFinite(body.expectedTurnIndex) &&
+          body.expectedTurnIndex !== srvTurn) ||
+        (typeof body.expectedQuestionsUsed === 'number' &&
+          Number.isFinite(body.expectedQuestionsUsed) &&
+          body.expectedQuestionsUsed !== srvUsed)
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'stale_room',
+            error: 'الغرفة غير متزامنة.',
+            room: scrubRoomActiveCaseIfNeeded(
+              latestEntry.room,
+              latestEntry.votingClosed,
+            ),
+            serverNow: now,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
       const updated = recordPlayerPresence(
         extendInterrogationBudget(latestEntry.room, 2, 2, now),
         verified.playerId,
@@ -1852,7 +1957,67 @@ async function handlePostRooms(
 
       const isSinglePhoneHost =
         roomWithPresence.settings.mode === 'single_phone' && verified.isHost;
-      const turnPlayer = getCurrentTurnPlayer(roomWithPresence, now);
+
+      let workingRoom = roomWithPresence;
+      if (
+        isSinglePhoneHost &&
+        body.clientRoom &&
+        body.clientRoom.code === code &&
+        body.clientRoom.phase !== 'lobby' &&
+        body.clientRoom.activeCase?.id &&
+        body.clientRoom.activeCase.id === roomWithPresence.activeCase?.id
+      ) {
+        const mergedInt = mergeInterrogationProgress(
+          body.clientRoom.interrogation,
+          roomWithPresence.interrogation,
+        );
+        const lockedOrder =
+          roomWithPresence.interrogation?.turnOrder?.length
+            ? roomWithPresence.interrogation.turnOrder
+            : mergedInt?.turnOrder ?? [];
+        const mergedInv = mergeInvestigationProgress(
+          body.clientRoom.investigation,
+          roomWithPresence.investigation,
+        );
+        workingRoom = {
+          ...roomWithPresence,
+          interrogation: mergedInt
+            ? { ...mergedInt, turnOrder: lockedOrder }
+            : null,
+          ...(mergedInv ? { investigation: mergedInv } : {}),
+        };
+      }
+
+      const srvTurn = workingRoom.interrogation?.turnIndex ?? 0;
+      const srvUsed =
+        workingRoom.interrogation?.questionsUsed ??
+        workingRoom.interrogation?.messages.length ??
+        0;
+      if (
+        (typeof body.expectedTurnIndex === 'number' &&
+          Number.isFinite(body.expectedTurnIndex) &&
+          body.expectedTurnIndex !== srvTurn) ||
+        (typeof body.expectedQuestionsUsed === 'number' &&
+          Number.isFinite(body.expectedQuestionsUsed) &&
+          body.expectedQuestionsUsed !== srvUsed)
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'stale_room',
+            error: 'الغرفة غير متزامنة، جاري إعادة المزامنة.',
+            messageAr: 'الغرفة غير متزامنة، جاري إعادة المزامنة.',
+            room: scrubRoomActiveCaseIfNeeded(
+              workingRoom,
+              latestEntry.votingClosed,
+            ),
+            serverNow: now,
+          },
+          { status: 409, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const turnPlayer = getCurrentTurnPlayer(workingRoom, now);
       if (!turnPlayer) {
         return roomError(
           400,
@@ -1870,32 +2035,32 @@ async function handlePostRooms(
         );
       }
 
-      const existingRequests = roomWithPresence.interrogation?.forensicRequests ?? [];
+      const existingRequests = workingRoom.interrogation?.forensicRequests ?? [];
       const existingSameTest = existingRequests.find((r) => r.testId === testId);
       if (existingSameTest) {
         const sameRequester =
           existingSameTest.requestedByPlayerId === turnPlayer.id ||
           existingSameTest.requestedByPlayerId === verified.playerId;
         if (sameRequester) {
-          return NextResponse.json(
-            {
-              ok: true,
-              idempotent: true,
-              serverNow: now,
-              room: scrubRoomActiveCaseIfNeeded(
-                roomWithPresence,
-                latestEntry.votingClosed,
-              ),
-            },
-            { headers: NO_STORE_HEADERS },
-          );
+        return NextResponse.json(
+          {
+            ok: true,
+            idempotent: true,
+            serverNow: now,
+            room: scrubRoomActiveCaseIfNeeded(
+              workingRoom,
+              latestEntry.votingClosed,
+            ),
+          },
+          { headers: NO_STORE_HEADERS },
+        );
         }
         return roomError(409, 'cap_reached', 'الفحص ده اتطلب قبل كده.', requestId);
       }
 
       const maxCap = getMaxForensicRequests(
-        roomWithPresence.activeCase?.suspects.length ??
-          roomWithPresence.settings.suspectCount,
+        workingRoom.activeCase?.suspects.length ??
+          workingRoom.settings.suspectCount,
       );
       if (existingRequests.length >= maxCap) {
         return roomError(
@@ -1907,9 +2072,9 @@ async function handlePostRooms(
       }
 
       const fullCase = unsealCaseForServer({
-        caseSeal: roomWithPresence.caseSeal ?? body.caseSeal,
+        caseSeal: workingRoom.caseSeal ?? body.caseSeal,
         roomCode: code,
-        caseId: roomWithPresence.activeCase?.id ?? body.caseId,
+        caseId: workingRoom.activeCase?.id ?? body.caseId,
         now,
       });
       const testObj = fullCase?.forensic?.tests.find((t) => t.id === testId);
@@ -1923,7 +2088,7 @@ async function handlePostRooms(
       }
 
       const cost = Math.max(1, testObj.questionCost || 2);
-      const budgetStatus = getInterrogationBudgetStatus(roomWithPresence);
+      const budgetStatus = getInterrogationBudgetStatus(workingRoom);
       if (budgetStatus.remaining < cost) {
         return roomError(
           409,
@@ -1949,7 +2114,7 @@ async function handlePostRooms(
       }
 
       const updated = recordForensicRequestInRoom(
-        roomWithPresence,
+        workingRoom,
         {
           testId: testObj.id,
           requestedByPlayerId: turnPlayer.id,

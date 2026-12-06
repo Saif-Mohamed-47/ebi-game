@@ -7,6 +7,7 @@ import { generateCaseSeed, generateId, normalizeRoomCode } from '@/lib/room-code
 import type {
   AvatarConfig,
   AvatarExpression,
+  ForensicRequestRecord,
   HintRecord,
   InterrogationMessage,
   InterrogationState,
@@ -459,7 +460,8 @@ export function recordForensicRequestInRoom(
       room.players.map((p) => p.id),
     );
   const budgetStatus = getInterrogationBudgetStatus(room);
-  const nextUsed = budgetStatus.used + Math.max(1, params.questionCost);
+  const used = Math.max(budgetStatus.used, current.messages.length);
+  const nextUsed = used + Math.max(1, params.questionCost);
   const entry = {
     testId: params.testId,
     requestedByPlayerId: params.requestedByPlayerId,
@@ -1572,6 +1574,101 @@ function normalizeInterrogationAutoSkip(
       ...interrogation.lastAutoSkip,
       turnIndex: interrogation.turnIndex,
     },
+  };
+}
+
+export function mergeInterrogationProgress(
+  local: InterrogationState | null | undefined,
+  server: InterrogationState | null | undefined,
+): InterrogationState | null {
+  if (!local) return normalizeInterrogationAutoSkip(server) ?? null;
+  if (!server) return normalizeInterrogationAutoSkip(local) ?? null;
+  const msgMap = new Map<string, InterrogationMessage>();
+  for (const m of [...local.messages, ...server.messages]) {
+    if (m?.id) msgMap.set(m.id, m);
+  }
+  const messages = [...msgMap.values()].sort(
+    (a, b) => a.turnNumber - b.turnNumber || a.createdAt - b.createdAt,
+  );
+  const forensicMap = new Map<string, ForensicRequestRecord>();
+  for (const f of [
+    ...(local.forensicRequests ?? []),
+    ...(server.forensicRequests ?? []),
+  ]) {
+    if (f?.testId) forensicMap.set(f.testId, f);
+  }
+  const union = (a?: string[], b?: string[]) => [
+    ...new Set([...(a ?? []), ...(b ?? [])]),
+  ];
+  const rawLastAutoSkip =
+    (server.lastAutoSkip?.at ?? 0) > (local.lastAutoSkip?.at ?? 0)
+      ? server.lastAutoSkip
+      : local.lastAutoSkip;
+  const turnIndex = Math.max(local.turnIndex ?? 0, server.turnIndex ?? 0);
+  const lastAutoSkip = rawLastAutoSkip
+    ? {
+        ...rawLastAutoSkip,
+        turnIndex: rawLastAutoSkip.turnIndex ?? turnIndex,
+      }
+    : undefined;
+  return {
+    ...server,
+    turnOrder: server.turnOrder?.length ? server.turnOrder : local.turnOrder,
+    turnIndex,
+    roundNumber: Math.max(local.roundNumber ?? 1, server.roundNumber ?? 1),
+    questionBudget:
+      Math.max(local.questionBudget ?? 0, server.questionBudget ?? 0) ||
+      undefined,
+    questionsUsed: Math.max(
+      local.questionsUsed ?? local.messages.length,
+      server.questionsUsed ?? server.messages.length,
+      messages.length,
+    ),
+    messages,
+    forensicRequests: [...forensicMap.values()].sort((a, b) => a.at - b.at),
+    foundContradictionIds: union(
+      local.foundContradictionIds,
+      server.foundContradictionIds,
+    ),
+    suspectExpressions: {
+      ...server.suspectExpressions,
+      ...local.suspectExpressions,
+    },
+    refusingSuspectIds: union(
+      local.refusingSuspectIds,
+      server.refusingSuspectIds,
+    ),
+    ...(lastAutoSkip ? { lastAutoSkip } : {}),
+  };
+}
+
+export function mergeInvestigationProgress(
+  local: InvestigationProgress | null | undefined,
+  server: InvestigationProgress | null | undefined,
+): InvestigationProgress | undefined {
+  if (!local) return server ?? undefined;
+  if (!server) return local;
+  const hintMap = new Map<string, HintRecord>();
+  for (const h of [...local.revealedHints, ...server.revealedHints]) {
+    if (h?.id) hintMap.set(h.id, h);
+  }
+  const union = (a?: string[], b?: string[]) => [
+    ...new Set([...(a ?? []), ...(b ?? [])]),
+  ];
+  return {
+    ...server,
+    unlockedClueRound: Math.max(
+      local.unlockedClueRound,
+      server.unlockedClueRound,
+    ) as 1 | 2 | 3,
+    revealedHints: [...hintMap.values()],
+    lostClueIds: union(local.lostClueIds, server.lostClueIds),
+    theories: mergeTheoriesById(local.theories, server.theories),
+    blockedVoterIds: union(local.blockedVoterIds, server.blockedVoterIds),
+    roomPointsPenalty: Math.max(
+      local.roomPointsPenalty ?? 0,
+      server.roomPointsPenalty ?? 0,
+    ),
   };
 }
 
