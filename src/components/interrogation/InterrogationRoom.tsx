@@ -47,6 +47,7 @@ interface InterrogationRoomProps {
   isHost: boolean;
   offlinePlayerIds?: string[];
   estimatedServerNow?: number;
+  isHydrating?: boolean;
   onSyncServerRoom?: (serverRoom: RoomState) => void;
   onRecordExchange: (exchange: {
     playerId: string;
@@ -123,6 +124,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   isHost,
   offlinePlayerIds = [],
   estimatedServerNow,
+  isHydrating = false,
   onSyncServerRoom,
   onRecordExchange,
   onSkipTurn,
@@ -237,12 +239,14 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
     isSinglePhone ||
     (Boolean(displayedTurnPlayer) && displayedTurnPlayer?.id === localPlayerId);
   const isTurnHolderAbsent = Boolean(
-    !isSinglePhone &&
+    !isHydrating &&
+      !isSinglePhone &&
       rawTurnSlotPlayer &&
       isPlayerAbsent(room, rawTurnSlotPlayer.id, nowForTurns),
   );
   const isCurrentTurnPlayerOfflineUi = Boolean(
-    !isSinglePhone &&
+    !isHydrating &&
+      !isSinglePhone &&
       displayedTurnPlayer &&
       (offlinePlayerIds.includes(displayedTurnPlayer.id) ||
         isPlayerAbsent(room, displayedTurnPlayer.id, nowForTurns)),
@@ -488,16 +492,24 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-sm font-black text-white sm:text-base">
                   <span>
-                    {isSinglePhone
-                      ? `دور ${displayedTurnPlayer.name} — اسأل سؤال واحد`
-                      : isMyTurn
-                        ? `دورك تسأل دلوقتي يا ${displayedTurnPlayer.name}!`
-                        : `في انتظار سؤال المحقق: ${displayedTurnPlayer.name}`}
+                    {isHydrating
+                      ? 'بنتأكد من الدور الحالي...'
+                      : isSinglePhone
+                        ? `دور ${displayedTurnPlayer.name} — اسأل سؤال واحد`
+                        : isMyTurn
+                          ? `دورك تسأل دلوقتي يا ${displayedTurnPlayer.name}!`
+                          : `في انتظار سؤال المحقق: ${displayedTurnPlayer.name}`}
                   </span>
-                  {isCurrentTurnPlayerOfflineUi && (
-                    <span className="rounded-full border border-red-500/40 bg-red-950/70 px-2 py-0.5 text-[10px] font-bold text-red-300">
-                      مفصول
+                  {isHydrating ? (
+                    <span className="rounded-full border border-amber-500/40 bg-amber-950/70 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                      جاري المزامنة
                     </span>
+                  ) : (
+                    isCurrentTurnPlayerOfflineUi && (
+                      <span className="rounded-full border border-red-500/40 bg-red-950/70 px-2 py-0.5 text-[10px] font-bold text-red-300">
+                        مفصول
+                      </span>
+                    )
                   )}
                 </div>
               </div>

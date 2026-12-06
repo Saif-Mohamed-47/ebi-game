@@ -51,6 +51,13 @@ export interface RoomTransportHandle {
 
 const LOCAL_ROOM_STORAGE_PREFIX = CURRENT_ROOM_SNAPSHOT_PREFIX;
 const PRESENCE_LEAVE_DEBOUNCE_MS = 9_000;
+export const SNAPSHOT_MAX_AGE_MS = 90_000;
+
+export interface SnapshotEnvelope {
+  v: 2;
+  savedAt: number;
+  room: RoomState;
+}
 
 function sanitizeRoomForLocalStorage(room: RoomState): RoomState {
   if (!room.activeCase) return room;
@@ -63,31 +70,95 @@ function sanitizeRoomForLocalStorage(room: RoomState): RoomState {
   };
 }
 
-export function saveRoomSnapshotLocal(room: RoomState): void {
+export function readSnapshotEnvelope(raw: string): SnapshotEnvelope | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const obj = parsed as Record<string, unknown>;
+    if (
+      obj.v === 2 &&
+      typeof obj.savedAt === 'number' &&
+      obj.room &&
+      typeof obj.room === 'object'
+    ) {
+      const candidate = obj.room as RoomState;
+      if (typeof candidate.code !== 'string' || !candidate.code) return null;
+      const cleanRoom = candidate.activeCase
+        ? sanitizeRoomForLocalStorage(candidate)
+        : candidate;
+      return {
+        v: 2,
+        savedAt: Number.isFinite(obj.savedAt) ? obj.savedAt : 0,
+        room: cleanRoom,
+      };
+    }
+    const legacy = parsed as RoomState;
+    if (typeof legacy.code !== 'string' || !legacy.code) return null;
+    const cleanLegacy = legacy.activeCase
+      ? sanitizeRoomForLocalStorage(legacy)
+      : legacy;
+    return {
+      v: 2,
+      savedAt: 0,
+      room: cleanLegacy,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isSnapshotTrustworthy(params: {
+  savedAt: number;
+  phase: RoomState['phase'];
+  now?: number;
+}): boolean {
+  if (params.phase === 'lobby') return true;
+  const current =
+    typeof params.now === 'number' && Number.isFinite(params.now)
+      ? params.now
+      : Date.now();
+  if (!Number.isFinite(params.savedAt) || params.savedAt <= 0) return false;
+  return current - params.savedAt <= SNAPSHOT_MAX_AGE_MS;
+}
+
+export function saveRoomSnapshotLocal(
+  room: RoomState,
+  savedAt: number = Date.now(),
+): void {
   if (typeof window === 'undefined') return;
   try {
     purgeLegacyEbiStorage();
     const cleanRoom = sanitizeRoomForLocalStorage(room);
+    const envelope: SnapshotEnvelope = {
+      v: 2,
+      savedAt: Number.isFinite(savedAt) ? savedAt : Date.now(),
+      room: cleanRoom,
+    };
     window.localStorage.setItem(
       `${LOCAL_ROOM_STORAGE_PREFIX}${room.code}`,
-      JSON.stringify(cleanRoom),
+      JSON.stringify(envelope),
     );
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function loadRoomSnapshotLocal(code: string): RoomState | null {
+export function loadRoomSnapshotEnvelopeLocal(
+  code: string,
+): SnapshotEnvelope | null {
   if (typeof window === 'undefined') return null;
   try {
     purgeLegacyEbiStorage();
     const raw = window.localStorage.getItem(`${LOCAL_ROOM_STORAGE_PREFIX}${code}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as RoomState;
-    return parsed?.activeCase ? sanitizeRoomForLocalStorage(parsed) : parsed;
+    return readSnapshotEnvelope(raw);
   } catch {
     return null;
   }
+}
+
+export function loadRoomSnapshotLocal(code: string): RoomState | null {
+  return loadRoomSnapshotEnvelopeLocal(code)?.room ?? null;
 }
 
 export function clearRoomLocalState(code: string, playerId?: string): void {

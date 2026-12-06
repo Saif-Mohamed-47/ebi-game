@@ -12,6 +12,7 @@ import {
   getCurrentTurnPlayer,
   handlePeerDisconnect,
   removePlayerFromRoom,
+  resolveTurnState,
   skipInterrogationTurn,
   upsertPlayerInRoom,
 } from '@/lib/room-state';
@@ -756,5 +757,11 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
     const skipped = skipInterrogationTurn(activeRoom, 40_000);
     expect(getCurrentTurnPlayer(skipped, 40_000)?.id).toBe(pC);
     expect(skipped.interrogation?.turnIndex).toBe(2);
+
+    // While hydrating, resolveTurnState never marks players as absent or allows auto-skip
+    const hydratingTurn = resolveTurnState(activeRoom, 40_000, { isHydrating: true });
+    expect(hydratingTurn.absentPlayerIds).toEqual([]);
+    expect(hydratingTurn.canAutoSkip).toBe(false);
+    expect(hydratingTurn.activePlayerId).toBe(pA);
   });
 });

@@ -157,4 +157,35 @@ describe('mergeServerSnapshot & monotonic heartbeat', () => {
     });
     expect(res.needsFullFetch).toBe(false);
   });
+
+  it('discards stale local activeCase (> 90s old) when server snapshot has no activeCase', () => {
+    const c = sanitizeCaseForClient(
+      buildFallbackCase({
+        seed: 'MERGE-STALE',
+        category: 'fictional',
+        egyptianSetting: 'ahwa',
+        suspectCount: 5,
+      }),
+    );
+    const local: RoomState = {
+      ...makeBaseRoom(10_000),
+      phase: 'interrogation',
+      activeCase: c,
+      caseSeal: 'sealed-stale',
+      updatedAt: 20_000,
+    };
+    const server: RoomState = {
+      ...makeBaseRoom(10_000),
+      phase: 'lobby',
+      activeCase: null,
+      updatedAt: 15_000,
+    };
+
+    const merged = mergeServerSnapshot(local, server, {
+      localSavedAt: 100_000,
+      now: 100_000 + 95_000,
+    });
+    expect(merged.phase).toBe('lobby');
+    expect(merged.activeCase).toBeNull();
+  });
 });

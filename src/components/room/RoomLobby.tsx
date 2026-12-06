@@ -65,7 +65,8 @@ import {
   clearRoomLocalState,
   connectRoomTransport,
   fetchRoomFromLocalServer,
-  loadRoomSnapshotLocal,
+  isSnapshotTrustworthy,
+  loadRoomSnapshotEnvelopeLocal,
   saveRoomSnapshotLocal,
   type RoomTransportHandle,
   type RoomWireMessage,
@@ -258,6 +259,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [copiedSupportInfo, setCopiedSupportInfo] = useState(false);
   const [bootstrapError, setBootstrapError] = useState('');
   const [bootstrapRetryNonce, setBootstrapRetryNonce] = useState(0);
+  const [syncState, setSyncState] = useState<'hydrating' | 'synced' | 'error'>('hydrating');
   const [isSubmittingVote, setIsSubmittingVote] = useState(false);
   const [voteError, setVoteError] = useState('');
   const [isClosingVoting, setIsClosingVoting] = useState(false);
@@ -265,6 +267,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   const transportRef = useRef<RoomTransportHandle | null>(null);
   const roomRef = useRef<RoomState | null>(null);
+  const localSnapshotSavedAtRef = useRef<number | undefined>(undefined);
   const roomTokenRef = useRef<string | null>(null);
   const offlineIdsRef = useRef<string[]>([]);
   const serverClockOffsetRef = useRef<number>(0);
@@ -338,8 +341,17 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
   // Initialize room & transport once profile id is ready and onboarded
   const applyServerRoomState = useCallback((serverRoom: RoomState) => {
+    const savedAt = localSnapshotSavedAtRef.current;
+    const nowEst = Date.now() + serverClockOffsetRef.current;
+    localSnapshotSavedAtRef.current = undefined;
+    setSyncState('synced');
     setRoom((prev) => {
-      const merged = prev ? mergeServerSnapshot(prev, serverRoom) : serverRoom;
+      const merged = prev
+        ? mergeServerSnapshot(prev, serverRoom, {
+            localSavedAt: savedAt,
+            now: nowEst,
+          })
+        : serverRoom;
       roomRef.current = merged;
       saveRoomSnapshotLocal(merged);
       return merged;
@@ -360,8 +372,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     const bootstrap = async () => {
       setBootstrapError('');
-      const localSnapshot = loadRoomSnapshotLocal(code);
-      if (localSnapshot && localSnapshot.code === code && !roomRef.current && !cancelled) {
+      setSyncState('hydrating');
+      const localEnvelope = loadRoomSnapshotEnvelopeLocal(code);
+      const estNow = Date.now() + serverClockOffsetRef.current;
+      const localSnapshot =
+        localEnvelope &&
+        localEnvelope.room.code === code &&
+        isSnapshotTrustworthy({
+          savedAt: localEnvelope.savedAt,
+          phase: localEnvelope.room.phase,
+          now: estNow,
+        })
+          ? localEnvelope.room
+          : null;
+      if (localSnapshot && !roomRef.current && !cancelled) {
+        localSnapshotSavedAtRef.current = localEnvelope!.savedAt;
         setRoom(localSnapshot);
         roomRef.current = localSnapshot;
       }
@@ -373,7 +398,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
       const isSinglePhoneMode =
         currentInitialMode === 'single_phone' ||
-        localSnapshot?.settings.mode === 'single_phone';
+        localEnvelope?.room.settings.mode === 'single_phone';
 
       let initialRoom: RoomState | null = null;
       let joinRejected = false;
@@ -905,8 +930,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     void bootstrapWithTimeout(bootstrap(), BOOTSTRAP_TIMEOUT_MS).catch((err) => {
       if (cancelled) return;
       if (!roomRef.current) {
+        setSyncState('error');
         setBootstrapError(
-          err instanceof Error ? err.message : 'تعذر تحميل الغرفة حالياً.',
+          err instanceof Error ? err.message : 'تعذر المزامنة حالياً.',
         );
       }
     });
@@ -980,7 +1006,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const estimatedServerNow = Date.now() + serverClockOffsetMs;
 
   const effectiveOfflinePlayerIds = useMemo(() => {
-    if (!room || room.settings.mode === 'single_phone') return [];
+    if (!room || room.settings.mode === 'single_phone' || syncState === 'hydrating') {
+      return [];
+    }
     const nowEst = Date.now() + serverClockOffsetMs;
     const set = new Set<string>(offlinePlayerIds);
     for (const p of room.players) {
@@ -990,7 +1018,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
     }
     return Array.from(set);
-  }, [offlinePlayerIds, profile?.id, room, serverClockOffsetMs]);
+  }, [offlinePlayerIds, profile?.id, room, serverClockOffsetMs, syncState]);
 
   // 1.A.3: 10s online heartbeat + 5s local presence re-evaluation tick
   const roomMode = room?.settings.mode;
@@ -2805,9 +2833,18 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   }
 
   if (!room || !profile) {
-    const savedLocal =
+    const savedEnvelope =
       typeof window !== 'undefined' && validCode
-        ? loadRoomSnapshotLocal(code)
+        ? loadRoomSnapshotEnvelopeLocal(code)
+        : null;
+    const savedLocal =
+      savedEnvelope &&
+      isSnapshotTrustworthy({
+        savedAt: savedEnvelope.savedAt,
+        phase: savedEnvelope.room.phase,
+        now: Date.now() + serverClockOffsetRef.current,
+      })
+        ? savedEnvelope.room
         : null;
     if (bootstrapError) {
       return (
@@ -3074,6 +3111,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           isHost={isHost}
           offlinePlayerIds={effectiveOfflinePlayerIds}
           estimatedServerNow={estimatedServerNow}
+          isHydrating={syncState === 'hydrating'}
           onSyncServerRoom={handleSyncServerRoom}
           onRecordExchange={handleRecordExchange}
           onSkipTurn={handleSkipTurn}

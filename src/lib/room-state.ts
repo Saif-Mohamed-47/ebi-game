@@ -765,8 +765,17 @@ export interface ResolvedTurnState {
 export function resolveTurnState(
   room: RoomState,
   now: number = Date.now(),
+  options?: { isHydrating?: boolean },
 ): ResolvedTurnState {
   const slotPlayer = getRawTurnSlotPlayer(room);
+  if (options?.isHydrating) {
+    return {
+      slotPlayerId: slotPlayer?.id ?? null,
+      activePlayerId: slotPlayer?.id ?? null,
+      absentPlayerIds: [],
+      canAutoSkip: false,
+    };
+  }
   const activePlayer = getCurrentTurnPlayer(room, now);
   const absentPlayerIds = room.players
     .filter((p) => isPlayerAbsent(room, p.id, now))
@@ -1525,9 +1534,12 @@ function mergePresenceMonotonic(
  * Prevents stale server snapshots (still in lobby or lower phase) from rolling back
  * a freshly started local case.
  */
+const MERGE_SNAPSHOT_MAX_AGE_MS = 90_000;
+
 export function mergeServerSnapshot(
   local: RoomState,
   server: RoomState,
+  options?: { localSavedAt?: number; now?: number },
 ): RoomState {
   if (server.code !== local.code) {
     return server;
@@ -1538,8 +1550,20 @@ export function mergeServerSnapshot(
     server.presence,
   );
 
+  const now =
+    typeof options?.now === 'number' && Number.isFinite(options.now)
+      ? options.now
+      : Date.now();
+  const isLocalSnapshotStale =
+    options?.localSavedAt !== undefined &&
+    (!Number.isFinite(options.localSavedAt) ||
+      options.localSavedAt <= 0 ||
+      now - options.localSavedAt > MERGE_SNAPSHOT_MAX_AGE_MS);
+
   // If local already has an active case and server is behind without one, keep local case & phase
+  // unless the local snapshot is stale (> 90s old or legacy without savedAt).
   if (
+    !isLocalSnapshotStale &&
     local.activeCase &&
     !server.activeCase &&
     server.updatedAt <= local.updatedAt
