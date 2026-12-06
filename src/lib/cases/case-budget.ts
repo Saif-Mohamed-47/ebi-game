@@ -1,3 +1,5 @@
+import type { GeneratedCase } from '@/types/cases';
+
 export interface CaseGenBudget {
   targetMs: number;
   deadlineMs: number;
@@ -108,4 +110,48 @@ export function canStartSecondAttempt(
   budget: CaseGenBudget,
 ): boolean {
   return remainingMs >= budget.repairCapMs + budget.minVerifierMs + 500;
+}
+
+/**
+ * Pure policy deciding whether the AI verifier runs on a candidate case.
+ */
+export function shouldRunVerifier(params: {
+  hard: string[];
+  soft: string[];
+  hasCustomCaller: boolean;
+  samplingDue: boolean;
+}): boolean {
+  if (params.hard.length > 0) return false;
+  if (params.hasCustomCaller) return true;
+  if (params.soft.length > 0) return true;
+  return params.samplingDue;
+}
+
+/**
+ * Pure helper attaching truthful verification metadata to a candidate case.
+ */
+export function applyVerificationMeta(
+  caseData: GeneratedCase,
+  params: { verifierRan: boolean; verificationMs: number },
+): GeneratedCase {
+  if (!params.verifierRan) {
+    return {
+      ...caseData,
+      generationMeta: {
+        ...caseData.generationMeta,
+        verifiedByAi: false,
+        verifierRan: false,
+        verification: 'structural_only',
+        verifierConclusion: 'اتفحصت هيكلياً بدون مراجعة ذكية.',
+      },
+    };
+  }
+  return {
+    ...caseData,
+    generationMeta: {
+      ...caseData.generationMeta,
+      verifierRan: true,
+      verification: 'ai',
+    },
+  };
 }

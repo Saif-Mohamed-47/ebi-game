@@ -27,8 +27,10 @@ import {
   composeForensicNarrative,
 } from '@/lib/cases/forensic-builder';
 import {
+  applyVerificationMeta,
   canStartSecondAttempt,
   planCaseGenBudget,
+  shouldRunVerifier,
 } from '@/lib/cases/case-budget';
 import {
   collectStructuredFieldErrors,
@@ -964,6 +966,8 @@ export interface GenerateCaseParams {
   telemetry?: CaseGenTelemetry;
   /** Absolute epoch-ms deadline for the whole request (set by the route at request start). */
   deadlineAt?: number;
+  /** Periodic sampling flag: forces AI verifier even when structural gate has 0 soft warnings. */
+  samplingDue?: boolean;
 }
 
 /**
@@ -1491,21 +1495,29 @@ export async function generateOrLoadCase(
         candidate.forensic = buildOfflineForensic(candidate);
       }
 
-      // Step 2: Skip LLM verifier in live calls when the structural gate is completely clean (0 hard, 0 soft).
-      if (!params.llmCaller && tiered.hard.length === 0 && tiered.soft.length === 0) {
-        const cleanCase = ensureForensic({
-          ...candidate,
-          generationMeta: {
-            ...candidate.generationMeta,
-            mode: provider === 'groq' ? 'ai_groq' : 'ai_gemini',
-            verifiedByAi: false,
-            verifierConclusion:
-              'تم قبول القضية بعد اجتياز الفحص الهيكلي والمنطقي الكامل.',
-            attempts: attempt,
-            cached: false,
-            generatedAt: Date.now(),
-          },
-        });
+      // Step 2: Run AI verifier according to pure policy (soft warnings, custom caller, or periodic sampling).
+      const runVerifier = shouldRunVerifier({
+        hard: tiered.hard,
+        soft: tiered.soft,
+        hasCustomCaller: Boolean(params.llmCaller),
+        samplingDue: Boolean(params.samplingDue),
+      });
+      if (!runVerifier && tiered.hard.length === 0) {
+        const cleanCase = applyVerificationMeta(
+          ensureForensic({
+            ...candidate,
+            generationMeta: {
+              ...candidate.generationMeta,
+              mode: provider === 'groq' ? 'ai_groq' : 'ai_gemini',
+              verifiedByAi: false,
+              verifierConclusion: 'اتفحصت هيكلياً بدون مراجعة ذكية.',
+              attempts: attempt,
+              cached: false,
+              generatedAt: Date.now(),
+            },
+          }),
+          { verifierRan: false, verificationMs: 0 },
+        );
         addToWarmPool(cleanCase);
         setSharedCachedCase(cacheKey, cleanCase);
         diagnostics.push({
@@ -1528,6 +1540,8 @@ export async function generateOrLoadCase(
         attemptKinds.push({ attempt, kind: 'ok' });
         if (telemetry) {
           telemetry.servedFrom = 'generated';
+          telemetry.verifierRan = false;
+          telemetry.verification = 'structural_only';
           telemetry.attemptKinds = attemptKinds;
         }
         return cleanCase;
@@ -1551,8 +1565,12 @@ export async function generateOrLoadCase(
         signal: deadlineSignal,
         diagnosticsOut: llmDiags,
       });
-      verificationMs = Date.now() - verStart;
-      if (telemetry) telemetry.verificationMs += verificationMs;
+      verificationMs = Math.max(1, Date.now() - verStart);
+      if (telemetry) {
+        telemetry.verificationMs += verificationMs;
+        telemetry.verifierRan = true;
+        telemetry.verification = 'ai';
+      }
       const acceptance = decideCaseAcceptance({
         verdict,
         candidate,
@@ -1714,7 +1732,13 @@ export async function generateOrLoadCase(
     console.info(
       `[EBI CaseGen] serving warm-pool AI case category=${params.category} suspects=${suspectCount}`,
     );
-    if (telemetry) telemetry.servedFrom = 'warm_pool';
+    if (telemetry) {
+      telemetry.servedFrom = 'warm_pool';
+      telemetry.verifierRan = false;
+      telemetry.verification = warmFallback.generationMeta.verifiedByAi
+        ? 'ai'
+        : 'structural_only';
+    }
     return ensureForensic(warmFallback);
   }
 

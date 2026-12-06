@@ -239,6 +239,8 @@ export interface CaseGenerationMeta {
   mode: CaseGenerationMode;
   verifiedByAi: boolean;
   verifierConclusion: string;
+  verification?: CaseVerificationKind;
+  verifierRan?: boolean;
   attempts: number;
   cached: boolean;
   fallbackReason?: string;

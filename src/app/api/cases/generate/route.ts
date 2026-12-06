@@ -163,6 +163,7 @@ export async function POST(req: NextRequest) {
     const storedEntry = await getStoredRoom(roomCode, routeStartedAt);
     const roomLedger: CaseLedger | null = storedEntry?.room.caseLedger ?? null;
     const { effectiveSeed, rotated } = resolveEffectiveSeed(seed, roomLedger);
+    const samplingDue = (roomLedger?.caseIds.length ?? 0) % 3 === 0;
 
     if (!isOfflineOrArchive && !quotaReasonCode && storedEntry) {
       const roomCheck = checkAndConsumeRoomAiBudget(
@@ -220,6 +221,7 @@ export async function POST(req: NextRequest) {
         clientKey,
         telemetry,
         deadlineAt: requestDeadlineAt,
+        samplingDue,
       });
     }
     if (diagnostics.length > 0) {
@@ -268,6 +270,12 @@ export async function POST(req: NextRequest) {
         const nextWindow = usedAiNow
           ? checkAndConsumeRoomAiBudget(latest.room.caseGenWindow, now).nextWindow
           : latest.room.caseGenWindow;
+        const nextConsecutiveStructural = telemetry.verifierRan
+          ? 0
+          : (latest.room.consecutiveStructuralCount ?? 0) + 1;
+        if (nextConsecutiveStructural >= 10) {
+          console.warn('[EBI CaseGen][verifier] sampling starved');
+        }
         await setStoredRoom(
           roomCode,
           {
@@ -276,6 +284,7 @@ export async function POST(req: NextRequest) {
               ...latest.room,
               caseLedger: nextLedger,
               ...(nextWindow ? { caseGenWindow: nextWindow } : {}),
+              consecutiveStructuralCount: nextConsecutiveStructural,
               updatedAt: Math.max(latest.room.updatedAt, now),
             },
             lastTouched: now,
