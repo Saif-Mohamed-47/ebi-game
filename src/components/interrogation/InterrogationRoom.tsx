@@ -26,7 +26,7 @@ import {
   getInterrogationBudgetStatus,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
-  shouldAnnounceAutoSkip,
+  resolveAutoSkipAnnouncement,
 } from '@/lib/room-state';
 import type { ClientCaseData } from '@/types/cases';
 import type {
@@ -160,8 +160,8 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
 
   const logBottomRef = useRef<HTMLDivElement | null>(null);
   const submittingRef = useRef<boolean>(false);
-  const seenAutoSkipKey = `ebi_seen_autoskip_${room.code}_${localPlayerId}`;
-  const lastAutoSkipAtRef = useRef<number>(0);
+  const seenAutoSkipKey = `ebi_skip_seen_v2_${room.code}_${localPlayerId}`;
+  const seenToastKeysRef = useRef<Set<string>>(new Set());
 
   const nowForTurns = estimatedServerNow ?? Date.now();
   const currentTurnPlayer = getCurrentTurnPlayer(room, nowForTurns);
@@ -174,49 +174,47 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   useEffect(() => {
     const lastSkip = interrogation?.lastAutoSkip;
     if (!lastSkip) return;
-    let storedSeen = lastAutoSkipAtRef.current;
     try {
       const raw = window.localStorage.getItem(seenAutoSkipKey);
       if (raw) {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed) && parsed > storedSeen) {
-          storedSeen = parsed;
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const k of parsed) {
+            if (typeof k === 'string') seenToastKeysRef.current.add(k);
+          }
         }
       }
     } catch {
       // Ignore storage errors
     }
-    if (!shouldAnnounceAutoSkip(storedSeen, lastSkip.at, localPlayerId)) {
-      return;
-    }
-    lastAutoSkipAtRef.current = lastSkip.at;
+
+    const announcement = resolveAutoSkipAnnouncement({
+      room,
+      localPlayerId,
+      nowEst: estimatedServerNow ?? Date.now(),
+      seenKeys: seenToastKeysRef.current,
+    });
     try {
-      window.localStorage.setItem(seenAutoSkipKey, String(lastSkip.at));
+      window.localStorage.setItem(
+        seenAutoSkipKey,
+        JSON.stringify(Array.from(seenToastKeysRef.current).slice(-30)),
+      );
     } catch {
       // Ignore storage errors
     }
 
-    const nextName = displayedTurnPlayer?.name ?? 'المحقق التالي';
-    if (lastSkip.playerId === localPlayerId) {
-      setAutoSkipToast({
-        text: `دورك اتخطى وانت غايب، الدور بقى على ${nextName}`,
-        persistent: true,
-      });
-      return;
-    }
-
+    // Non-skipped players already see the header banner; only show the persistent in-room toast to the skipped player.
+    if (!announcement || !announcement.persistent) return;
     setAutoSkipToast({
-      text: `اتخطى دور ${lastSkip.playerName} لأنه غايب، الدور دلوقتي على ${nextName}`,
-      persistent: false,
+      text: announcement.text,
+      persistent: true,
     });
-    const timer = setTimeout(() => {
-      setAutoSkipToast(null);
-    }, 6000);
-    return () => clearTimeout(timer);
   }, [
+    room,
     interrogation?.lastAutoSkip,
+    interrogation?.turnIndex,
     localPlayerId,
-    displayedTurnPlayer?.name,
+    estimatedServerNow,
     seenAutoSkipKey,
   ]);
 

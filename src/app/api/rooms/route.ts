@@ -1708,7 +1708,27 @@ async function handlePostRooms(
         }
       }
 
-      const updated = skipInterrogationTurn(roomWithPresence, now);
+      const prevHolder =
+        getRawTurnSlotPlayer(roomWithPresence) ??
+        getCurrentTurnPlayer(roomWithPresence, now);
+      const skippedRoom = skipInterrogationTurn(roomWithPresence, now);
+      const updated: RoomState =
+        prevHolder &&
+        skippedRoom.interrogation &&
+        skippedRoom.interrogation.turnIndex !== roomWithPresence.interrogation?.turnIndex
+          ? {
+              ...skippedRoom,
+              interrogation: {
+                ...skippedRoom.interrogation,
+                lastAutoSkip: {
+                  playerId: prevHolder.id,
+                  playerName: prevHolder.name,
+                  at: now,
+                  reason: 'manual',
+                },
+              },
+            }
+          : skippedRoom;
       await setStoredRoom(
         code,
         {

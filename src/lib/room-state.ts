@@ -849,8 +849,15 @@ export interface TurnSkippedPayload {
   reason: 'absent' | 'manual';
 }
 
+export function buildSkipEventKey(
+  skip: { playerId: string; at: number },
+  turnIndex: number,
+): string {
+  return `${skip.playerId}:${turnIndex}`;
+}
+
 /**
- * Applies an explicit `turn:skipped` event once per timestamp/turnIndex.
+ * Applies an explicit `turn:skipped` event once per (playerId, turnIndex).
  */
 export function applyTurnSkippedEvent(
   room: RoomState,
@@ -859,8 +866,12 @@ export function applyTurnSkippedEvent(
   if (room.phase !== 'interrogation' || !room.interrogation) {
     return { room, applied: false };
   }
-  const prevAt = room.interrogation.lastAutoSkip?.at ?? 0;
-  if (event.at <= prevAt && event.turnIndex <= room.interrogation.turnIndex) {
+  const prev = room.interrogation.lastAutoSkip;
+  if (
+    prev &&
+    prev.playerId === event.playerId &&
+    event.turnIndex <= room.interrogation.turnIndex
+  ) {
     return { room, applied: false };
   }
   const nextTurnIndex = Math.max(room.interrogation.turnIndex, event.turnIndex);
@@ -874,11 +885,69 @@ export function applyTurnSkippedEvent(
           playerId: event.playerId,
           playerName: event.playerName,
           at: event.at,
+          ...(event.reason === 'manual' ? { reason: 'manual' as const } : {}),
         },
       },
       updatedAt: Math.max(room.updatedAt, event.at),
     },
     applied: true,
+  };
+}
+
+export const AUTO_SKIP_BANNER_WINDOW_MS = 12_000;
+
+export interface AutoSkipAnnouncement {
+  key: string;
+  text: string;
+  persistent: boolean;
+}
+
+/**
+ * Pure room-wide skip announcement resolver shared by RoomLobby and InterrogationRoom.
+ * Deduplicates by `(playerId, turnIndex)` and suppresses stale (> 12s) events on mount/refresh.
+ */
+export function resolveAutoSkipAnnouncement(input: {
+  room: RoomState;
+  localPlayerId: string;
+  nowEst: number;
+  seenKeys: Set<string>;
+}): AutoSkipAnnouncement | null {
+  const { room, localPlayerId, nowEst, seenKeys } = input;
+  if (room.settings.mode === 'single_phone') return null;
+  const skip = room.interrogation?.lastAutoSkip;
+  if (!skip) return null;
+
+  const turnIndex = room.interrogation?.turnIndex ?? 0;
+  const key = buildSkipEventKey(skip, turnIndex);
+  if (seenKeys.has(key)) return null;
+
+  if (nowEst - skip.at > AUTO_SKIP_BANNER_WINDOW_MS) {
+    seenKeys.add(key);
+    return null;
+  }
+
+  seenKeys.add(key);
+  const nextHolder =
+    getRawTurnSlotPlayer(room) ?? getCurrentTurnPlayer(room, nowEst);
+  const nextName = nextHolder?.name ?? 'المحقق التالي';
+  const isManual = skip.reason === 'manual';
+
+  if (skip.playerId === localPlayerId) {
+    return {
+      key,
+      text: isManual
+        ? `اتخطى دورك، الدور بقى على ${nextName}`
+        : `دورك اتخطى وانت غايب، الدور بقى على ${nextName}`,
+      persistent: true,
+    };
+  }
+
+  return {
+    key,
+    text: isManual
+      ? `اتخطى دور ${skip.playerName}`
+      : `تم تخطي ${skip.playerName} لأنه غايب`,
+    persistent: false,
   };
 }
 

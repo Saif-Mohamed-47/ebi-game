@@ -82,6 +82,7 @@ import {
 } from '@/lib/security/storage-cleanup';
 import { generateCaseSeed, generateId, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
+  AUTO_SKIP_BANNER_WINDOW_MS,
   HEARTBEAT_INTERVAL_MS,
   INTERROGATION_HEARTBEAT_INTERVAL_MS,
   MAX_ROOM_PLAYERS,
@@ -106,8 +107,10 @@ import {
   mergeTheoriesById,
   recordInterrogationExchange,
   removePlayerFromRoom,
+  resolveAutoSkipAnnouncement,
   resolveTurnState,
   setAllPlayersExpression,
+  type AutoSkipAnnouncement,
   setRevealStep,
   skipInterrogationTurn,
   startDiscussionPhase,
@@ -996,10 +999,66 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const lastHeartbeatFetchAtRef = useRef<number>(0);
   const hiddenSinceRef = useRef<number | null>(null);
   const stuckSlotRef = useRef<{ playerId: string; since: number } | null>(null);
-  const [autoSkipBanner, setAutoSkipBanner] = useState<{
-    playerName: string;
-    at: number;
-  } | null>(null);
+  const seenSkipKeysRef = useRef<Set<string>>(new Set());
+  const [autoSkipBanner, setAutoSkipBanner] =
+    useState<AutoSkipAnnouncement | null>(null);
+
+  // Derive room-wide skip banner from room.interrogation.lastAutoSkip (server clock, deduped per player+turnIndex)
+  useEffect(() => {
+    if (!room || !profile?.id) return;
+    const seenStorageKey = `ebi_skip_seen_v2_${room.code}_${profile.id}`;
+    try {
+      const raw = window.localStorage.getItem(seenStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const k of parsed) {
+            if (typeof k === 'string') seenSkipKeysRef.current.add(k);
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    const nowEst = Date.now() + serverClockOffsetRef.current;
+    const announcement = resolveAutoSkipAnnouncement({
+      room,
+      localPlayerId: profile.id,
+      nowEst,
+      seenKeys: seenSkipKeysRef.current,
+    });
+    try {
+      window.localStorage.setItem(
+        seenStorageKey,
+        JSON.stringify(Array.from(seenSkipKeysRef.current).slice(-30)),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (!announcement) return;
+    setAutoSkipBanner(announcement);
+    if (!announcement.persistent) {
+      const timer = window.setTimeout(() => {
+        setAutoSkipBanner((cur) => (cur?.key === announcement.key ? null : cur));
+      }, AUTO_SKIP_BANNER_WINDOW_MS);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    room,
+    room?.interrogation?.lastAutoSkip,
+    room?.interrogation?.turnIndex,
+    profile?.id,
+  ]);
+
+  useEffect(() => {
+    if (!autoSkipBanner?.persistent || !room || !profile?.id) return;
+    const holder = getRawTurnSlotPlayer(room);
+    if (holder?.id === profile.id) {
+      setAutoSkipBanner(null);
+    }
+  }, [autoSkipBanner?.persistent, room, profile?.id]);
 
   // Track visibilitychange + pagehide/beforeunload -> away beacon
   useEffect(() => {
@@ -1101,10 +1160,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         if (payload.room) {
           applyServerRoomState(payload.room);
           if (payload.skipped && payload.skippedPlayer && payload.room.interrogation) {
-            setAutoSkipBanner({
-              playerName: payload.skippedPlayer.name,
-              at: nowEst,
-            });
             void transportRef.current?.send({
               type: 'turn:skipped',
               playerId: payload.skippedPlayer.id,
@@ -2845,12 +2900,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             )}
           </div>
 
-          {autoSkipBanner && Date.now() - autoSkipBanner.at < 12_000 && (
+          {autoSkipBanner && (
             <div
               role="status"
+              data-testid="autoskip-header-banner"
               className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-xs font-bold text-amber-200"
             >
-              تم تخطي {autoSkipBanner.playerName} لأنه غايب
+              {autoSkipBanner.text}
             </div>
           )}
           {isSinglePhone && room.phase === 'interrogation' && (

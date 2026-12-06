@@ -8,7 +8,9 @@ import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import {
   PRESENCE_ABSENT_MS,
   applyHeartbeatSnapshot,
+  applyTurnSkippedEvent,
   autoSkipAbsentTurnHolder,
+  buildSkipEventKey,
   createInitialInterrogationState,
   createInitialRoomState,
   getCurrentTurnPlayer,
@@ -388,5 +390,120 @@ describe('Post-Playtest Batch B: Auto-Skip Absent Turn Holder', () => {
       }),
     );
     expect(tickRes.status).toBe(200);
+  });
+
+  it('Retest-6 Batch 2: buildSkipEventKey & applyTurnSkippedEvent dedupe by (playerId, turnIndex) and broadcast via server GET', async () => {
+    const k1 = buildSkipEventKey({ playerId: 'p1', at: 1000 }, 1);
+    const k2 = buildSkipEventKey({ playerId: 'p1', at: 9999 }, 1);
+    const k3 = buildSkipEventKey({ playerId: 'p1', at: 9999 }, 2);
+    expect(k1).toBe(k2);
+    expect(k1).not.toBe(k3);
+
+    const t0 = 5_000_000;
+    const base = createInitialRoomState({
+      code: 'DEDUPK',
+      mode: 'online',
+      hostPlayer: { id: 'p1', name: 'أحمد', avatar: DEFAULT_AVATAR_CONFIG },
+      now: t0,
+    });
+    const room: RoomState = {
+      ...base,
+      phase: 'interrogation',
+      players: [
+        base.players[0]!,
+        { id: 'p2', name: 'باسم', avatar: DEFAULT_AVATAR_CONFIG, isHost: false, isReady: true, joinedAt: t0, expression: 'neutral' },
+      ],
+      interrogation: createInitialInterrogationState(['s1', 's2', 's3'], ['p1', 'p2']),
+    };
+
+    const first = applyTurnSkippedEvent(room, {
+      playerId: 'p1',
+      playerName: 'أحمد',
+      at: t0 + 1000,
+      turnIndex: 1,
+      reason: 'absent',
+    });
+    expect(first.applied).toBe(true);
+
+    // Same (p1, turnIndex=1) even with newer `at` MUST NOT re-apply
+    const dupNewerAt = applyTurnSkippedEvent(first.room, {
+      playerId: 'p1',
+      playerName: 'أحمد',
+      at: t0 + 5000,
+      turnIndex: 1,
+      reason: 'absent',
+    });
+    expect(dupNewerAt.applied).toBe(false);
+
+    // Higher turnIndex applies cleanly
+    const nextTurn = applyTurnSkippedEvent(first.room, {
+      playerId: 'p1',
+      playerName: 'أحمد',
+      at: t0 + 9000,
+      turnIndex: 3,
+      reason: 'absent',
+    });
+    expect(nextTurn.applied).toBe(true);
+    expect(nextTurn.room.interrogation?.turnIndex).toBe(3);
+
+    // Server propagation: p2 heartbeat triggers skip; p1 GET receives matching lastAutoSkip
+    const code = 'PROPAG';
+    const p1 = generatePlayerUuid();
+    const p2 = generatePlayerUuid();
+    const now = Date.now();
+    const full = buildFallbackCase({
+      seed: 'PROP-1',
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 3,
+    });
+    const r2: RoomState = {
+      ...createInitialRoomState({
+        code,
+        mode: 'online',
+        hostPlayer: { id: p1, name: 'أحمد', avatar: DEFAULT_AVATAR_CONFIG },
+        now: now - 20_000,
+      }),
+      phase: 'interrogation',
+      activeCase: sanitizeCaseForClient(full),
+      players: [
+        { id: p1, name: 'أحمد', avatar: DEFAULT_AVATAR_CONFIG, isHost: true, isReady: true, joinedAt: now - 20_000, expression: 'neutral' },
+        { id: p2, name: 'باسم', avatar: DEFAULT_AVATAR_CONFIG, isHost: false, isReady: true, joinedAt: now - 20_000, expression: 'neutral' },
+      ],
+      presence: { [p1]: now - 20_000, [p2]: now },
+      interrogation: createInitialInterrogationState(['s1', 's2', 's3'], [p1, p2]),
+    };
+    await setStoredRoom(
+      code,
+      { room: r2, lastTouched: now, votingStartedAt: null, votingClosed: false },
+      now,
+    );
+    const t1 = issueRoomSessionToken({ roomCode: code, playerId: p1, isHost: true });
+    const t2 = issueRoomSessionToken({ roomCode: code, playerId: p2, isHost: false });
+
+    const hb2 = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'heartbeat',
+        code,
+        roomToken: t2,
+      }),
+    );
+    const hb2Json = (await hb2.json()) as {
+      skipped?: boolean;
+      turnIndex?: number;
+      lastAutoSkip?: { at: number; playerId: string };
+    };
+    expect(hb2Json.skipped).toBe(true);
+    expect(hb2Json.turnIndex).toBe(1);
+
+    const get1 = await getRoomsRoute(
+      new NextRequest(`http://localhost/api/rooms?code=${code}`, {
+        headers: { 'x-ebi-room-token': t1 },
+      }),
+    );
+    expect(get1.status).toBe(200);
+    const get1Json = (await get1.json()) as { room: RoomState };
+    expect(get1Json.room.interrogation?.lastAutoSkip?.at).toBe(hb2Json.lastAutoSkip?.at);
+    expect(get1Json.room.interrogation?.turnIndex).toBe(1);
   });
 });
