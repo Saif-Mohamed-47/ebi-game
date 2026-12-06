@@ -97,7 +97,7 @@ describe('Batch 1: resolveBootstrapSource', () => {
 
     const hostLost = resolveRejoinOutcome({
       status: 403,
-      error: 'محاولة انتحال هوية المضيف مرفوضة.',
+      code: 'host_token_required',
       hasLocalSnapshot: true,
     });
     expect(hostLost.kind).toBe('host_token_lost');

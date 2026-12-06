@@ -346,6 +346,16 @@ export async function getStoredRoom(
   return memoryRoomsStore.get(cleanCode) ?? null;
 }
 
+export class StoreWriteError extends Error {
+  readonly code = 'store_write_failed';
+  readonly retryable = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'StoreWriteError';
+  }
+}
+
 /**
  * Persists room state to L1 memory cache and shared persistent storage (Upstash Redis / Supabase DB).
  */
@@ -356,15 +366,25 @@ export async function setStoredRoom(
 ): Promise<void> {
   const cleanCode = code.trim().toUpperCase();
   pruneMemoryRooms(now);
-  memoryRoomsStore.set(cleanCode, entry);
 
   if (getUpstashConfig()) {
-    await setInUpstash(cleanCode, entry);
+    const ok = await setInUpstash(cleanCode, entry);
+    if (!ok) {
+      throw new StoreWriteError('Failed to persist room to Upstash');
+    }
+    memoryRoomsStore.set(cleanCode, entry);
     return;
   }
   if (getSupabaseRestConfig()) {
-    await setInSupabase(cleanCode, entry, now);
+    const ok = await setInSupabase(cleanCode, entry, now);
+    if (!ok) {
+      throw new StoreWriteError('Failed to persist room to Supabase');
+    }
+    memoryRoomsStore.set(cleanCode, entry);
+    return;
   }
+
+  memoryRoomsStore.set(cleanCode, entry);
 }
 
 /**

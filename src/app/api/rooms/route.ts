@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { toPublicForensic } from '@/lib/cases/case-sanitizer';
+import {
+  buildRevealPayload,
+  mergeRevealIntoCase,
+  toPublicForensic,
+} from '@/lib/cases/case-sanitizer';
 import { validateCaseForensic } from '@/lib/cases/case-validator';
 import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
@@ -56,6 +60,7 @@ import {
   getClientIpKey,
 } from '@/lib/security/rate-limit';
 import {
+  StoreWriteError,
   deleteStoredRoom,
   getStoredRoom,
   setStoredRoom,
@@ -94,6 +99,10 @@ export type RoomErrorCode =
   | 'budget_exhausted'
   | 'duplicate_request'
   | 'phase_changed'
+  | 'phase_not_allowed'
+  | 'host_token_required'
+  | 'session_required'
+  | 'store_write_failed'
   | 'not_found'
   | 'rate_limited'
   | 'internal'
@@ -263,6 +272,25 @@ function scrubRoomActiveCaseIfNeeded(
     return room;
   }
   if (allowRevealSolution && room.phase === 'reveal') {
+    if (room.activeCase.solution) {
+      return room;
+    }
+    if (room.caseSeal) {
+      const fullCase = unsealCaseForServer({
+        caseSeal: room.caseSeal,
+        roomCode: room.code,
+        caseId: room.activeCase.id,
+      });
+      if (fullCase) {
+        return {
+          ...room,
+          activeCase: mergeRevealIntoCase(
+            room.activeCase,
+            buildRevealPayload(fullCase),
+          ),
+        };
+      }
+    }
     return room;
   }
   const ac = room.activeCase;
@@ -401,12 +429,13 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
       entry.room = finalRoom;
     }
 
-    const allowSolution =
-      entry.votingClosed && finalRoom.phase === 'reveal';
+    const revealAvailable = finalRoom.phase === 'reveal';
+    const allowSolution = revealAvailable;
 
     return NextResponse.json({
       ok: true,
       serverNow: now,
+      revealAvailable,
       room: scrubRoomActiveCaseIfNeeded(finalRoom, allowSolution),
     });
   });
@@ -424,12 +453,27 @@ export async function GET(req: NextRequest) {
         requestId,
       );
     }
+    if (
+      err instanceof StoreWriteError ||
+      (err as { code?: string })?.code === 'store_write_failed'
+    ) {
+      return withNoStore(
+        roomError(
+          503,
+          'store_write_failed',
+          'تعذر حفظ حالة الغرفة على السيرفر — جاري إعادة المحاولة.',
+          requestId,
+          true,
+        ),
+      );
+    }
     throw err;
   }
 }
 
 interface RoomsPostBody {
   action?:
+    | 'session'
     | 'create'
     | 'join'
     | 'heartbeat'
@@ -517,6 +561,20 @@ export async function POST(req: NextRequest) {
         requestId,
       );
     }
+    if (
+      err instanceof StoreWriteError ||
+      (err as { code?: string })?.code === 'store_write_failed'
+    ) {
+      return withNoStore(
+        roomError(
+          503,
+          'store_write_failed',
+          'تعذر حفظ حالة الغرفة على السيرفر — جاري إعادة المحاولة.',
+          requestId,
+          true,
+        ),
+      );
+    }
     throw err;
   }
 }
@@ -578,6 +636,73 @@ async function handlePostRooms(
 
   const existingEntry = await getStoredRoom(code, now);
   const existing = existingEntry?.room ?? null;
+
+  // 0) SESSION: authoritative token-based role check (never trusts room.hostId === playerId)
+  if (body.action === 'session') {
+    if (!existing) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'not_found',
+          error: 'الغرفة غير موجودة أو انتهت صلاحيتها.',
+        },
+        { status: 404, headers: NO_STORE_HEADERS },
+      );
+    }
+    const verified = verifyRoomSessionToken(presentedToken, code, now);
+    if (!verified) {
+      const requestedPlayerId =
+        typeof body.playerId === 'string'
+          ? body.playerId.trim()
+          : typeof body.player?.id === 'string'
+            ? body.player.id.trim()
+            : '';
+      if (requestedPlayerId && requestedPlayerId === existing.hostId) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'host_token_required',
+            error: 'يلزم توكن مضيف صالح.',
+          },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'session_required',
+          error: 'يلزم توكن جلسة صالح.',
+        },
+        { status: 401, headers: NO_STORE_HEADERS },
+      );
+    }
+    const isMember = existing.players.some((p) => p.id === verified.playerId);
+    if (!isMember) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'not_member',
+          error: 'اللاعب ده مش مسجل جوه الغرفة.',
+        },
+        { status: 403, headers: NO_STORE_HEADERS },
+      );
+    }
+    const hostTokenValid =
+      Boolean(verified.isHost) && verified.playerId === existing.hostId;
+    return NextResponse.json(
+      {
+        ok: true,
+        role: hostTokenValid ? 'host' : 'guest',
+        hostTokenValid,
+        phase: existing.phase,
+        votingClosed: Boolean(existingEntry?.votingClosed),
+        revealAvailable: existing.phase === 'reveal',
+        hostId: existing.hostId,
+        serverNow: now,
+      },
+      { headers: NO_STORE_HEADERS },
+    );
+  }
 
   // 1) CREATE: initializes room cleanly in lobby state & issues host token
   if (body.action === 'create' && body.room) {
@@ -885,7 +1010,11 @@ async function handlePostRooms(
         const hostCheck = verifyRoomSessionToken(presentedToken, code, now);
         if (!hostCheck || hostCheck.playerId !== latestExisting.hostId) {
           return NextResponse.json(
-            { ok: false, error: 'غير مسموح بانتحال هوية المضيف.' },
+            {
+              ok: false,
+              code: 'host_token_required',
+              error: 'غير مسموح بانتحال هوية المضيف.',
+            },
             { status: 403, headers: NO_STORE_HEADERS },
           );
         }
@@ -1254,7 +1383,11 @@ async function handlePostRooms(
     }
     if (!body.phase || !CLIENT_MUTABLE_PHASES.has(body.phase)) {
       return NextResponse.json(
-        { ok: false, error: 'المرحلة المطلوبة غير مسموح الانتقال لها مباشرة.' },
+        {
+          ok: false,
+          code: 'phase_not_allowed',
+          error: 'المرحلة المطلوبة غير مسموح الانتقال لها مباشرة.',
+        },
         { status: 403 },
       );
     }

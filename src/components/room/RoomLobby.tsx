@@ -63,6 +63,11 @@ import {
   resolveRejoinOutcome,
 } from '@/lib/realtime/bootstrap';
 import {
+  resolveHostSession,
+  resolveRevealView,
+  type HostSessionState,
+} from '@/lib/realtime/host-session';
+import {
   BOOTSTRAP_TIMEOUT_MS,
   advancePhaseOnServer,
   bootstrapWithTimeout,
@@ -80,7 +85,6 @@ import {
   type RoomWireMessage,
 } from '@/lib/realtime/room-transport';
 import {
-  findAnyRoomTokenForCode,
   loadRoomTokenLocal,
   saveRoomTokenLocal,
 } from '@/lib/security/client-session';
@@ -93,7 +97,7 @@ import {
   CURRENT_CASE_CACHE_PREFIX,
   purgeLegacyEbiStorage,
 } from '@/lib/security/storage-cleanup';
-import { generateCaseSeed, generateId, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { generateCaseSeed, generateId, generateRoomCode, isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
 import {
   HEARTBEAT_INTERVAL_MS,
   INTERROGATION_HEARTBEAT_INTERVAL_MS,
@@ -212,6 +216,24 @@ interface RoomLobbyProps {
   enabledHistoricalOptions?: HistoricalCaseOption[];
 }
 
+interface SessionCheckPayload {
+  ok?: boolean;
+  role?: 'host' | 'guest';
+  code?: string;
+  revealAvailable?: boolean;
+}
+
+const HOST_ONLY_MUTATIONS = new Set([
+  'sync',
+  'update_settings',
+  'advance_phase',
+  'kick_player',
+  'start_voting',
+  'close_voting',
+  'extend_interrogation',
+  'duel_start',
+]);
+
 export const RoomLobby: React.FC<RoomLobbyProps> = ({
   rawCode,
   initialMode,
@@ -277,6 +299,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [bootstrapError, setBootstrapError] = useState('');
   const [bootstrapRetryNonce, setBootstrapRetryNonce] = useState(0);
   const [syncState, setSyncState] = useState<'hydrating' | 'synced' | 'error'>('hydrating');
+  const [sessionState, setSessionState] = useState<HostSessionState>('unreachable');
+  const [isStaleSnapshot, setIsStaleSnapshot] = useState(false);
+  const [revealAvailable, setRevealAvailable] = useState(false);
+  const [isRecoveringHost, setIsRecoveringHost] = useState(false);
+  const [hostRecoveryError, setHostRecoveryError] = useState('');
   const [isSubmittingVote, setIsSubmittingVote] = useState(false);
   const [voteError, setVoteError] = useState('');
   const [isClosingVoting, setIsClosingVoting] = useState(false);
@@ -443,6 +470,15 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           code: 'room_missing',
         });
       }
+      if (
+        HOST_ONLY_MUTATIONS.has(action) &&
+        current.settings.mode !== 'single_phone' &&
+        sessionState !== 'host'
+      ) {
+        const msg = 'جلستك مش جلسة مضيف';
+        setMutationNotice({ code: 'host_token_required', message: msg });
+        throw Object.assign(new Error(msg), { code: 'host_token_required' });
+      }
 
       const res = await mutateRoomRequest({
         action,
@@ -483,7 +519,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
       return res.room;
     },
-    [applyServerRoomState, syncServerClock],
+    [applyServerRoomState, sessionState, syncServerClock],
   );
 
   const activeProfileId = profile?.id ?? '';
@@ -520,42 +556,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         localEnvelope && localEnvelope.room.code === code
           ? localEnvelope.room
           : null;
-      if (localSnapshot && !roomRef.current && !cancelled) {
-        localSnapshotSavedAtRef.current = localEnvelope!.savedAt;
-        setRoom(localSnapshot);
-        roomRef.current = localSnapshot;
-      }
-      let savedToken = loadRoomTokenLocal(code, currentProfile.id);
-      if (!savedToken) {
-        const anyTok = findAnyRoomTokenForCode(code);
-        if (anyTok) {
-          try {
-            const reJoinRes = await fetch('/api/rooms', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: 'join',
-                code,
-                player: {
-                  id: currentProfile.id,
-                  name: currentProfile.name,
-                  avatar: currentProfile.avatar,
-                },
-              }),
-            });
-            const reJoinJson = (await reJoinRes.json().catch(() => null)) as {
-              ok?: boolean;
-              roomToken?: string;
-            } | null;
-            if (reJoinRes.ok && reJoinJson?.ok && reJoinJson.roomToken) {
-              savedToken = reJoinJson.roomToken;
-              saveRoomTokenLocal(code, currentProfile.id, savedToken);
-            }
-          } catch {
-            // Ignore transient token recovery error
-          }
-        }
-      }
+      const savedToken = loadRoomTokenLocal(code, currentProfile.id);
       if (savedToken && !cancelled) {
         setRoomToken(savedToken);
         roomTokenRef.current = savedToken;
@@ -569,6 +570,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       let joinRejected = false;
 
       if (isSinglePhoneMode) {
+        setSessionState('host');
+        setIsStaleSnapshot(false);
         initialRoom =
           localSnapshot && localSnapshot.code === code
             ? localSnapshot
@@ -809,16 +812,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               setJoinFailure(null);
               setBootstrapError('');
             } else if (outcome.kind === 'host_token_lost') {
-              const baseFailure = toJoinFailureFromResponse({
-                status: rejoinRes?.status ?? null,
-                payload: rejoinPayload,
-              });
-              setJoinPhase('failed');
-              setJoinFailure({
-                ...baseFailure,
-                messageAr: HOST_TOKEN_LOST_MESSAGE_AR,
-                retryable: false,
-              });
+              setSessionState('host_lost');
+              setIsStaleSnapshot(false);
+              setSyncState('synced');
               setRoom(null);
               roomRef.current = null;
               return;
@@ -836,6 +832,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               roomRef.current = null;
               return;
             } else if (outcome.kind === 'retry_snapshot' && resolved.room) {
+              setIsStaleSnapshot(true);
+              setSessionState('unreachable');
               setRoom(resolved.room);
               roomRef.current = resolved.room;
               setSyncState('hydrating');
@@ -856,12 +854,65 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             }
             return;
           } else {
+            if (resolved.source === 'snapshot') {
+              setIsStaleSnapshot(true);
+            } else {
+              setIsStaleSnapshot(false);
+            }
             initialRoom = upsertPlayerInRoom(resolved.room, {
               id: currentProfile.id,
               name: currentProfile.name,
               avatar: currentProfile.avatar,
               isReady: resolved.room.hostId === currentProfile.id,
             });
+          }
+
+          // Authoritative session role check via POST /api/rooms { action: 'session' }
+          if (!cancelled) {
+            let sessStatus: number | null = null;
+            let sessJson: SessionCheckPayload | null = null;
+            const activeTok = roomTokenRef.current ?? savedToken;
+            try {
+              const sessRes = await fetch('/api/rooms', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(activeTok ? { 'x-ebi-room-token': activeTok } : {}),
+                },
+                body: JSON.stringify({
+                  action: 'session',
+                  code,
+                  playerId: currentProfile.id,
+                  roomToken: activeTok ?? undefined,
+                }),
+              });
+              sessStatus = sessRes.status;
+              sessJson = (await sessRes
+                .json()
+                .catch(() => null)) as SessionCheckPayload | null;
+            } catch {
+              sessStatus = null;
+              sessJson = null;
+            }
+            if (cancelled) return;
+            const resolvedSession = resolveHostSession({
+              sessionStatus: sessStatus,
+              sessionRole: sessJson?.role ?? null,
+              sessionCode: sessJson?.code ?? null,
+              localPlayerId: currentProfile.id,
+              roomHostId: initialRoom?.hostId ?? localSnapshot?.hostId ?? null,
+            });
+            setSessionState(resolvedSession.state);
+            if (sessJson?.revealAvailable) {
+              setRevealAvailable(true);
+            }
+            if (resolvedSession.state === 'host_lost') {
+              setIsStaleSnapshot(false);
+              setSyncState('synced');
+              setRoom(null);
+              roomRef.current = null;
+              return;
+            }
           }
 
           if (resolved.source === 'server' && initialRoom.hostId === currentProfile.id && savedToken) {
@@ -1224,7 +1275,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
       // Host persists snapshots on the server in ALL modes (including single_phone) so
       // activeCase, caseSeal, interrogation, and phase stay in sync for forensic/hints/reveal.
-      if (profile && nextRoom.hostId === profile.id) {
+      if (
+        profile &&
+        (nextRoom.settings.mode === 'single_phone' || sessionState === 'host')
+      ) {
         const token = roomTokenRef.current;
         if (token) {
           void (async () => {
@@ -1268,11 +1322,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         }
       }
     },
-    [profile],
+    [profile, sessionState],
   );
 
-  const isHost = Boolean(room && profile && room.hostId === profile.id);
   const isSinglePhone = room?.settings.mode === 'single_phone';
+  const isHost = Boolean(
+    room && profile && (isSinglePhone || sessionState === 'host'),
+  );
   const estimatedServerNow = Date.now() + serverClockOffsetMs;
 
   const effectiveOfflinePlayerIds = useMemo(() => {
@@ -1404,44 +1460,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     const sendHeartbeat = async () => {
       if (disposed) return;
-      let tok = roomTokenRef.current;
-      if (!tok) {
-        const anyTok = findAnyRoomTokenForCode(activeRoomCode);
-        if (anyTok) {
-          try {
-            const reJoinRes = await fetch('/api/rooms', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: 'join',
-                code: activeRoomCode,
-                player: {
-                  id: profile.id,
-                  name: profile.name,
-                  avatar: profile.avatar,
-                },
-              }),
-            });
-            const reJoinJson = (await reJoinRes.json().catch(() => null)) as {
-              ok?: boolean;
-              roomToken?: string;
-              room?: RoomState;
-            } | null;
-            if (reJoinRes.ok && reJoinJson?.ok && reJoinJson.roomToken && !disposed) {
-              tok = reJoinJson.roomToken;
-              saveRoomTokenLocal(activeRoomCode, profile.id, tok);
-              setRoomToken(tok);
-              roomTokenRef.current = tok;
-              if (reJoinJson.room) {
-                applyServerRoomState(reJoinJson.room);
-              }
-            }
-          } catch {
-            // Ignore transient token recovery error
-          }
-        }
-        if (!tok) return;
-      }
+      const tok = roomTokenRef.current;
+      if (!tok) return;
       try {
         const hiddenDurationMs =
           hiddenSinceRef.current !== null
@@ -1969,6 +1989,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               setRoomToken(activeToken);
               roomTokenRef.current = activeToken;
             }
+          } else if (syncRes.status === 409) {
+            setSessionState('host_lost');
+            return;
           }
         }
 
@@ -3066,6 +3089,173 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     );
   }
 
+  if (sessionState === 'host_lost' && profile) {
+    const handleCreateFreshRoomFromLost = async () => {
+      setIsRecoveringHost(true);
+      setHostRecoveryError('');
+      try {
+        const newCode = generateRoomCode();
+        const modeToUse: RoomMode =
+          room?.settings.mode === 'duel' ? 'duel' : 'online';
+        const freshRoom = createInitialRoomState({
+          code: newCode,
+          mode: modeToUse,
+          hostPlayer: {
+            id: profile.id,
+            name: profile.name,
+            avatar: profile.avatar,
+          },
+        });
+        if (room?.settings) {
+          freshRoom.settings = {
+            ...room.settings,
+            mode: modeToUse,
+            seed: generateCaseSeed(),
+          };
+        }
+        const res = await fetch('/api/rooms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'create',
+            code: newCode,
+            room: freshRoom,
+          }),
+        });
+        const json = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          roomToken?: string;
+          error?: string;
+        } | null;
+        if (!res.ok || !json?.ok || !json.roomToken) {
+          setHostRecoveryError(json?.error || 'تعذر إنشاء غرفة جديدة.');
+          return;
+        }
+        saveRoomTokenLocal(newCode, profile.id, json.roomToken);
+        router.push(`/room/${newCode}?mode=${modeToUse}`);
+      } catch {
+        setHostRecoveryError('تعذر الاتصال بالسيرفر لإنشاء غرفة جديدة.');
+      } finally {
+        setIsRecoveringHost(false);
+      }
+    };
+
+    const handleJoinAsGuestFromLost = async () => {
+      setIsRecoveringHost(true);
+      setHostRecoveryError('');
+      try {
+        const guestId = profile.id.endsWith('-g')
+          ? `${profile.id}2`
+          : `${profile.id}-g`;
+        const guestProfile: LocalPlayerProfile = {
+          ...profile,
+          id: guestId,
+        };
+        const res = await fetch('/api/rooms', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'join',
+            code,
+            player: {
+              id: guestProfile.id,
+              name: guestProfile.name,
+              avatar: guestProfile.avatar,
+              isReady: false,
+            },
+          }),
+        });
+        const json = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          room?: RoomState;
+          roomToken?: string;
+          error?: string;
+        } | null;
+        if (!res.ok || !json?.ok || !json.room || !json.roomToken) {
+          setHostRecoveryError(json?.error || 'تعذر الدخول كضيف.');
+          return;
+        }
+        saveLocalPlayerProfile(guestProfile);
+        setProfile(guestProfile);
+        profileRef.current = guestProfile;
+        saveRoomTokenLocal(code, guestProfile.id, json.roomToken);
+        setRoomToken(json.roomToken);
+        roomTokenRef.current = json.roomToken;
+        setSessionState('guest');
+        setIsStaleSnapshot(false);
+        applyServerRoomState(json.room);
+      } catch {
+        setHostRecoveryError('تعذر الاتصال بالسيرفر للدخول كضيف.');
+      } finally {
+        setIsRecoveringHost(false);
+      }
+    };
+
+    return (
+      <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center px-4 text-center">
+        <div
+          role="alert"
+          data-testid="host-token-lost-screen"
+          className="w-full space-y-4 rounded-3xl border border-amber-500/40 bg-slate-900/95 p-6 shadow-2xl"
+        >
+          <h1 className="text-lg font-black text-amber-300">
+            جلسة المضيف مفقودة
+          </h1>
+          <p className="text-sm leading-relaxed text-slate-200">
+            {HOST_TOKEN_LOST_MESSAGE_AR}
+          </p>
+          <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2">
+            <span className="font-mono text-sm font-black text-amber-300">
+              {code}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  void navigator.clipboard?.writeText(code);
+                  setCopiedSupportInfo(true);
+                  setTimeout(() => setCopiedSupportInfo(false), 1500);
+                } catch {
+                  // Ignore clipboard errors
+                }
+              }}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:border-amber-400/50"
+            >
+              {copiedSupportInfo ? 'اتنسخ' : 'نسخ الكود'}
+            </button>
+          </div>
+          {hostRecoveryError && (
+            <p className="text-xs font-bold text-red-300">{hostRecoveryError}</p>
+          )}
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              disabled={isRecoveringHost}
+              onClick={() => void handleCreateFreshRoomFromLost()}
+              className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-black text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              افتح غرفة جديدة
+            </button>
+            <button
+              type="button"
+              disabled={isRecoveringHost}
+              onClick={() => void handleJoinAsGuestFromLost()}
+              className="w-full rounded-xl border border-slate-600 bg-slate-800 px-4 py-2.5 text-sm font-bold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+            >
+              ادخل كضيف
+            </button>
+            <Link
+              href="/"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2 text-xs font-bold text-slate-300 hover:bg-slate-800"
+            >
+              الرجوع للرئيسية
+            </Link>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   if (!room || !profile) {
     const savedEnvelope =
       typeof window !== 'undefined' && validCode
@@ -3335,9 +3525,68 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         </div>
       )}
 
+      {isStaleSnapshot && (
+        <div
+          role="status"
+          data-testid="stale-snapshot-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/40 bg-amber-950/70 px-4 py-2.5 text-xs font-bold text-amber-200"
+        >
+          <span>نسخة قديمة، بنحاول نرجع الجلسة</span>
+          <button
+            type="button"
+            onClick={() => setBootstrapRetryNonce((n) => n + 1)}
+            className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1 text-[11px] font-black text-amber-100 hover:bg-amber-500/30"
+          >
+            استرجاع الجلسة
+          </button>
+        </div>
+      )}
+
       <GameStageStepper phase={renderPhase} />
 
       {/* Phase 5 Reveal & Leaderboard View */}
+      {(() => {
+        const revealView = resolveRevealView({
+          phase: renderPhase,
+          revealAvailable: revealAvailable || Boolean(room.revealToken),
+          hasSolution: Boolean(room.activeCase?.solution),
+        });
+        if (revealView === 'reveal_loading') {
+          return (
+            <section
+              data-testid="reveal-loading-panel"
+              className="mx-auto max-w-md space-y-4 rounded-3xl border border-amber-500/35 bg-slate-900/90 p-6 text-center shadow-xl"
+            >
+              <h2 className="text-lg font-black text-amber-300">
+                جارٍ فتح الكشف...
+              </h2>
+              <p className="text-xs text-slate-300">
+                بنجيب نتيجة القضية النهائية من السيرفر.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const tok = roomTokenRef.current;
+                  if (!tok) {
+                    setBootstrapRetryNonce((n) => n + 1);
+                    return;
+                  }
+                  void fetchRoomFromLocalServer(code, tok).then((srv) => {
+                    if (srv) {
+                      if (srv.activeCase?.solution) setRevealAvailable(true);
+                      applyServerRoomState(srv);
+                    }
+                  });
+                }}
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
+              >
+                إعادة المحاولة
+              </button>
+            </section>
+          );
+        }
+        return null;
+      })()}
       {renderPhase === 'reveal' &&
       room.activeCase &&
       room.activeCase.solution ? (
@@ -3349,7 +3598,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           onPlayNewCase={handlePlayNewCase}
           onReplaySameSeed={handleReplaySameSeed}
         />
-      ) : renderPhase === 'voting' && room.activeCase ? (
+      ) : renderPhase === 'reveal' ? null : renderPhase === 'voting' && room.activeCase ? (
         <VotingPanel
           room={room}
           caseData={room.activeCase}

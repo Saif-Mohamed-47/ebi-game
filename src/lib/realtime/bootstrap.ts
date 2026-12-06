@@ -60,11 +60,7 @@ export function resolveRejoinOutcome(params: {
   if (params.status === 200) {
     return { kind: 'joined', messageAr: '' };
   }
-  if (
-    params.status === 403 &&
-    typeof params.error === 'string' &&
-    params.error.includes('انتحال هوية المضيف')
-  ) {
+  if (params.code === 'host_token_required') {
     return {
       kind: 'host_token_lost',
       messageAr: HOST_TOKEN_LOST_MESSAGE_AR,
