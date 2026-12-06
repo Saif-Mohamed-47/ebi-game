@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST as roomsPost } from '@/app/api/rooms/route';
 import {
   FORENSIC_TIMEOUT_MS,
+  executeForensicConfirm,
+  resolveForensicDisabledReason,
   runForensicRequestWithTimeout,
+  type ForensicErrorState,
 } from '@/components/investigation/ForensicPanel';
 import { buildFallbackCase } from '@/data/fallback-cases';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
@@ -208,5 +211,79 @@ describe('forensic timeout, /api/rooms error contract & idempotency', () => {
     expect(secondJson.room!.interrogation?.questionsUsed).toBe(
       questionsAfterFirst,
     );
+  });
+
+  it('executeForensicConfirm reports forensic_unavailable instead of silent return when onRequestTest is missing', async () => {
+    let errorState: ForensicErrorState | null = null;
+    let loadingId: string | null = null;
+    let confirmId: string | null = 'forensic-test-1';
+
+    const ok = await executeForensicConfirm({
+      testId: 'forensic-test-1',
+      canRequest: true,
+      loadingId,
+      localTurnIndex: 2,
+      onRequestTest: undefined,
+      setLoadingId: (id) => {
+        loadingId = id;
+      },
+      setErrorState: (err) => {
+        errorState = err;
+      },
+      setConfirmTestId: (id) => {
+        confirmId = id;
+      },
+    });
+
+    expect(ok).toBe(false);
+    expect(errorState).not.toBeNull();
+    expect(errorState!.code).toBe('forensic_unavailable');
+    expect(confirmId).toBe('forensic-test-1');
+  });
+
+  it('resolveForensicDisabledReason always returns a visible reason when disabled', () => {
+    expect(
+      resolveForensicDisabledReason({
+        isHydrating: true,
+        canRequest: false,
+        turnHolderName: 'عمر',
+        remainingBudget: 5,
+        cost: 2,
+        remainingCap: 2,
+      }),
+    ).toBe('بنزامن الحالة...');
+
+    expect(
+      resolveForensicDisabledReason({
+        isHydrating: false,
+        canRequest: false,
+        turnHolderName: 'عمر',
+        remainingBudget: 5,
+        cost: 2,
+        remainingCap: 2,
+      }),
+    ).toBe('مش دورك — الدور على عمر');
+
+    expect(
+      resolveForensicDisabledReason({
+        isHydrating: false,
+        canRequest: true,
+        turnHolderName: 'سيف',
+        remainingBudget: 1,
+        cost: 2,
+        remainingCap: 2,
+      }),
+    ).toContain('الميزانية مش كفاية');
+
+    expect(
+      resolveForensicDisabledReason({
+        isHydrating: false,
+        canRequest: true,
+        turnHolderName: 'سيف',
+        remainingBudget: 5,
+        cost: 2,
+        remainingCap: 2,
+      }),
+    ).toBeNull();
   });
 });

@@ -12,8 +12,34 @@ interface ForensicPanelProps {
   requests: ForensicRequestRecord[];
   remainingBudget: number;
   canRequest: boolean;
+  isHydrating?: boolean;
+  turnHolderName?: string | null;
+  localTurnIndex?: number;
   readOnly?: boolean;
   onRequestTest?: (testId: string) => Promise<void>;
+}
+
+export function resolveForensicDisabledReason(params: {
+  isHydrating?: boolean;
+  canRequest: boolean;
+  turnHolderName?: string | null;
+  remainingBudget: number;
+  cost: number;
+  remainingCap: number;
+}): string | null {
+  if (params.isHydrating) return 'بنزامن الحالة...';
+  if (!params.canRequest) {
+    return params.turnHolderName
+      ? `مش دورك — الدور على ${params.turnHolderName}`
+      : 'مش دورك دلوقتي';
+  }
+  if (params.remainingCap <= 0) {
+    return 'وصلتم للحد الأقصى من الفحوصات';
+  }
+  if (params.remainingBudget < params.cost) {
+    return `الميزانية مش كفاية (مطلوب ${params.cost}، المتاح ${params.remainingBudget})`;
+  }
+  return null;
 }
 
 export const FORENSIC_TIMEOUT_MS = 15_000;
@@ -42,10 +68,71 @@ export async function runForensicRequestWithTimeout(
   }
 }
 
-interface ForensicErrorState {
+export interface ForensicErrorState {
   message: string;
   code: string;
   testId?: string;
+}
+
+export async function executeForensicConfirm(params: {
+  testId: string;
+  canRequest: boolean;
+  loadingId: string | null;
+  localTurnIndex?: number;
+  onRequestTest?: (testId: string) => Promise<void>;
+  setLoadingId: (id: string | null) => void;
+  setErrorState: (err: ForensicErrorState | null) => void;
+  setConfirmTestId: (id: string | null) => void;
+}): Promise<boolean> {
+  const {
+    testId,
+    canRequest,
+    loadingId,
+    localTurnIndex,
+    onRequestTest,
+    setLoadingId,
+    setErrorState,
+    setConfirmTestId,
+  } = params;
+  console.info('[EBI forensic_confirm]', {
+    testId,
+    canRequest,
+    loadingId,
+    hasHandler: Boolean(onRequestTest),
+    localTurnIndex,
+    isMyTurn: canRequest,
+  });
+  if (!onRequestTest) {
+    setErrorState({
+      message: 'خدمة الفحص الشرعي غير متاحة حالياً.',
+      code: 'forensic_unavailable',
+      testId,
+    });
+    return false;
+  }
+  if (loadingId) return false;
+
+  setLoadingId(testId);
+  setErrorState(null);
+  try {
+    await runForensicRequestWithTimeout(onRequestTest, testId);
+    setConfirmTestId(null);
+    return true;
+  } catch (err) {
+    const errWithCode = err as { code?: string } | null;
+    const code =
+      typeof errWithCode?.code === 'string' && errWithCode.code.trim()
+        ? errWithCode.code.trim()
+        : 'forensic_failed';
+    setErrorState({
+      message: err instanceof Error ? err.message : 'تعذر طلب الفحص الشرعي.',
+      code,
+      testId,
+    });
+    return false;
+  } finally {
+    setLoadingId(null);
+  }
 }
 
 export const ForensicPanel: React.FC<ForensicPanelProps> = ({
@@ -54,6 +141,9 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
   requests,
   remainingBudget,
   canRequest,
+  isHydrating = false,
+  turnHolderName = null,
+  localTurnIndex = 0,
   readOnly = false,
   onRequestTest,
 }) => {
@@ -66,26 +156,16 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
   const requestedMap = new Map(requests.map((r) => [r.testId, r]));
 
   const handleConfirm = async (testId: string) => {
-    if (!onRequestTest || loadingId) return;
-    setLoadingId(testId);
-    setErrorState(null);
-    try {
-      await runForensicRequestWithTimeout(onRequestTest, testId);
-      setConfirmTestId(null);
-    } catch (err) {
-      const errWithCode = err as { code?: string } | null;
-      const code =
-        typeof errWithCode?.code === 'string' && errWithCode.code.trim()
-          ? errWithCode.code.trim()
-          : 'forensic_failed';
-      setErrorState({
-        message: err instanceof Error ? err.message : 'تعذر طلب الفحص الشرعي.',
-        code,
-        testId,
-      });
-    } finally {
-      setLoadingId(null);
-    }
+    await executeForensicConfirm({
+      testId,
+      canRequest,
+      loadingId,
+      localTurnIndex,
+      onRequestTest,
+      setLoadingId,
+      setErrorState,
+      setConfirmTestId,
+    });
   };
 
   return (
@@ -200,7 +280,15 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
           {forensic.tests.map((test) => {
             const already = requestedMap.has(test.id);
             const cost = Math.max(1, test.questionCost || 2);
-            const affordable = remainingBudget >= cost && remainingCap > 0 && canRequest;
+            const disabledReason = resolveForensicDisabledReason({
+              isHydrating,
+              canRequest,
+              turnHolderName,
+              remainingBudget,
+              cost,
+              remainingCap,
+            });
+            const affordable = disabledReason === null;
             return (
               <div
                 key={test.id}
@@ -219,35 +307,45 @@ export const ForensicPanel: React.FC<ForensicPanelProps> = ({
                 <p className="mb-2.5 text-[11px] text-slate-400">{test.descriptionAr}</p>
 
                 {!readOnly && !already && (
-                  confirmTestId === test.id ? (
-                    <div className="flex items-center gap-2">
+                  <>
+                    {confirmTestId === test.id ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!affordable || loadingId === test.id}
+                          onClick={() => void handleConfirm(test.id)}
+                          className="ebi-btn-amber rounded-xl bg-amber-500 px-3 py-1.5 text-[11px] font-black text-slate-950 disabled:opacity-50"
+                        >
+                          {loadingId === test.id ? 'جاري الفحص...' : `تأكيد (-${cost} أسئلة)`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmTestId(null)}
+                          className="rounded-xl border border-slate-700 px-2.5 py-1.5 text-[11px] font-bold text-slate-300"
+                        >
+                          تراجع
+                        </button>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        disabled={!affordable || loadingId === test.id}
-                        onClick={() => void handleConfirm(test.id)}
-                        className="ebi-btn-amber rounded-xl bg-amber-500 px-3 py-1.5 text-[11px] font-black text-slate-950 disabled:opacity-50"
+                        disabled={!affordable}
+                        onClick={() => setConfirmTestId(test.id)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        {loadingId === test.id ? 'جاري الفحص...' : `تأكيد (-${cost} أسئلة)`}
+                        {!affordable && <Lock className="h-3 w-3" />}
+                        <span>اطلب الفحص</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmTestId(null)}
-                        className="rounded-xl border border-slate-700 px-2.5 py-1.5 text-[11px] font-bold text-slate-300"
+                    )}
+                    {disabledReason && (
+                      <p
+                        data-testid={`forensic-disabled-reason-${test.id}`}
+                        className="mt-1.5 text-[11px] font-semibold text-amber-300/85"
                       >
-                        تراجع
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!affordable}
-                      onClick={() => setConfirmTestId(test.id)}
-                      className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      {!affordable && <Lock className="h-3 w-3" />}
-                      <span>اطلب الفحص</span>
-                    </button>
-                  )
+                        {disabledReason}
+                      </p>
+                    )}
+                  </>
                 )}
                 {already && (
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300">

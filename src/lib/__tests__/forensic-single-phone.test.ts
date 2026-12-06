@@ -202,8 +202,15 @@ describe('Forensic request in single_phone & monotonic interrogation merge', () 
       }),
     );
     expect(res.status).toBe(409);
-    const body = (await res.json()) as { code?: string; room?: RoomState };
+    const body = (await res.json()) as {
+      code?: string;
+      srvTurn?: number;
+      srvUsed?: number;
+      room?: RoomState;
+    };
     expect(body.code).toBe('stale_room');
+    expect(body.srvTurn).toBe(0);
+    expect(body.srvUsed).toBe(0);
     expect(body.room?.interrogation?.forensicRequests ?? []).toHaveLength(0);
   });
 

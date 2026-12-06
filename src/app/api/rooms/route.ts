@@ -1987,10 +1987,21 @@ async function handlePostRooms(
           Number.isFinite(body.expectedQuestionsUsed) &&
           body.expectedQuestionsUsed !== srvUsed)
       ) {
+        console.info('[EBI forensic_request]', {
+          status: 409,
+          code: 'stale_room',
+          requestId,
+          expectedTurnIndex: body.expectedTurnIndex,
+          srvTurn,
+          expectedQuestionsUsed: body.expectedQuestionsUsed,
+          srvUsed,
+        });
         return NextResponse.json(
           {
             ok: false,
             code: 'stale_room',
+            srvTurn,
+            srvUsed,
             error: 'الغرفة غير متزامنة، جاري إعادة المزامنة.',
             messageAr: 'الغرفة غير متزامنة، جاري إعادة المزامنة.',
             room: scrubRoomActiveCaseIfNeeded(
@@ -2120,6 +2131,16 @@ async function handlePostRooms(
         },
         now,
       );
+
+      console.info('[EBI forensic_request]', {
+        status: 200,
+        code: 'ok',
+        requestId,
+        expectedTurnIndex: body.expectedTurnIndex,
+        srvTurn,
+        expectedQuestionsUsed: body.expectedQuestionsUsed,
+        srvUsed,
+      });
 
       return NextResponse.json(
         {

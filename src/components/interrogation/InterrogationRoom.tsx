@@ -957,7 +957,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
               suspectCount={caseData.suspectCount}
               requests={interrogation?.forensicRequests ?? []}
               remainingBudget={budgetStatus.remaining}
-              canRequest={isMyTurn}
+              canRequest={isMyTurn && !isHydrating}
+              isHydrating={isHydrating}
+              turnHolderName={displayedTurnPlayer?.name ?? null}
+              localTurnIndex={interrogation?.turnIndex ?? 0}
               onRequestTest={onRequestForensic}
             />
           ) : (
