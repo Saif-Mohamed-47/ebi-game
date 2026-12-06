@@ -2774,6 +2774,8 @@ export function buildFallbackCase(params: {
   };
 
   const forensic = buildOfflineForensic({
+    id: `${template.id}-${params.seed}`,
+    seed: params.seed,
     suspects,
     clues: scaledClues,
     victim: template.victim,

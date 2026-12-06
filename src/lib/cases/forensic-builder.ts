@@ -4,17 +4,26 @@ import type {
   GeneratedCase,
 } from '@/types/cases';
 
-function hashDjb2(input: string): number {
-  let hash = 5381;
+function mix32(input: string): number {
+  let h = 0x811c9dc5;
   for (let i = 0; i < input.length; i += 1) {
-    hash = ((hash << 5) + hash + input.charCodeAt(i)) >>> 0;
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
   }
-  return hash;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function pickIndex(key: string, salt: string, length: number): number {
+  return mix32(`${key}|${salt}`) % length;
 }
 
 function pickFrom<T>(seed: string, salt: string, list: readonly T[]): T {
-  const idx = hashDjb2(`${seed}|${salt}`) % list.length;
-  return list[idx]!;
+  return list[pickIndex(seed, salt, list.length)]!;
 }
 
 function formatHHMM(totalMinutes: number): string {
@@ -71,44 +80,140 @@ const INJURY_DESCRIPTIONS = [
   'جرح سطحي متوافق مع لحظة الحادث',
 ] as const;
 
-const CAUSE_OF_DEATH_TEMPLATES = [
-  'توقف مفاجئ في الوظائف الحيوية نتيجة صدمة حادة وإجهاد بدني مفاجئ أثناء الواقعة.',
-  'هبوط حاد في الدورة الدموية ناجم عن إصابة مباشرة تلتها حالة صدمة سريعة.',
-  'اختلال عصبي تنفسي حاد ناتج عن ضربة قوية في المنطقة الحيوية العليا.',
-  'نزيف داخلي سريع وصدمة وعائية حادة متزامنة مع لحظة الاعتداء.',
-  'فشل تنفسي حاد مرتبط بصدمة صدرية وضغط مباشر أثناء المواجهة.',
-  'توقف قلبي مفاجئ استجابةً لاعتداء جسدي مباشر وإصابة مؤثرة.',
+const CAUSE_TRIGGERS = [
+  'صدمة حادة مفاجئة',
+  'اعتداء جسدي مباشر',
+  'ارتطام عنيف مفاجئ',
+  'ضغط موضعي شديد',
+  'ضربة قاضية سريعة',
+  'تداخل ميكانيكي حاد',
+  'انقطاع مفاجئ للتروية',
+  'صدمة وعائية حادة',
 ] as const;
 
-const LAB_NOTE_TEMPLATES = [
-  {
-    id: 'lab-1',
-    sample: 'مسحة من محيط المسرح',
-    finding: 'وجود آثار أتربة متفرقة غير حاسمة بمفردها لتحديد شخص بعينه.',
-    limitation: 'المكان شهد حركة متعددة قبل اكتشاف الواقعة.',
-  },
-  {
-    id: 'lab-1',
-    sample: 'عينة من ألياف الملابس',
-    finding: 'تطابق مبدئي مع نسيج شائع في محيط الواقعة دون بصمة وراثية قاطعة.',
-    limitation: 'تداخلت عدة عينات بسبب التهوية وحركة الحاضرين.',
-  },
-  {
-    id: 'lab-1',
-    sample: 'مسحة سطحية من نقطة الحادث',
-    finding: 'آثار احتكاك حديثة لا تكفي منفردة لجزم هوية الفاعل.',
-    limitation: 'السطح تعرّض للمس متكرر قبل اكتشاف الواقعة.',
-  },
+const CAUSE_PATHWAYS = [
+  'أدت إلى توقف الوظائف الحيوية',
+  'سبّبت هبوطاً حاداً في الدورة الدموية',
+  'أحدثت اختلالاً عصبياً وتنفسياً سريعاً',
+  'أفضت إلى نزيف داخلي متسارع',
+  'نتج عنها فشل تنفسي حاد',
+  'تلاها توقف قلبي مفاجئ',
+  'أوقفت عمل المراكز الحيوية العليا',
 ] as const;
 
-const LIMITATION_TEMPLATES = [
-  'التقرير المبدئي لا يحسم الهوية بمفرده ويتطلب فحوصات تكميلية ومواجهة المشتبه فيهم.',
-  'المعطيات الأولية تحدد الإطار الزمني وطبيعة الإصابة فقط، وتحتاج ربطاً بأقوال الحاضرين.',
-  'النتائج المبدئية أولية ولا تغني عن مطابقة خط سير المشتبه فيهم والفحوصات التكميلية.',
-  'الفحص الأولي يوضح آلية الإصابة دون جزم الفاعل، ويستلزم فحصاً معملياً أعمق.',
-  'البيانات الأولية تستبعد بعض الفرضيات وتحتاج تأكيداً من القرائن والاختبارات التكميلية.',
-  'التقدير الزمني والوصفي أولي بطبيعته ويُستكمل بمضاهاة الإفادات والفحوصات المتخصصة.',
+const CAUSE_TIMINGS = [
+  'خلال دقائق من لحظة المواجهة.',
+  'بصورة متزامنة مع وقت الحادث.',
+  'دون إتاحة فرصة للإنقاذ أو الاستغاثة.',
+  'مباشرةً عند موضع الواقعة.',
+  'أثناء الاشتباك اللحظي في مسرح الواقعة.',
+  'بعد فقدان التوازن والسقوط الفوري.',
+  'في غضون ثوانٍ معدودة من الاعتداء.',
 ] as const;
+
+const LAB_SAMPLES = [
+  'مسحة من محيط المسرح',
+  'عينة من ألياف الملابس',
+  'مسحة سطحية من نقطة الحادث',
+  'بقايا غبار مجهري عند المدخل',
+  'مسحة من مقبض الباب الداخلي',
+  'عينة نسيجية من حافة الطاولة',
+  'آثار احتكاك من الأرضية المجاورة',
+] as const;
+
+const LAB_FINDINGS = [
+  'وجود آثار أتربة متفرقة غير حاسمة بمفردها لتحديد شخص بعينه.',
+  'تطابق مبدئي مع نسيج شائع في محيط الواقعة دون بصمة قاطعة.',
+  'آثار احتكاك حديثة لا تكفي منفردة لجزم هوية الفاعل.',
+  'رصد جسيمات دقيقة متناثرة مرتبطة بحركة متكررة في الممر.',
+  'علامات تلامس حديثة لا تميّز بين أكثر من شخص تواجد بالمكان.',
+  'بقايا خيوط داكنة متداخلة دون دلالة وراثية منفردة.',
+  'آثار رطوبة وجفاف جزئي متوافقة مع توقيت الواقعة تقريباً.',
+  'عوالق سطحية متشابهة مع الخامات المنتشرة داخل الغرفة.',
+] as const;
+
+const LAB_LIMITATIONS = [
+  'المكان شهد حركة متعددة قبل اكتشاف الواقعة.',
+  'تداخلت عدة عينات بسبب التهوية وحركة الحاضرين.',
+  'السطح تعرّض للمس متكرر قبل اكتشاف الواقعة.',
+  'العينة تأثرت بتغيّر الحرارة داخل الغرفة.',
+  'تعدد الملامسات اليومية يقلل من حسم النسبة الفردية.',
+  'الظروف المحيطة أضعفت وضوح البصمة الموضعية.',
+  'المساحة المشتركة سمحت بانتقال آثار غير مرتبطة بالحادث.',
+] as const;
+
+const LIMIT_PART_A = [
+  'التقرير المبدئي لا يحسم الهوية بمفرده',
+  'المعطيات الأولية تحدد الإطار الزمني فقط',
+  'النتائج المبدئية أولية بطبيعتها',
+  'الفحص الأولي يوضح آلية الإصابة دون جزم الفاعل',
+  'البيانات الأولية تستبعد بعض الفرضيات فحسب',
+  'التقدير الزمني والوصفي استنتاج أولي',
+  'الفحوصات الظاهرية ترسم نطاقاً عاماً للواقعة',
+  'المعاينة المبدئية تقيس الأثر المباشر فقط',
+  'التحليل المبدئي يكشف تسلسل الإصابة لا اسم مرتكبها',
+  'القراءة الأولية تضع حدوداً زمنية مبدئية',
+  'المؤشرات الحيوية المبدئية محدودة الدلالة',
+  'التوصيف الظاهري لا يكفي لإسناد الاتهام منفرداً',
+] as const;
+
+const LIMIT_PART_B = [
+  'ويتطلب فحوصات تكميلية ومواجهة المشتبه فيهم',
+  'ويحتاج ربطاً مباشراً بأقوال الحاضرين',
+  'ولا يغني عن مطابقة خط سير المتواجدين',
+  'ويستلزم فحصاً معملياً أعمق لحسم الشكوك',
+  'ويحتاج تأكيداً من القرائن والاختبارات المتخصصة',
+  'ويُستكمل بمضاهاة الإفادات والفحوصات التكميلية',
+  'ويتوقف حسمه على كشف التناقضات في التحقيق',
+  'ولا يثبت التواجد اللحظي إلا بدليل إضافي',
+  'ويجب قراءته مع باقي الأدلة المتاحة في الملف',
+  'ويظل مفتوحاً على أكثر من مشتبه حتى استكمال الفحص',
+  'ويُعتمد كقرينة مساعدة فقط داخل التحقيق',
+  'ويشترط التحقق من التوقيت الفعلي لكل رواية',
+] as const;
+
+const LIMIT_PART_C = [
+  'قبل ترجيح أي اتهام.',
+  'ضمن مجمل ملابسات الواقعة.',
+  'للوصول إلى استنتاج قاطع.',
+  'بما يتوافق مع بقية القرائن.',
+] as const;
+
+export function composeForensicNarrative(variantKey: string): {
+  causeOfDeath: string;
+  limitations: string;
+  labNote: {
+    id: string;
+    sample: string;
+    finding: string;
+    limitation: string;
+  };
+} {
+  const trigger = pickFrom(variantKey, 'cause:1', CAUSE_TRIGGERS);
+  const pathway = pickFrom(variantKey, 'cause:2', CAUSE_PATHWAYS);
+  const timing = pickFrom(variantKey, 'cause:3', CAUSE_TIMINGS);
+  const causeOfDeath = `${trigger} ${pathway} ${timing}`;
+
+  const limitA = pickFrom(variantKey, 'limit:1', LIMIT_PART_A);
+  const limitB = pickFrom(variantKey, 'limit:2', LIMIT_PART_B);
+  const limitC = pickFrom(variantKey, 'limit:3', LIMIT_PART_C);
+  const limitations = `${limitA} ${limitB} ${limitC}`;
+
+  const sampleIdx = pickIndex(variantKey, 'lab:sample', LAB_SAMPLES.length);
+  const finding = pickFrom(variantKey, 'lab:finding', LAB_FINDINGS);
+  const limitation = pickFrom(variantKey, 'lab:limit', LAB_LIMITATIONS);
+
+  return {
+    causeOfDeath,
+    limitations,
+    labNote: {
+      id: `lab-${(sampleIdx % 3) + 1}`,
+      sample: LAB_SAMPLES[sampleIdx]!,
+      finding,
+      limitation,
+    },
+  };
+}
 
 function buildSafeExaminerName(
   suspectNames: string[],
@@ -124,7 +229,7 @@ function buildSafeExaminerName(
   if (culpritRole && culpritRole.trim().length >= 4) {
     forbidden.add(culpritRole.trim());
   }
-  const startIdx = hashDjb2(`${seed}|examiner`) % EXAMINER_CANDIDATES.length;
+  const startIdx = pickIndex(`${seed}|${suspectNames.join(',')}`, 'examiner', EXAMINER_CANDIDATES.length);
   for (let offset = 0; offset < EXAMINER_CANDIDATES.length; offset += 1) {
     const candidate =
       EXAMINER_CANDIDATES[(startIdx + offset) % EXAMINER_CANDIDATES.length]!;
@@ -151,10 +256,7 @@ export function buildOfflineForensic(
     'suspects' | 'clues' | 'victim' | 'title' | 'solution'
   > & { id?: string; seed?: string },
 ): CaseForensic {
-  const seed = `${caseData.id ?? ''}|${
-    caseData.seed ||
-    `${caseData.title}|${caseData.victim ?? ''}|${caseData.clues.length}`
-  }`;
+  const seed = `${caseData.id ?? ''}|${caseData.seed ?? ''}|${caseData.title}`;
   const suspects = caseData.suspects;
   const culprit =
     suspects.find((s) => s.isCulprit || s.id === caseData.solution?.culpritId) ??
@@ -180,25 +282,25 @@ export function buildOfflineForensic(
     culprit?.role,
   );
 
-  const startOffset = Math.floor((hashDjb2(`${seed}|tod`) % 150) / 5) * 5;
+  const startOffset = Math.floor((mix32(`${seed}|tod`) % 150) / 5) * 5;
   const startMinutes = 19 * 60 + startOffset;
   const width = pickFrom(seed, 'width', [95, 110, 125, 140] as const);
   const todFrom = formatHHMM(startMinutes);
   const todTo = formatHHMM(startMinutes + width);
   const midpoint = Math.floor(width / 2);
-  const jitterStep = (hashDjb2(`${seed}|trueTod`) % 5) - 2; // -2..+2 => -10..+10 min
+  const jitterStep = (mix32(`${seed}|trueTod`) % 5) - 2; // -2..+2 => -10..+10 min
   const trueOffset = Math.max(
     15,
     Math.min(width - 15, Math.round((midpoint + jitterStep * 5) / 5) * 5),
   );
   const trueTimeOfDeath = formatHHMM(startMinutes + trueOffset);
-  const locIdx1 = hashDjb2(`${seed}|inj1:loc`) % INJURY_LOCATIONS.length;
-  const mechIdx1 = hashDjb2(`${seed}|inj1:mech`) % INJURY_MECHANISMS.length;
-  const descIdx1 = hashDjb2(`${seed}|inj1:desc`) % INJURY_DESCRIPTIONS.length;
+  const locIdx1 = pickIndex(seed, 'inj1:loc', INJURY_LOCATIONS.length);
+  const mechIdx1 = pickIndex(seed, 'inj1:mech', INJURY_MECHANISMS.length);
+  const descIdx1 = pickIndex(seed, 'inj1:desc', INJURY_DESCRIPTIONS.length);
 
-  const locStep2 = 1 + (hashDjb2(`${seed}|inj2:loc`) % (INJURY_LOCATIONS.length - 1));
-  const mechStep2 = 1 + (hashDjb2(`${seed}|inj2:mech`) % (INJURY_MECHANISMS.length - 1));
-  const descStep2 = 1 + (hashDjb2(`${seed}|inj2:desc`) % (INJURY_DESCRIPTIONS.length - 1));
+  const locStep2 = 1 + pickIndex(seed, 'inj2:loc', INJURY_LOCATIONS.length - 1);
+  const mechStep2 = 1 + pickIndex(seed, 'inj2:mech', INJURY_MECHANISMS.length - 1);
+  const descStep2 = 1 + pickIndex(seed, 'inj2:desc', INJURY_DESCRIPTIONS.length - 1);
   const locIdx2 = (locIdx1 + locStep2) % INJURY_LOCATIONS.length;
   const mechIdx2 = (mechIdx1 + mechStep2) % INJURY_MECHANISMS.length;
   const descIdx2 = (descIdx1 + descStep2) % INJURY_DESCRIPTIONS.length;
@@ -215,9 +317,10 @@ export function buildOfflineForensic(
       description: `${INJURY_DESCRIPTIONS[descIdx2]} ${INJURY_MECHANISMS[mechIdx2]}.`,
     },
   ];
-  const causeOfDeath = pickFrom(seed, 'causeOfDeath', CAUSE_OF_DEATH_TEMPLATES);
-  const labNote = pickFrom(seed, 'labNote', LAB_NOTE_TEMPLATES);
-  const limitations = pickFrom(seed, 'limitations', LIMITATION_TEMPLATES);
+  const narrative = composeForensicNarrative(seed);
+  const causeOfDeath = narrative.causeOfDeath;
+  const labNote = narrative.labNote;
+  const limitations = narrative.limitations;
 
   const tests: ForensicTest[] = [
     {
@@ -323,7 +426,7 @@ export function buildOfflineForensic(
           misleading: false,
         },
         {
-          findingId: 'lab-1',
+          findingId: labNote.id,
           consistentSuspectIds: f2Ids,
           misleading: true,
         },

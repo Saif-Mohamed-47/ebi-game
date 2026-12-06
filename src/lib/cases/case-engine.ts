@@ -22,7 +22,10 @@ import {
   EBI_VERIFIER_SYSTEM_PROMPT,
 } from '@/lib/cases/case-prompts';
 import { normalizeCaseShape } from '@/lib/cases/case-shape';
-import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
+import {
+  buildOfflineForensic,
+  composeForensicNarrative,
+} from '@/lib/cases/forensic-builder';
 import {
   canStartSecondAttempt,
   planCaseGenBudget,
@@ -846,6 +849,8 @@ export function adaptHistoricalCaseOffline(params: {
       trickExplanation: `${params.record.trick_ar} — قضية تاريخية مقفولة من ${params.record.country} (${params.record.year}).`,
     },
     forensic: buildOfflineForensic({
+      id: `${params.record.id}-${params.seed ?? 'hist'}`,
+      seed: params.seed ?? params.record.id,
       suspects,
       clues,
       victim: HISTORICAL_VICTIM_LABELS[params.record.id],
@@ -887,7 +892,54 @@ export function ensureForensic(caseData: GeneratedCase): GeneratedCase {
     caseData.forensic &&
     validateCaseForensic(caseData, { requireForensic: true }).valid
   ) {
-    return caseData;
+    const variantKey = `${caseData.id ?? ''}|${caseData.seed ?? ''}|${caseData.title}`;
+    const narrative = composeForensicNarrative(variantKey);
+    const baseline = caseData.forensic.baseline;
+    const firstNote = baseline.labNotes[0];
+    const alreadyComposed =
+      baseline.causeOfDeath === narrative.causeOfDeath &&
+      baseline.limitations === narrative.limitations &&
+      firstNote?.finding === narrative.labNote.finding &&
+      firstNote?.limitation === narrative.labNote.limitation;
+    if (alreadyComposed) {
+      return caseData;
+    }
+
+    const oldFirstLabId = firstNote?.id;
+    const nextLabNotes =
+      baseline.labNotes.length > 0
+        ? baseline.labNotes.map((note, idx) =>
+            idx === 0
+              ? {
+                  ...narrative.labNote,
+                }
+              : {
+                  ...note,
+                  id: `lab-extra-${idx + 1}`,
+                  finding: narrative.labNote.finding,
+                  limitation: narrative.labNote.limitation,
+                },
+          )
+        : [narrative.labNote];
+    const nextFindingMeta = baseline.findingMeta.map((meta) =>
+      oldFirstLabId && meta.findingId === oldFirstLabId
+        ? { ...meta, findingId: narrative.labNote.id }
+        : meta,
+    );
+
+    return {
+      ...caseData,
+      forensic: {
+        ...caseData.forensic,
+        baseline: {
+          ...baseline,
+          causeOfDeath: narrative.causeOfDeath,
+          limitations: narrative.limitations,
+          labNotes: nextLabNotes,
+          findingMeta: nextFindingMeta,
+        },
+      },
+    };
   }
   return {
     ...caseData,
