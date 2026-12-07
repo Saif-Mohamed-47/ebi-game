@@ -1013,6 +1013,12 @@ export async function generateOrLoadCase(
           cached.generationMeta.mode === 'offline_fallback'
             ? 'fallback'
             : 'generated';
+        telemetry.provenance =
+          cached.generationMeta.mode === 'offline_fallback'
+            ? 'fallback'
+            : cached.generationMeta.mode === 'historical_direct'
+              ? 'historical'
+              : 'ai';
       }
       const llmCallerForCache = params.llmCaller ?? callLlmJson;
       const canVerifyCache =
@@ -1107,6 +1113,7 @@ export async function generateOrLoadCase(
       if (telemetry) {
         telemetry.servedFrom = 'fallback';
         telemetry.cachedCaseKind = 'fallback';
+        telemetry.provenance = 'fallback';
         telemetry.verification = 'structural_only';
         telemetry.verificationSource = 'not_due';
       }
@@ -1165,6 +1172,10 @@ export async function generateOrLoadCase(
         suspectCount,
         fallbackReason: quota.reason,
       });
+      if (telemetry) {
+        telemetry.servedFrom = 'fallback';
+        telemetry.provenance = 'historical';
+      }
       await setSharedCachedCase(cacheKey, adapted);
       return adapted;
     }
@@ -1269,7 +1280,10 @@ export async function generateOrLoadCase(
 
       const structural = validateGeneratedCaseStructure(adapted, suspectCount);
       if (structural.valid && validateCaseForensic(adapted, { requireForensic: true }).valid) {
-        if (telemetry) telemetry.servedFrom = 'generated';
+        if (telemetry) {
+          telemetry.servedFrom = 'generated';
+          telemetry.provenance = 'historical';
+        }
         await setSharedCachedCase(cacheKey, adapted);
         return adapted;
       }
@@ -1285,6 +1299,9 @@ export async function generateOrLoadCase(
           fallbackReason: 'تم عرض القضية التاريخية مباشرة من الأرشيف الموثّق.',
         }),
       );
+    if (telemetry) {
+      telemetry.provenance = 'historical';
+    }
     await setSharedCachedCase(cacheKey, offlineHist);
     return offlineHist;
   }
@@ -1306,6 +1323,7 @@ export async function generateOrLoadCase(
     });
     if (telemetry) {
       telemetry.servedFrom = 'fallback';
+      telemetry.provenance = 'fallback';
       if (!telemetry.fallbackReason) {
         telemetry.fallbackReason = 'provider_error';
       }
@@ -1322,7 +1340,10 @@ export async function generateOrLoadCase(
       excludeCaseIds: params.excludeCaseIds,
     });
     if (warm) {
-      if (telemetry) telemetry.servedFrom = 'warm_pool';
+      if (telemetry) {
+        telemetry.servedFrom = 'warm_pool';
+        telemetry.provenance = 'ai';
+      }
       return ensureForensic(warm);
     }
     const fb = buildFallbackCase({
@@ -1336,6 +1357,7 @@ export async function generateOrLoadCase(
     fb.generationMeta.failureReason = 'quota';
     if (telemetry) {
       telemetry.servedFrom = 'fallback';
+      telemetry.provenance = 'fallback';
       telemetry.fallbackReason = 'client_window_exhausted';
     }
     await setSharedCachedCase(fallbackCacheKey, fb, 120);
@@ -1629,6 +1651,7 @@ export async function generateOrLoadCase(
         attemptKinds.push({ attempt, kind: 'ok' });
         if (telemetry) {
           telemetry.servedFrom = 'generated';
+          telemetry.provenance = 'ai';
           telemetry.verifierRan = false;
           telemetry.verification = 'structural_only';
           telemetry.verificationSource = 'not_due';
@@ -1643,6 +1666,7 @@ export async function generateOrLoadCase(
         console.warn(
           `[EBI CaseGen] deadline reached before verifier attempt=${attempt} remainingMs=${remBeforeVer}`,
         );
+        attemptKinds.push({ attempt, kind: 'skipped_no_verifier_time' });
         break;
       }
       const verTimeoutMs = Math.max(
@@ -1733,7 +1757,11 @@ export async function generateOrLoadCase(
         telemetry.attemptKinds = attemptKinds;
       }
       addToWarmPool(verifiedCase);
-      if (telemetry) telemetry.servedFrom = 'generated';
+      if (telemetry) {
+        telemetry.servedFrom = 'generated';
+        telemetry.provenance = 'ai';
+        telemetry.verificationSource = 'generated';
+      }
       await setSharedCachedCase(cacheKey, verifiedCase);
       return verifiedCase;
     } catch (err) {
@@ -1808,7 +1836,18 @@ export async function generateOrLoadCase(
     console.info(
       `[EBI CaseGen] returning unverified_ai fallback category=${params.category} suspects=${suspectCount} attempts=${finalAttemptsUsed} code=${bestCandidate.hardFailureCode}`,
     );
-    if (telemetry) telemetry.servedFrom = 'unverified_ai';
+    if (telemetry) {
+      const lastAttemptKind = attemptKinds[attemptKinds.length - 1]?.kind;
+      telemetry.servedFrom = 'unverified_ai';
+      telemetry.provenance = 'ai';
+      telemetry.verification = 'structural_only';
+      telemetry.verificationSource =
+        lastAttemptKind === 'skipped_no_verifier_time'
+          ? 'verifier_skipped_deadline'
+          : telemetry.verifierRan
+            ? 'verifier_rejected'
+            : 'verifier_unavailable';
+    }
     await setSharedCachedCase(cacheKey, unverified);
     return unverified;
   }
@@ -1824,6 +1863,7 @@ export async function generateOrLoadCase(
     );
     if (telemetry) {
       telemetry.servedFrom = 'warm_pool';
+      telemetry.provenance = 'ai';
       telemetry.verifierRan = false;
       telemetry.verification = warmFallback.generationMeta.verifiedByAi
         ? 'ai'
@@ -1845,6 +1885,7 @@ export async function generateOrLoadCase(
   fallback.generationMeta.failureReason = lastFailureCode;
   if (telemetry) {
     telemetry.servedFrom = 'fallback';
+    telemetry.provenance = 'fallback';
     telemetry.fallbackReason = lastFailureCode;
   }
   await setSharedCachedCase(fallbackCacheKey, fallback, 120);

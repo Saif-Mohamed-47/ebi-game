@@ -193,10 +193,14 @@ export type VerificationSource =
   | 'cache_recheck'
   | 'cache_recheck_rejected'
   | 'not_due'
+  /** legacy — never emitted */
   | 'quota_fallback'
   | 'verifier_unavailable'
   | 'verifier_skipped_deadline'
+  | 'verifier_rejected'
   | 'already_verified';
+
+export type CaseProvenance = 'ai' | 'fallback' | 'historical';
 
 export interface CaseServerTimings {
   queueMs: number;
@@ -226,6 +230,8 @@ export interface CaseServerMeta {
   caseSeq?: number;
   consecutiveStructural?: number;
   fallbackReason?: FallbackReasonCode;
+  capacityReason?: FallbackReasonCode;
+  provenance?: CaseProvenance;
   infraRetries?: number;
   attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
   effectiveSeed?: string;
@@ -241,6 +247,8 @@ export interface CaseGenTelemetry {
   cachedCaseKind?: 'fallback' | 'generated';
   quotaHard?: boolean;
   fallbackReason?: FallbackReasonCode;
+  capacityReason?: FallbackReasonCode;
+  provenance?: CaseProvenance;
   verifierRan?: boolean;
   verification?: CaseVerificationKind;
   verificationSource?: VerificationSource;
@@ -269,6 +277,8 @@ export interface CaseGenSummary {
   caseSeq: number;
   requestId: string;
   recheckTrigger?: 'auto' | 'host';
+  capacityReason?: FallbackReasonCode;
+  provenance?: CaseProvenance;
 }
 
 export type PublicCaseMode = 'ai' | 'historical' | 'fallback';

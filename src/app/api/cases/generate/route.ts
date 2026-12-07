@@ -33,6 +33,7 @@ import { withRoomLock } from '@/lib/security/room-lock';
 import type {
   CaseGenDiagnostic,
   CaseGenTelemetry,
+  CaseProvenance,
   CaseServerMeta,
   VerificationSource,
 } from '@/types/cases';
@@ -365,6 +366,7 @@ export async function POST(req: NextRequest) {
         : null;
     if (fullCase) {
       telemetry.servedFrom = 'warm_pool';
+      telemetry.provenance = 'ai';
     } else {
       fullCase = await generateOrLoadCase({
         seed: effectiveSeed,
@@ -490,19 +492,24 @@ export async function POST(req: NextRequest) {
     const verification =
       telemetry.verification ??
       (fullCase.generationMeta.verifiedByAi ? 'ai' : 'structural_only');
+    const provenance: CaseProvenance =
+      telemetry.provenance ??
+      (fullCase.generationMeta.mode === 'historical_direct'
+        ? 'historical'
+        : fullCase.generationMeta.mode === 'offline_fallback'
+          ? 'fallback'
+          : 'ai');
     const verificationSource: VerificationSource =
       telemetry.verificationSource ??
-      (quotaReasonCode
-        ? 'quota_fallback'
-        : telemetry.verifierRan
-          ? 'generated'
-          : samplingDue
-            ? telemetry.attemptKinds?.some(
-                (k) => k.kind === 'skipped_no_verifier_time',
-              )
+      (fullCase.generationMeta.verifiedByAi
+        ? 'generated'
+        : samplingDue
+          ? telemetry.attemptKinds?.some(
+              (k) => k.kind === 'skipped_no_verifier_time',
+            )
               ? 'verifier_skipped_deadline'
               : 'verifier_unavailable'
-            : 'not_due');
+          : 'not_due');
     const recheckTrigger: 'auto' | undefined =
       verificationSource === 'cache_recheck' ? 'auto' : undefined;
 
@@ -526,6 +533,8 @@ export async function POST(req: NextRequest) {
       verifierRan: telemetry.verifierRan ?? false,
       verification,
       verificationSource,
+      provenance,
+      ...(quotaReasonCode ? { capacityReason: quotaReasonCode } : {}),
       ...(recheckTrigger ? { recheckTrigger } : {}),
       samplingDue,
       caseSeq,
@@ -544,6 +553,8 @@ export async function POST(req: NextRequest) {
     publicCase.generationMeta.caseGen = {
       servedFrom,
       verificationSource,
+      provenance,
+      ...(quotaReasonCode ? { capacityReason: quotaReasonCode } : {}),
       ...(recheckTrigger ? { recheckTrigger } : {}),
       verifiedByAi: Boolean(fullCase.generationMeta.verifiedByAi),
       verifierRan: Boolean(telemetry.verifierRan),
