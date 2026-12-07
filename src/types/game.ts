@@ -72,6 +72,7 @@ export interface Player {
   isReady: boolean;
   joinedAt: number;
   lastSeenAt?: number | null;
+  presenceAbsentMs?: number;
 }
 
 export interface RoomSettings {

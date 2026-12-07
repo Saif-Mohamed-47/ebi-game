@@ -165,13 +165,15 @@ function inferRoomErrorCode(status: number, messageAr: string): {
 function withPlayerPresence(
   room: RoomState,
 ): RoomState & { presenceAbsentMs: number } {
+  const presenceAbsentMs = getPresenceAbsentMs(resolveActivePhase(room));
   return {
     ...room,
     players: room.players.map((p) => ({
       ...p,
       lastSeenAt: room.presence?.[p.id] ?? null,
+      presenceAbsentMs,
     })),
-    presenceAbsentMs: getPresenceAbsentMs(resolveActivePhase(room)),
+    presenceAbsentMs,
   };
 }
 

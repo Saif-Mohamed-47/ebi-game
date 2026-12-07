@@ -252,12 +252,26 @@ export interface CaseGenTelemetry {
   crossRoomGuard?: 'ok' | 'timeout' | 'disabled';
 }
 
+export interface CaseGenSummary {
+  servedFrom: CaseServedFrom;
+  verificationSource: VerificationSource;
+  verifiedByAi: boolean;
+  verifierRan: boolean;
+  verifyMs: number;
+  crossRoomExcluded: number;
+  crossRoomGuard: 'ok' | 'timeout' | 'disabled';
+  samplingDue: boolean;
+  caseSeq: number;
+  requestId: string;
+}
+
 export interface CaseGenerationMeta {
   mode: CaseGenerationMode;
   verifiedByAi: boolean;
   verifierConclusion: string;
   verification?: CaseVerificationKind;
   verifierRan?: boolean;
+  caseGen?: CaseGenSummary;
   attempts: number;
   cached: boolean;
   fallbackReason?: string;

@@ -393,6 +393,18 @@ export async function POST(req: NextRequest) {
       crossRoomExcluded: recent.ids.length,
       crossRoomGuard: recent.guard,
     };
+    publicCase.generationMeta.caseGen = {
+      servedFrom,
+      verificationSource,
+      verifiedByAi: Boolean(fullCase.generationMeta.verifiedByAi),
+      verifierRan: Boolean(telemetry.verifierRan),
+      verifyMs: telemetry.verificationMs,
+      crossRoomExcluded: recent.ids.length,
+      crossRoomGuard: recent.guard,
+      samplingDue,
+      caseSeq,
+      requestId,
+    };
     const lastKind =
       telemetry.attemptKinds && telemetry.attemptKinds.length > 0
         ? telemetry.attemptKinds[telemetry.attemptKinds.length - 1]!.kind

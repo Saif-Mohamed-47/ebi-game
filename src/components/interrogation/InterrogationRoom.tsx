@@ -16,7 +16,7 @@ import {
   Video,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
-import type { CaseServerMeta } from '@/types/cases';
+import type { CaseGenSummary, CaseServerMeta } from '@/types/cases';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { ForensicPanel } from '@/components/investigation/ForensicPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
@@ -113,11 +113,13 @@ function CaseGenTelemetryBadge({
   caseId,
   isHost,
   caseGenMeta,
+  caseSummary,
 }: {
   roomCode: string;
   caseId: string;
   isHost: boolean;
   caseGenMeta?: CaseServerMeta | null;
+  caseSummary?: CaseGenSummary | null;
 }) {
   const [storedMeta, setStoredMeta] = useState<CaseServerMeta | null>(null);
   const [isDebug, setIsDebug] = useState(false);
@@ -127,7 +129,7 @@ function CaseGenTelemetryBadge({
     try {
       const params = new URLSearchParams(window.location.search);
       setIsDebug(params.get('debug') === '1');
-      if (!caseGenMeta) {
+      if (!caseGenMeta && !caseSummary) {
         const raw = window.sessionStorage.getItem(
           `ebi_casegen_meta_${roomCode}_${caseId}`,
         );
@@ -138,16 +140,32 @@ function CaseGenTelemetryBadge({
     } catch {
       // Ignore storage or URL parse errors
     }
-  }, [roomCode, caseId, caseGenMeta]);
+  }, [roomCode, caseId, caseGenMeta, caseSummary]);
 
   const effectiveMeta = caseGenMeta ?? storedMeta;
-  if ((!isHost && !isDebug) || !effectiveMeta) {
+  const effectiveServedFrom = effectiveMeta?.servedFrom ?? caseSummary?.servedFrom;
+  if (!effectiveServedFrom) {
     return null;
   }
 
-  const label = SERVED_FROM_LABELS[effectiveMeta.servedFrom] ?? effectiveMeta.servedFrom;
-  const timings = effectiveMeta.serverTimings;
-  const tooltip = `gen=${timings.generationMs}ms • verify=${timings.verificationMs}ms • queue=${timings.queueMs}ms`;
+  const label = SERVED_FROM_LABELS[effectiveServedFrom] ?? effectiveServedFrom;
+  const vSource =
+    effectiveMeta?.verificationSource ?? caseSummary?.verificationSource ?? 'not_due';
+  const verifyMs =
+    effectiveMeta?.serverTimings.verificationMs ?? caseSummary?.verifyMs ?? 0;
+  const guard =
+    effectiveMeta?.crossRoomGuard ?? caseSummary?.crossRoomGuard ?? 'ok';
+  const excluded =
+    effectiveMeta?.crossRoomExcluded ?? caseSummary?.crossRoomExcluded ?? 0;
+  const samplingDue =
+    effectiveMeta?.samplingDue ?? caseSummary?.samplingDue ?? false;
+  const caseSeq = effectiveMeta?.caseSeq ?? caseSummary?.caseSeq ?? 1;
+
+  const debugExtra =
+    (isHost || isDebug) && effectiveMeta
+      ? ` | gen=${effectiveMeta.serverTimings.generationMs}ms • queue=${effectiveMeta.serverTimings.queueMs}ms`
+      : '';
+  const tooltip = `${effectiveServedFrom} | ${vSource} | verify=${verifyMs}ms | crossRoomGuard=${guard}(${excluded}) | samplingDue=${samplingDue} | caseSeq=${caseSeq}${debugExtra}`;
 
   return (
     <span
@@ -645,6 +663,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
               caseId={caseData.id}
               isHost={isHost}
               caseGenMeta={caseGenMeta}
+              caseSummary={caseData.generationMeta.caseGen}
             />
             {onSyncServerRoom && !isSinglePhone && (
               <button
