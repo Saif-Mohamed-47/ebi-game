@@ -3,6 +3,7 @@ import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
 import {
   HOST_TOKEN_LOST_MESSAGE_AR,
   resolveBootstrapSource,
+  resolveBootstrapTerminalState,
   resolveRejoinOutcome,
   shouldShowCodeEntry,
 } from '@/lib/realtime/bootstrap';
@@ -134,5 +135,37 @@ describe('Batch 1: resolveBootstrapSource', () => {
     expect(
       shouldShowCodeEntry({ hasRoom: true, source: 'server', joinFailed: false }),
     ).toBe(false);
+  });
+
+  it('resolveBootstrapTerminalState maps loading, retrying, and blocked cleanly', () => {
+    expect(
+      resolveBootstrapTerminalState({
+        hasRoom: false,
+        retriesLeft: 5,
+        joinFailed: false,
+        hostLost: false,
+        attemptCount: 0,
+      }),
+    ).toBe('loading');
+
+    expect(
+      resolveBootstrapTerminalState({
+        hasRoom: false,
+        retriesLeft: 3,
+        joinFailed: false,
+        hostLost: false,
+        attemptCount: 2,
+      }),
+    ).toBe('retrying');
+
+    expect(
+      resolveBootstrapTerminalState({
+        hasRoom: false,
+        retriesLeft: 0,
+        joinFailed: false,
+        hostLost: false,
+        attemptCount: 5,
+      }),
+    ).toBe('blocked');
   });
 });

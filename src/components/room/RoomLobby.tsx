@@ -60,6 +60,7 @@ import {
   BOOTSTRAP_RETRY_BACKOFFS_MS,
   HOST_TOKEN_LOST_MESSAGE_AR,
   resolveBootstrapSource,
+  resolveBootstrapTerminalState,
   resolveRejoinOutcome,
 } from '@/lib/realtime/bootstrap';
 import {
@@ -298,6 +299,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [copiedSupportInfo, setCopiedSupportInfo] = useState(false);
   const [bootstrapError, setBootstrapError] = useState('');
   const [bootstrapRetryNonce, setBootstrapRetryNonce] = useState(0);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [syncState, setSyncState] = useState<'hydrating' | 'synced' | 'error'>('hydrating');
   const [sessionState, setSessionState] = useState<HostSessionState>('unreachable');
   const [isStaleSnapshot, setIsStaleSnapshot] = useState(false);
@@ -537,9 +539,15 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
     const scheduleAutoRetry = () => {
       const idx = bootstrapAutoRetryCountRef.current;
-      if (idx >= BOOTSTRAP_RETRY_BACKOFFS_MS.length || cancelled) return;
+      if (idx >= BOOTSTRAP_RETRY_BACKOFFS_MS.length || cancelled) {
+        if (!cancelled) {
+          setBootstrapAttempt(BOOTSTRAP_RETRY_BACKOFFS_MS.length);
+        }
+        return;
+      }
       const delayMs = BOOTSTRAP_RETRY_BACKOFFS_MS[idx]!;
       bootstrapAutoRetryCountRef.current = idx + 1;
+      setBootstrapAttempt(idx + 1);
       autoRetryTimer = window.setTimeout(() => {
         if (!cancelled) {
           setBootstrapRetryNonce((n) => n + 1);
@@ -548,7 +556,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     };
 
     const bootstrap = async () => {
-      setBootstrapError('');
+      if (bootstrapAutoRetryCountRef.current === 0) {
+        setBootstrapError('');
+      }
       setSyncState('hydrating');
       const localEnvelope = loadRoomSnapshotEnvelopeLocal(code);
       const estNow = Date.now() + serverClockOffsetRef.current;
@@ -764,10 +774,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               code?: string;
               requestId?: string;
             } | null = null;
+            const rejoinController = new AbortController();
+            const rejoinTimer = window.setTimeout(() => rejoinController.abort(), 8_000);
             try {
               rejoinRes = await fetch('/api/rooms', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                signal: rejoinController.signal,
                 body: JSON.stringify({
                   action: 'join',
                   code,
@@ -791,6 +804,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             } catch {
               rejoinRes = null;
               rejoinPayload = null;
+            } finally {
+              window.clearTimeout(rejoinTimer);
             }
             if (cancelled) return;
 
@@ -872,6 +887,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             let sessStatus: number | null = null;
             let sessJson: SessionCheckPayload | null = null;
             const activeTok = roomTokenRef.current ?? savedToken;
+            const sessController = new AbortController();
+            const sessTimer = window.setTimeout(() => sessController.abort(), 8_000);
             try {
               const sessRes = await fetch('/api/rooms', {
                 method: 'POST',
@@ -879,6 +896,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                   'Content-Type': 'application/json',
                   ...(activeTok ? { 'x-ebi-room-token': activeTok } : {}),
                 },
+                signal: sessController.signal,
                 body: JSON.stringify({
                   action: 'session',
                   code,
@@ -893,6 +911,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             } catch {
               sessStatus = null;
               sessJson = null;
+            } finally {
+              window.clearTimeout(sessTimer);
             }
             if (cancelled) return;
             const resolvedSession = resolveHostSession({
@@ -3296,11 +3316,71 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         </main>
       );
     }
+    const retriesLeft = Math.max(
+      0,
+      BOOTSTRAP_RETRY_BACKOFFS_MS.length - bootstrapAttempt,
+    );
+    const terminal = resolveBootstrapTerminalState({
+      hasRoom: Boolean(room),
+      retriesLeft,
+      joinFailed: joinPhase === 'failed',
+      hostLost: false,
+      attemptCount: bootstrapAttempt,
+    });
+    if (terminal === 'blocked') {
+      return (
+        <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center px-4 text-center">
+          <div
+            role="alert"
+            data-testid="bootstrap-blocked-card"
+            className="w-full space-y-4 rounded-3xl border border-red-500/40 bg-slate-900/90 p-6 shadow-xl"
+          >
+            <h1 className="text-lg font-black text-red-300">
+              تعذر تحميل الغرفة
+            </h1>
+            <p className="text-xs leading-relaxed text-slate-300">
+              {bootstrapError || 'انتهت محاولات الاتصال بالسيرفر.'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  bootstrapAutoRetryCountRef.current = 0;
+                  setBootstrapAttempt(0);
+                  setBootstrapError('');
+                  setBootstrapRetryNonce((n) => n + 1);
+                }}
+                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
+              >
+                استرجاع
+              </button>
+              <button
+                type="button"
+                onClick={() => router.push(`/?join=${encodeURIComponent(code)}`)}
+                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                ادخل بالكود
+              </button>
+              <Link
+                href="/"
+                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                الرجوع للرئيسية
+              </Link>
+            </div>
+          </div>
+        </main>
+      );
+    }
     return (
       <main className="flex min-h-screen items-center justify-center">
         <div className="flex items-center gap-3 text-sm font-bold text-amber-300">
           <RefreshCw className="h-5 w-5 animate-spin" />
-          <span>جاري تجهيز ملف الغرفة...</span>
+          <span>
+            {terminal === 'retrying'
+              ? `جاري تجهيز ملف الغرفة... (محاولة ${bootstrapAttempt} من ${BOOTSTRAP_RETRY_BACKOFFS_MS.length})`
+              : 'جاري تجهيز ملف الغرفة...'}
+          </span>
         </div>
       </main>
     );

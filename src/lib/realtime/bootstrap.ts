@@ -105,3 +105,23 @@ export function shouldShowCodeEntry(params: {
 }): boolean {
   return !params.hasRoom && (params.source === 'blocked' || params.joinFailed);
 }
+
+export type BootstrapTerminal = 'loading' | 'retrying' | 'blocked';
+
+/**
+ * Resolves the terminal UI state for room bootstrap so loading never spins forever.
+ */
+export function resolveBootstrapTerminalState(p: {
+  hasRoom: boolean;
+  retriesLeft: number;
+  joinFailed: boolean;
+  hostLost: boolean;
+  attemptCount?: number;
+}): BootstrapTerminal {
+  if (p.hasRoom || p.hostLost) return 'loading';
+  if (p.joinFailed || p.retriesLeft <= 0) return 'blocked';
+  if (typeof p.attemptCount === 'number' && p.attemptCount > 0) {
+    return 'retrying';
+  }
+  return 'loading';
+}
