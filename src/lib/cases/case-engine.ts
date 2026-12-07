@@ -972,6 +972,8 @@ export interface GenerateCaseParams {
   samplingDue?: boolean;
   /** Skip legacy 8/window checkAndConsumeAiQuota when caller (route) enforces room/IP limits. */
   skipClientQuota?: boolean;
+  /** Defer AI verification to after the HTTP response (returns pending immediately). */
+  deferVerification?: boolean;
 }
 
 /**
@@ -1619,7 +1621,8 @@ export async function generateOrLoadCase(
         hasCustomCaller: Boolean(params.llmCaller),
         samplingDue: Boolean(params.samplingDue),
       });
-      if (!runVerifier && tiered.hard.length === 0) {
+      if ((!runVerifier || params.deferVerification) && tiered.hard.length === 0) {
+        const isDeferred = Boolean(runVerifier && params.deferVerification);
         const cleanCase = applyVerificationMeta(
           ensureForensic({
             ...candidate,
@@ -1627,7 +1630,9 @@ export async function generateOrLoadCase(
               ...candidate.generationMeta,
               mode: provider === 'groq' ? 'ai_groq' : 'ai_gemini',
               verifiedByAi: false,
-              verifierConclusion: 'اتفحصت هيكلياً بدون مراجعة ذكية.',
+              verifierConclusion: isDeferred
+                ? ''
+                : 'اتفحصت هيكلياً بدون مراجعة ذكية.',
               attempts: attempt,
               cached: false,
               generatedAt: Date.now(),
@@ -1635,8 +1640,10 @@ export async function generateOrLoadCase(
           }),
           { verifierRan: false, verificationMs: 0 },
         );
-        addToWarmPool(cleanCase);
-        setSharedCachedCase(cacheKey, cleanCase);
+        if (!isDeferred) {
+          addToWarmPool(cleanCase);
+          setSharedCachedCase(cacheKey, cleanCase);
+        }
         diagnostics.push({
           attempt,
           provider: attemptProvider,
@@ -1654,13 +1661,16 @@ export async function generateOrLoadCase(
             equallyImplicated: 0,
           },
         });
-        attemptKinds.push({ attempt, kind: 'ok' });
+        attemptKinds.push({
+          attempt,
+          kind: isDeferred ? 'deferred_verification' : 'ok',
+        });
         if (telemetry) {
           telemetry.servedFrom = 'generated';
           telemetry.provenance = 'ai';
           telemetry.verifierRan = false;
           telemetry.verification = 'structural_only';
-          telemetry.verificationSource = 'not_due';
+          telemetry.verificationSource = isDeferred ? 'pending' : 'not_due';
           telemetry.attemptKinds = attemptKinds;
         }
         return cleanCase;

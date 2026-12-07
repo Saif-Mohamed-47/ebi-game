@@ -4,6 +4,7 @@ import {
   generateOrLoadCase,
   recheckServedCase,
 } from '@/lib/cases/case-engine';
+import { scheduleServedCaseVerification } from '@/lib/cases/case-async-verify';
 import { toPublicGenerationMeta } from '@/lib/cases/case-public';
 import {
   checkAndConsumeRoomAiBudget,
@@ -386,6 +387,7 @@ export async function POST(req: NextRequest) {
         deadlineAt: requestDeadlineAt,
         samplingDue,
         skipClientQuota: true,
+        deferVerification: !isPrefetch && Boolean(storedEntry),
       });
     }
     if (diagnostics.length > 0) {
@@ -617,6 +619,14 @@ export async function POST(req: NextRequest) {
       }),
     );
     console.info('[EBI CaseGen][served]', JSON.stringify(serverMeta));
+
+    if (verificationSource === 'pending' && !isPrefetch && storedEntry) {
+      scheduleServedCaseVerification({
+        roomCode,
+        caseId: fullCase.id,
+        requestId,
+      });
+    }
 
     return NextResponse.json({
       ok: true,

@@ -195,6 +195,8 @@ export type VerificationSource =
   | 'cache_recheck'
   | 'cache_recheck_rejected'
   | 'not_due'
+  /** القضية اتسلّمت قبل ما المراجع يشتغل — التحقق جارٍ بعد الرد */
+  | 'pending'
   /** legacy — never emitted */
   | 'quota_fallback'
   | 'verifier_unavailable'
