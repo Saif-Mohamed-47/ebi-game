@@ -27,6 +27,7 @@ import {
   createInitialInvestigationProgress,
   getCurrentTurnPlayer,
   getInterrogationBudgetStatus,
+  getPlayerFacingProgress,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
   type AutoSkipAnnouncement,
@@ -597,8 +598,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-amber-300">
                   <span>
-                    الجولة {interrogation?.roundNumber ?? 1} • سؤال #
-                    {(interrogation?.turnIndex ?? 0) + 1}
+                    {(() => {
+                      const progress = getPlayerFacingProgress(room);
+                      return `سؤال ${progress.questionNumber} من ${progress.budget}`;
+                    })()}
                   </span>
                   <span className="rounded-full border border-amber-500/35 bg-slate-950 px-2 py-0.5 text-[10px] text-amber-200">
                     الأسئلة المتبقية {budgetStatus.remaining}/{budgetStatus.budget}

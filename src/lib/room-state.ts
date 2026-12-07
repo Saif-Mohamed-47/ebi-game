@@ -477,6 +477,27 @@ export function getInterrogationBudgetStatus(room: RoomState): {
   };
 }
 
+/**
+ * Player-facing question counter derived strictly from real questions asked vs budget
+ * (never from internal `turnIndex` / `roundNumber` which advance on skips).
+ */
+export function getPlayerFacingProgress(room: RoomState): {
+  asked: number;
+  questionNumber: number;
+  budget: number;
+  remaining: number;
+  canAskMore: boolean;
+} {
+  const s = getInterrogationBudgetStatus(room);
+  return {
+    asked: s.used,
+    questionNumber: s.used >= s.budget ? s.budget : s.used + 1,
+    budget: s.budget,
+    remaining: s.remaining,
+    canAskMore: s.canAskMore,
+  };
+}
+
 export function getMaxForensicRequests(suspectCount: number): number {
   return suspectCount >= 7 ? 3 : 2;
 }
