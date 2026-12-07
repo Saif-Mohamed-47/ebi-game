@@ -151,9 +151,13 @@ function CaseGenTelemetryBadge({
 
   const label = SERVED_FROM_LABELS[effectiveServedFrom] ?? effectiveServedFrom;
   const vSource =
-    effectiveMeta?.verificationSource ?? caseSummary?.verificationSource ?? 'not_due';
+    caseSummary?.verificationSource ??
+    effectiveMeta?.verificationSource ??
+    'not_due';
+  const recheckTrigger =
+    caseSummary?.recheckTrigger ?? effectiveMeta?.recheckTrigger;
   const verifyMs =
-    effectiveMeta?.serverTimings.verificationMs ?? caseSummary?.verifyMs ?? 0;
+    caseSummary?.verifyMs ?? effectiveMeta?.serverTimings.verificationMs ?? 0;
   const guard =
     effectiveMeta?.crossRoomGuard ?? caseSummary?.crossRoomGuard ?? 'ok';
   const excluded =
@@ -173,6 +177,7 @@ function CaseGenTelemetryBadge({
   return (
     <span
       data-testid="casegen-served-from"
+      data-recheck-trigger={recheckTrigger}
       title={tooltip}
       className="rounded-full border border-slate-700 bg-slate-900/90 px-2.5 py-1 text-[10px] font-bold text-slate-300"
     >

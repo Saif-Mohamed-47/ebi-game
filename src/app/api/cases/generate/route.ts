@@ -266,6 +266,7 @@ export async function POST(req: NextRequest) {
           caseId: active.id,
           status: recheck.status,
           verificationSource: recheck.verificationSource,
+          recheckTrigger: 'host' as const,
           verifiedByAi: recheck.verifiedByAi,
           verifyMs: recheck.verifyMs,
           ...(recheck.reasonCode
