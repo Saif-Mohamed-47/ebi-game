@@ -45,7 +45,7 @@ import {
   createMissingSessionSecretResponse,
   parseJsonBodySafe,
 } from '@/lib/security/http';
-import { USER_MESSAGES } from '@/lib/errors/user-messages';
+import { USER_MESSAGES, type UserMessageKey } from '@/lib/errors/user-messages';
 import { StoreWriteError } from '@/lib/security/room-store';
 import {
   checkApiRateLimit,
@@ -253,6 +253,14 @@ export async function POST(req: NextRequest) {
           );
         });
       }
+      const recheckMessageKey: UserMessageKey =
+        recheck.reasonCode === 'rate_limited'
+          ? 'rate_limited'
+          : recheck.reasonCode === 'rejected'
+            ? 'verifier_rejected'
+            : recheck.reasonCode === 'provider_unavailable'
+              ? 'provider_unavailable'
+              : 'verifier_unavailable';
       return NextResponse.json({
         ok: true,
         requestId,
@@ -262,7 +270,12 @@ export async function POST(req: NextRequest) {
           verificationSource: recheck.verificationSource,
           verifiedByAi: recheck.verifiedByAi,
           verifyMs: recheck.verifyMs,
-          ...(recheck.reason ? { reason: recheck.reason } : {}),
+          ...(recheck.reasonCode
+            ? {
+                reasonCode: recheck.reasonCode,
+                message: USER_MESSAGES[recheckMessageKey],
+              }
+            : {}),
         },
       });
     }

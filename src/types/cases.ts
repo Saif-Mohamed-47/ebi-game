@@ -204,6 +204,12 @@ export type VerificationSource =
   | 'verifier_rejected'
   | 'already_verified';
 
+export type RecheckReasonCode =
+  | 'provider_unavailable'
+  | 'rate_limited'
+  | 'rejected'
+  | 'unavailable';
+
 export type CaseProvenance = 'ai' | 'fallback' | 'historical';
 
 export interface CaseServerTimings {

@@ -62,6 +62,7 @@ import type {
   CaseSuspect,
   GeneratedCase,
   HistoricalCaseRecord,
+  RecheckReasonCode,
   VerificationSource,
 } from '@/types/cases';
 import type { CaseCategory, EgyptianSetting } from '@/types/game';
@@ -1908,6 +1909,30 @@ export async function generateOrLoadCase(
   return fallback;
 }
 
+export function classifyVerifierFailure(err: unknown): RecheckReasonCode {
+  const statusCode =
+    typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+      ? (err as { statusCode: number }).statusCode
+      : undefined;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (statusCode === 429 || /\b429\b|rate[\s_-]?limit|quota/i.test(msg)) {
+    return 'rate_limited';
+  }
+  if (/timed out|timeout|aborted|deadline/i.test(msg)) {
+    return 'unavailable';
+  }
+  if (
+    (statusCode !== undefined && (statusCode >= 500 || statusCode === 404)) ||
+    /HTTP \d{3}/i.test(msg) ||
+    /fetch|network|ENOTFOUND|ECONN|unavailable|LlmModelUnavailableError/i.test(
+      msg,
+    )
+  ) {
+    return 'provider_unavailable';
+  }
+  return 'unavailable';
+}
+
 /**
  * Host-triggered deterministic AI recheck for an already-served unverified AI case.
  * Never mutates `id`, `solution`, `suspects`, or `clues` — only updates verification metadata when accepted.
@@ -1923,7 +1948,7 @@ export async function recheckServedCase(params: {
   verificationSource: VerificationSource;
   verifiedByAi: boolean;
   verifyMs: number;
-  reason?: string;
+  reasonCode?: RecheckReasonCode;
 }> {
   const suspectCount = clampSuspectCount(
     params.suspectCount ?? params.caseData.suspects.length,
@@ -1953,7 +1978,10 @@ export async function recheckServedCase(params: {
       verificationSource,
       verifiedByAi: params.caseData.generationMeta.verifiedByAi === true,
       verifyMs: 0,
-      reason: decision.reason,
+      reasonCode:
+        decision.reason === 'no_verifier'
+          ? 'provider_unavailable'
+          : 'unavailable',
     };
   }
 
@@ -2003,17 +2031,28 @@ export async function recheckServedCase(params: {
       verificationSource: 'cache_recheck_rejected',
       verifiedByAi: false,
       verifyMs: verificationMs,
-      reason: acceptance.hardFailures[0] ?? 'rejected',
+      reasonCode: 'rejected',
     };
   } catch (err) {
     const verificationMs = Math.max(1, Date.now() - verStart);
+    const reasonCode = classifyVerifierFailure(err);
+    const statusCode = (err as { statusCode?: unknown })?.statusCode ?? '-';
+    const provider = (err as { provider?: unknown })?.provider ?? 'unknown';
+    const model = (err as { model?: unknown })?.model ?? 'unknown';
+    console.warn(
+      '[EBI Recheck] provider failure provider=%s model=%s status=%s kind=%s',
+      provider,
+      model,
+      statusCode,
+      reasonCode,
+    );
     return {
       status: 'rejected',
       caseData: params.caseData,
       verificationSource: 'cache_recheck_rejected',
       verifiedByAi: false,
       verifyMs: verificationMs,
-      reason: err instanceof Error ? err.message : 'verifier_error',
+      reasonCode,
     };
   }
 }

@@ -9,6 +9,12 @@ export const USER_MESSAGES = {
     'تم تجاوز حد طلبات التوليد من الشبكة الحالية مؤقتاً. القضية الحالية احتياطية — استنى شوية وجرب تاني.',
   client_window_exhausted:
     'تم تجاوز حد طلبات التوليد الذكي على الجهاز مؤقتاً. القضية الحالية احتياطية — استنى شوية وجرب تاني.',
+  provider_unavailable:
+    'خدمة المراجعة مش متاحة دلوقتي — جرّب تاني بعد شوية.',
+  rate_limited:
+    'فيه ضغط على خدمة المراجعة دلوقتي — استنى شوية وجرب تاني.',
+  verifier_rejected: 'المراجع ما أكدش تناسق القضية دي.',
+  verifier_unavailable: 'المراجعة ماقدرتش تكمل دلوقتي.',
 } as const;
 
 export type UserMessageKey = keyof typeof USER_MESSAGES;
