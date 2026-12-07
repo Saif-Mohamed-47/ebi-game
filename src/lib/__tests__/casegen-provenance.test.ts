@@ -99,7 +99,7 @@ describe('F8 Batch 1: split case provenance, verification and capacity', () => {
         ...stored!,
         room: {
           ...stored!.room,
-          caseGenWindow: { count: 6, startedAt: now },
+          caseGenWindow: { count: 15, startedAt: now },
         },
         lastTouched: now,
       },
@@ -188,7 +188,7 @@ describe('F8 Batch 1: split case provenance, verification and capacity', () => {
         ...stored!,
         room: {
           ...stored!.room,
-          caseGenWindow: { count: 6, startedAt: now },
+          caseGenWindow: { count: 15, startedAt: now },
         },
         lastTouched: now,
       },

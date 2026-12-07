@@ -186,7 +186,7 @@ describe('/api/cases/generate HTTP error contract', () => {
         ...stored!,
         room: {
           ...stored!.room,
-          caseGenWindow: { count: 6, startedAt: now },
+          caseGenWindow: { count: 15, startedAt: now },
         },
         lastTouched: now,
       },

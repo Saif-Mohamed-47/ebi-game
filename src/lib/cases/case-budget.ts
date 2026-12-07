@@ -12,7 +12,7 @@ export interface CaseGenBudget {
 
 const MIN_VERIFIER_MS = 4_000;
 export const ROOM_AI_WINDOW_MS = 10 * 60 * 1000;
-export const ROOM_AI_MAX_PER_WINDOW = 6;
+export const ROOM_AI_MAX_PER_WINDOW = 15;
 
 export interface RoomAiWindow {
   startedAt: number;
@@ -20,7 +20,7 @@ export interface RoomAiWindow {
 }
 
 /**
- * Pure per-room AI generation budget check (6 AI generations per 10 minutes).
+ * Pure per-room AI generation budget check (15 AI generations per 10 minutes).
  */
 export function checkAndConsumeRoomAiBudget(
   windowState: RoomAiWindow | null | undefined,

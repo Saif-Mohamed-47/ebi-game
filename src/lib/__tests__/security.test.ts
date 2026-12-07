@@ -934,40 +934,102 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     );
     const hostToken = ((await crRes.json()) as { roomToken: string }).roomToken;
 
-    // Consume all 15 AI cases_generate requests from one IP
-    for (let i = 0; i < 15; i += 1) {
-      const r = await generateCaseRoute(
-        makeJsonReq(
-          'http://localhost/api/cases/generate',
-          {
-            roomCode: code,
-            roomToken: hostToken,
-            seed: `RL-AI-${i}`,
-            category: 'fictional',
-            egyptianSetting: 'ahwa',
-            suspectCount: 4,
-            forceFallback: false,
-          },
-          { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostToken },
-        ),
-      );
-      expect(r.status).toBe(200);
-    }
-
-    // 16th AI request automatically falls back to offline_fallback with 200 and a clear Arabic notice
-    const limitedRes = await generateCaseRoute(
+    // (a) Room AI budget: 15 allowed per 10m; 16th falls back with room_budget_exhausted
+    const now = Date.now();
+    const { getStoredRoom, setStoredRoom } = await import('@/lib/security/room-store');
+    const storedRoom = await getStoredRoom(code, now);
+    await setStoredRoom(
+      code,
+      {
+        ...storedRoom!,
+        room: { ...storedRoom!.room, caseGenWindow: { count: 15, startedAt: now } },
+        lastTouched: now,
+      },
+      now,
+    );
+    const roomLimitedRes = await generateCaseRoute(
       makeJsonReq(
         'http://localhost/api/cases/generate',
         {
           roomCode: code,
           roomToken: hostToken,
-          seed: 'RL-AI-16',
+          seed: 'RL-ROOM-16',
           category: 'fictional',
           egyptianSetting: 'ahwa',
           suspectCount: 4,
           forceFallback: false,
         },
         { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostToken },
+      ),
+    );
+    expect(roomLimitedRes.status).toBe(200);
+    const roomLimitedJson = (await roomLimitedRes.json()) as {
+      ok?: boolean;
+      caseData?: {
+        generationMeta?: {
+          mode?: string;
+          fallbackReason?: string;
+          caseGen?: { capacityReason?: string };
+        };
+      };
+    };
+    expect(roomLimitedJson.ok).toBe(true);
+    expect(roomLimitedJson.caseData?.generationMeta?.mode).toBe('fallback');
+    expect(roomLimitedJson.caseData?.generationMeta?.caseGen?.capacityReason).toBe(
+      'room_budget_exhausted',
+    );
+    expect(roomLimitedJson.caseData?.generationMeta?.fallbackReason).toBeTruthy();
+
+    // (b) IP abuse window: 60 requests/hour across rooms allowed; 61st gets ip_window_exhausted
+    const codeB = 'RLBBBB';
+    const hostRoomB = createInitialRoomState({
+      code: codeB,
+      mode: 'online',
+      hostPlayer: { id: 'host-rl-b', name: 'ندى', avatar: DEFAULT_AVATAR_CONFIG },
+      now: 1000,
+    });
+    const crResB = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'create',
+        code: codeB,
+        room: hostRoomB,
+      }),
+    );
+    const hostTokenB = ((await crResB.json()) as { roomToken: string }).roomToken;
+
+    // 1 request already made above from 203.0.113.88 -> make 59 more to reach 60
+    for (let i = 0; i < 59; i += 1) {
+      const r = await generateCaseRoute(
+        makeJsonReq(
+          'http://localhost/api/cases/generate',
+          {
+            roomCode: codeB,
+            roomToken: hostTokenB,
+            seed: `RL-IP-${i}`,
+            category: 'fictional',
+            egyptianSetting: 'ahwa',
+            suspectCount: 4,
+            forceFallback: false,
+          },
+          { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostTokenB },
+        ),
+      );
+      expect(r.status).toBe(200);
+    }
+
+    const limitedRes = await generateCaseRoute(
+      makeJsonReq(
+        'http://localhost/api/cases/generate',
+        {
+          roomCode: codeB,
+          roomToken: hostTokenB,
+          seed: 'RL-IP-61',
+          category: 'fictional',
+          egyptianSetting: 'ahwa',
+          suspectCount: 4,
+          forceFallback: false,
+        },
+        { 'x-forwarded-for': '203.0.113.88', 'x-ebi-room-token': hostTokenB },
       ),
     );
     expect(limitedRes.status).toBe(200);
@@ -977,11 +1039,15 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
         generationMeta?: {
           mode?: string;
           fallbackReason?: string;
+          caseGen?: { capacityReason?: string };
         };
       };
     };
     expect(limitedJson.ok).toBe(true);
     expect(limitedJson.caseData?.generationMeta?.mode).toBe('fallback');
+    expect(limitedJson.caseData?.generationMeta?.caseGen?.capacityReason).toBe(
+      'ip_window_exhausted',
+    );
     expect(limitedJson.caseData?.generationMeta?.fallbackReason).toBeTruthy();
 
     // Offline fallback (forceFallback: true) and real_old MUST STILL SUCCEED with 200

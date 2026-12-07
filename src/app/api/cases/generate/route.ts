@@ -280,15 +280,15 @@ export async function POST(req: NextRequest) {
     const isPrefetch = body.prefetch === true;
     const isOfflineOrArchive = Boolean(body.forceFallback) || category === 'real_old';
     let quotaExceededFallbackReason: string | undefined;
-    let quotaReasonCode: 'client_window_exhausted' | 'room_budget_exhausted' | undefined;
+    let quotaReasonCode: 'ip_window_exhausted' | 'room_budget_exhausted' | undefined;
     if (!isOfflineOrArchive) {
-      const rateLimit = checkApiRateLimit('cases_generate', clientKey, {
-        maxRequests: 15,
-        windowMs: 10 * 60 * 1000,
+      const rateLimit = checkApiRateLimit('cases_generate_ip', clientKey, {
+        maxRequests: 60,
+        windowMs: 60 * 60 * 1000,
       });
       if (!rateLimit.allowed) {
-        quotaReasonCode = 'client_window_exhausted';
-        quotaExceededFallbackReason = USER_MESSAGES.client_window_exhausted;
+        quotaReasonCode = 'ip_window_exhausted';
+        quotaExceededFallbackReason = USER_MESSAGES.ip_window_exhausted;
       }
     }
 
@@ -327,7 +327,7 @@ export async function POST(req: NextRequest) {
       hasStoredRoom: Boolean(storedEntry),
     });
 
-    if (!isOfflineOrArchive && !quotaReasonCode && storedEntry) {
+    if (!isOfflineOrArchive && storedEntry) {
       const roomCheck = checkAndConsumeRoomAiBudget(
         storedEntry.room.caseGenWindow,
         routeStartedAt,
@@ -385,6 +385,7 @@ export async function POST(req: NextRequest) {
         telemetry,
         deadlineAt: requestDeadlineAt,
         samplingDue,
+        skipClientQuota: true,
       });
     }
     if (diagnostics.length > 0) {

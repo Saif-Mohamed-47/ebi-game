@@ -16,6 +16,7 @@ import {
   Video,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { CapacityNotice } from '@/components/case/CapacityNotice';
 import type { CaseGenSummary, CaseServerMeta } from '@/types/cases';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { ForensicPanel } from '@/components/investigation/ForensicPanel';
@@ -596,6 +597,10 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           الوضع المبسط (بدون ذكاء اصطناعي): الردود هنا مبرمجة حسب نوع سؤالك (المكان، الدافع، الشك، أو الأدلة).
         </div>
       )}
+      <CapacityNotice
+        reason={caseData.generationMeta.caseGen?.capacityReason}
+        fallbackText={caseData.generationMeta.fallbackReason}
+      />
 
       {/* Turn Spotlight & Room Navigation Bar */}
       <section className="ebi-card rounded-3xl border border-amber-500/30 p-4">

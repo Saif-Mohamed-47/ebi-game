@@ -179,7 +179,9 @@ export type CaseServedFrom =
   | 'fallback';
 
 export type FallbackReasonCode =
+  /** legacy — never emitted */
   | 'client_window_exhausted'
+  | 'ip_window_exhausted'
   | 'room_budget_exhausted'
   | 'provider_error'
   | 'deadline'

@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { CapacityNotice } from '@/components/case/CapacityNotice';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
 import { formatArabicPoints } from '@/lib/format-arabic';
@@ -131,6 +132,10 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
 
   return (
     <div className="space-y-6">
+      <CapacityNotice
+        reason={caseData.generationMeta.caseGen?.capacityReason}
+        fallbackText={caseData.generationMeta.fallbackReason}
+      />
       {/* Discussion Timer & Status Header */}
       <section className="rounded-3xl border border-amber-500/30 bg-gradient-to-br from-slate-900/95 via-[#0f1628] to-slate-950 p-5 shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-4">

@@ -49,7 +49,7 @@ describe('F4 Batch 2: casegen fallback reasons & warm pool', () => {
     );
     const { roomToken } = (await cr.json()) as { roomToken: string };
 
-    // Simulate 6 AI generations already consumed in this room within the 10m window
+    // Simulate 15 AI generations already consumed in this room within the 10m window
     const stored = await getStoredRoom(code, now);
     expect(stored).not.toBeNull();
     await setStoredRoom(
@@ -58,7 +58,7 @@ describe('F4 Batch 2: casegen fallback reasons & warm pool', () => {
         ...stored!,
         room: {
           ...stored!.room,
-          caseGenWindow: { startedAt: now, count: 6 },
+          caseGenWindow: { startedAt: now, count: 15 },
         },
       },
       now,
@@ -227,7 +227,7 @@ describe('F4 Batch 2: casegen fallback reasons & warm pool', () => {
         ...stored!,
         room: {
           ...stored!.room,
-          caseGenWindow: { startedAt: now, count: 6 },
+          caseGenWindow: { startedAt: now, count: 15 },
         },
       },
       now,

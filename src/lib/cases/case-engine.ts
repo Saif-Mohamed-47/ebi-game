@@ -970,6 +970,8 @@ export interface GenerateCaseParams {
   deadlineAt?: number;
   /** Periodic sampling flag: forces AI verifier even when structural gate has 0 soft warnings. */
   samplingDue?: boolean;
+  /** Skip legacy 8/window checkAndConsumeAiQuota when caller (route) enforces room/IP limits. */
+  skipClientQuota?: boolean;
 }
 
 /**
@@ -1164,7 +1166,9 @@ export async function generateOrLoadCase(
       return adapted;
     }
 
-    const quota = checkAndConsumeAiQuota(params.clientKey ?? 'global');
+    const quota = params.skipClientQuota
+    ? { allowed: true, reason: '', remainingInWindow: Infinity }
+    : checkAndConsumeAiQuota(params.clientKey ?? 'global');
     if (!quota.allowed) {
       const adapted = adaptHistoricalCaseOffline({
         record: chosenRecord,
@@ -1332,7 +1336,9 @@ export async function generateOrLoadCase(
     return fb;
   }
 
-  const quota = checkAndConsumeAiQuota(params.clientKey ?? 'global');
+  const quota = params.skipClientQuota
+    ? { allowed: true, reason: '', remainingInWindow: Infinity }
+    : checkAndConsumeAiQuota(params.clientKey ?? 'global');
   if (!quota.allowed) {
     const warm = takeFromWarmPool({
       category: params.category,

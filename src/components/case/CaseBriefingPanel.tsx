@@ -22,8 +22,8 @@ import {
   Users,
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
+import { CapacityNotice } from '@/components/case/CapacityNotice';
 import { deriveCaseStatusLabel } from '@/lib/cases/case-shape';
-import { USER_MESSAGES } from '@/lib/errors/user-messages';
 import type { CaseServerMeta, ClientCaseData } from '@/types/cases';
 import type { Player, RoomMode } from '@/types/game';
 
@@ -219,54 +219,27 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
             </div>
           )}
 
-          {(() => {
-            const capacityReason = caseData.generationMeta.caseGen?.capacityReason;
-            const capacityMessage =
-              capacityReason === 'room_budget_exhausted' ||
-              capacityReason === 'client_window_exhausted'
-                ? USER_MESSAGES[capacityReason]
-                : undefined;
-            const bannerBody =
-              capacityMessage ??
-              (modeBadge.kind === 'unverified_ai' && modeBadge.reasonAr
+          <CapacityNotice
+            reason={caseData.generationMeta.caseGen?.capacityReason}
+            fallbackText={
+              modeBadge.kind === 'unverified_ai' && modeBadge.reasonAr
                 ? modeBadge.reasonAr
-                : caseData.generationMeta.fallbackReason);
-            if (!bannerBody) return null;
-            return (
-              <div
-                data-testid="capacity-notice"
-                data-capacity-reason={capacityReason ?? ''}
-                className="mb-4 flex items-start gap-2.5 rounded-2xl border-2 border-amber-500/50 bg-amber-950/50 px-4 py-3 text-xs font-bold text-amber-100 shadow-lg"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                <div className="space-y-1.5 flex-1">
-                  <div className="text-amber-300">
-                    {caseData.generationMeta.mode === 'fallback'
-                      ? 'تم التحويل للوضع الاحتياطي (بدون الذكاء الاصطناعي)'
-                      : 'تنبيه حول توليد القضية'}
-                  </div>
-                  <p className="font-semibold text-amber-100/90">
-                    {bannerBody}
-                  </p>
-                  {isHost &&
-                    (caseData.generationMeta.mode === 'fallback' ||
-                      modeBadge.kind === 'unverified_ai') && (
-                    <button
-                      type="button"
-                      disabled={isRegenerating}
-                      onClick={onRegenerateNewSeed}
-                      className="mt-1 inline-flex items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/20 px-3 py-1 text-[11px] font-black text-amber-200 hover:bg-amber-500/30 disabled:opacity-50"
-                    >
-                      <RefreshCw
-                        className={`h-3 w-3 ${isRegenerating ? 'animate-spin' : ''}`}
-                      />
-                      <span>جرّب توليد تاني</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
+                : caseData.generationMeta.fallbackReason
+            }
+            titleAr={
+              caseData.generationMeta.mode === 'fallback'
+                ? 'تم التحويل للوضع الاحتياطي (بدون الذكاء الاصطناعي)'
+                : 'تنبيه حول توليد القضية'
+            }
+            isHost={isHost}
+            isRegenerating={isRegenerating}
+            onRegenerate={
+              caseData.generationMeta.mode === 'fallback' ||
+              modeBadge.kind === 'unverified_ai'
+                ? onRegenerateNewSeed
+                : undefined
+            }
+          />
 
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-amber-400">
