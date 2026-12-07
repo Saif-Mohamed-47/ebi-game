@@ -12,6 +12,7 @@ import {
 import { validateCaseForensic } from '@/lib/cases/case-validator';
 import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { USER_MESSAGES } from '@/lib/errors/user-messages';
 import {
   MAX_ROOM_PLAYERS,
   alignTurnIndexToPlayer,
@@ -490,7 +491,7 @@ export async function GET(req: NextRequest) {
         roomError(
           503,
           'store_write_failed',
-          'تعذر حفظ حالة الغرفة على السيرفر — جاري إعادة المحاولة.',
+          USER_MESSAGES.store_write_failed,
           requestId,
           true,
         ),
@@ -528,6 +529,7 @@ interface RoomsPostBody {
   code?: string;
   room?: RoomState;
   roomToken?: string;
+  clientMutationId?: string;
   expectedTurnIndex?: number;
   expectedQuestionsUsed?: number;
   clientRoom?: RoomState;
@@ -598,7 +600,7 @@ export async function POST(req: NextRequest) {
         roomError(
           503,
           'store_write_failed',
-          'تعذر حفظ حالة الغرفة على السيرفر — جاري إعادة المحاولة.',
+          USER_MESSAGES.store_write_failed,
           requestId,
           true,
         ),
@@ -665,6 +667,33 @@ async function handlePostRooms(
 
   const existingEntry = await getStoredRoom(code, now);
   const existing = existingEntry?.room ?? null;
+
+  const clientMutationId =
+    typeof body.clientMutationId === 'string' &&
+    body.clientMutationId.trim().length > 0
+      ? body.clientMutationId.trim().slice(0, 128)
+      : undefined;
+
+  if (
+    clientMutationId &&
+    existingEntry &&
+    existing &&
+    body.action !== 'session' &&
+    body.action !== 'create' &&
+    existingEntry.recentMutationIds?.includes(clientMutationId) &&
+    now - existingEntry.lastTouched < 60_000 &&
+    verifyRoomSessionToken(presentedToken, code, now)
+  ) {
+    return NextResponse.json({
+      ok: true,
+      room: scrubRoomActiveCaseIfNeeded(existing, existingEntry.votingClosed),
+      serverNow: now,
+      stateRev: buildRoomStateRev(existing),
+      deduplicated: true,
+    });
+  }
+
+  const res = await (async (): Promise<NextResponse> => {
 
   // 0) SESSION: authoritative token-based role check (never trusts room.hostId === playerId)
   if (body.action === 'session') {
@@ -3249,4 +3278,29 @@ async function handlePostRooms(
     { ok: false, error: 'طلب غير صالح أو بيانات ناقصة.' },
     { status: 400 },
   );
+  })();
+
+  if (
+    clientMutationId &&
+    res.status === 200 &&
+    body.action !== 'session' &&
+    body.action !== 'create'
+  ) {
+    await withRoomLock(code, async () => {
+      const latest = await getStoredRoom(code, now);
+      if (!latest) return;
+      const prevIds = latest.recentMutationIds ?? [];
+      if (prevIds.includes(clientMutationId)) return;
+      await setStoredRoom(
+        code,
+        {
+          ...latest,
+          recentMutationIds: [...prevIds, clientMutationId].slice(-20),
+        },
+        now,
+      );
+    });
+  }
+
+  return res;
 }

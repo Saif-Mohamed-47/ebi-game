@@ -24,6 +24,7 @@ export interface StoredRoomEntry {
   votingStartedAt: number | null;
   votingClosed: boolean;
   duelPrivate?: DuelPrivateState;
+  recentMutationIds?: string[];
 }
 
 export type RoomStoreDriver = 'upstash_redis' | 'supabase_db' | 'memory';

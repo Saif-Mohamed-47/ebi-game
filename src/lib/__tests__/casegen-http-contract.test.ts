@@ -154,4 +154,59 @@ describe('/api/cases/generate HTTP error contract', () => {
     expect(serialized).not.toContain('"provider"');
     expect(serialized).not.toContain('"model"');
   });
+
+  it('F8 Batch 4: room budget exhaustion reports capacityReason=room_budget_exhausted and never emits quota_fallback', async () => {
+    const { POST: roomsPost } = await import('@/app/api/rooms/route');
+    const { DEFAULT_AVATAR_CONFIG, generatePlayerUuid } = await import('@/lib/avatar');
+    const { createInitialRoomState } = await import('@/lib/room-state');
+    const { getStoredRoom, setStoredRoom } = await import('@/lib/security/room-store');
+
+    const code = 'CAPAAA';
+    const hostId = generatePlayerUuid();
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: { id: hostId, name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+    });
+    const cr = await roomsPost(
+      new NextRequest('http://localhost/api/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create', code, room: hostRoom }),
+      }),
+    );
+    expect(cr.status).toBe(200);
+    const { roomToken } = (await cr.json()) as { roomToken: string };
+
+    const now = Date.now();
+    const stored = await getStoredRoom(code, now);
+    await setStoredRoom(
+      code,
+      {
+        ...stored!,
+        room: {
+          ...stored!.room,
+          caseGenWindow: { count: 6, startedAt: now },
+        },
+        lastTouched: now,
+      },
+      now,
+    );
+
+    const res = await generateRoute(
+      makeGenReq({ roomCode: code, roomToken, seed: 'CAP-TEST' }),
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      caseData?: {
+        generationMeta?: {
+          caseGen?: { capacityReason?: string; verificationSource?: string };
+        };
+      };
+    };
+    expect(json.caseData?.generationMeta?.caseGen?.capacityReason).toBe(
+      'room_budget_exhausted',
+    );
+    expect(JSON.stringify(json)).not.toContain('quota_fallback');
+  });
 });

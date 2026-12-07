@@ -53,6 +53,7 @@ import {
   CASE_CATEGORY_OPTIONS,
   EGYPTIAN_SETTING_OPTIONS,
 } from '@/lib/game-options';
+import { USER_MESSAGES } from '@/lib/errors/user-messages';
 import {
   mergeRevealIntoCase,
   sanitizeCaseForClient,
@@ -505,7 +506,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       syncServerClock(res.serverNow);
 
       if (!res.ok || !res.room) {
-        const errMsg = res.errorMessage || 'تعذر تنفيذ الإجراء على السيرفر.';
+        const errMsg =
+          res.code === 'store_write_failed'
+            ? USER_MESSAGES.store_write_retry_failed
+            : res.errorMessage || 'تعذر تنفيذ الإجراء على السيرفر.';
         setMutationNotice({ code: res.code, message: errMsg });
         throw Object.assign(new Error(errMsg), { code: res.code });
       }
@@ -2077,7 +2081,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         } | null;
 
         if (!res.ok || !payload?.ok || !payload.caseData || !payload.caseSeal) {
-          if ([502, 503, 504].includes(res.status) || !payload) {
+          if (payload?.code === 'store_write_failed') {
+            throw Object.assign(
+              new Error(USER_MESSAGES.store_write_retry_failed),
+              { code: 'store_write_failed', requestId: payload.requestId },
+            );
+          }
+          if ([502, 503, 504].includes(res.status) && !payload?.code) {
             throw Object.assign(
               new Error(
                 'توليد القضية خد وقت أطول من المسموح على السيرفر. جرّب تاني، أو كمّل بقضية احتياطية.',
@@ -2085,7 +2095,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               { code: `http_${res.status || 500}` },
             );
           }
-          if (payload.code) {
+          if (payload?.code) {
             console.warn('[EBI cases/generate] failed:', {
               code: payload.code,
               requestId: payload.requestId,
@@ -2097,7 +2107,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           }
           throw Object.assign(
             new Error(
-              payload.error || 'تعذر تجهيز القضية حالياً (code: unknown).',
+              payload?.error || 'تعذر تجهيز القضية حالياً (code: unknown).',
             ),
             { code: 'unknown' },
           );
@@ -3441,11 +3451,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       {mutationNotice && (
         <div
           role="alert"
-          data-testid="mutation-error-banner"
+          data-testid="store-write-error-banner"
+          data-error-code={mutationNotice.code}
           className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-red-500/40 bg-red-950/60 px-4 py-2.5 text-xs font-bold text-red-200"
         >
           <span>
-            {mutationNotice.message} ({mutationNotice.code})
+            {mutationNotice.code === 'store_write_failed'
+              ? USER_MESSAGES.store_write_retry_failed
+              : `${mutationNotice.message} (${mutationNotice.code})`}
           </span>
           <button
             type="button"

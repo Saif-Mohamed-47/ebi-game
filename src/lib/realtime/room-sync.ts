@@ -1,3 +1,4 @@
+import { USER_MESSAGES } from '@/lib/errors/user-messages';
 import { buildRoomStateRev, type RoomStateRev } from '@/lib/room-state';
 import type { RoomState } from '@/types/game';
 
@@ -48,16 +49,24 @@ export async function mutateRoomRequest(params: {
 }): Promise<MutateRoomResult> {
   const fetchImpl = params.fetchFn ?? fetch;
   const timeoutMs = params.timeoutMs ?? MUTATE_ROOM_TIMEOUT_MS;
+  const clientMutationId =
+    typeof params.payload?.clientMutationId === 'string' &&
+    params.payload.clientMutationId.trim().length > 0
+      ? params.payload.clientMutationId.trim()
+      : crypto.randomUUID();
   let currentRoom = params.room;
   let attempts = 0;
+  let storeWriteRetried = false;
+  let staleConflictRetried = false;
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     attempts = attempt + 1;
     const rev = currentRoom ? buildRoomStateRev(currentRoom) : undefined;
     const bodyObj: Record<string, unknown> = {
       action: params.action,
       code: params.code,
       roomToken: params.token,
+      clientMutationId,
       ...(rev
         ? {
             expectedTurnIndex: rev.turnIndex,
@@ -112,6 +121,22 @@ export async function mutateRoomRequest(params: {
       : null;
 
     const errCode = json?.code || json?.error || `http_${res.status}`;
+    if (res.status === 503 && json?.code === 'store_write_failed') {
+      if (!storeWriteRetried) {
+        storeWriteRetried = true;
+        await new Promise((r) => setTimeout(r, 1_200));
+        continue;
+      }
+      return {
+        ok: false,
+        status: 503,
+        code: 'store_write_failed',
+        serverNow: json?.serverNow,
+        stateRev: json?.stateRev,
+        errorMessage: USER_MESSAGES.store_write_retry_failed,
+        attempts,
+      };
+    }
     const isStaleConflict =
       res.status === 409 &&
       (errCode === 'stale_room' || errCode === 'turn_changed');
@@ -128,7 +153,8 @@ export async function mutateRoomRequest(params: {
         }
       }
 
-      if (attempt === 0) {
+      if (!staleConflictRetried) {
+        staleConflictRetried = true;
         continue;
       }
 

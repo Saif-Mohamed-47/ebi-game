@@ -44,6 +44,8 @@ import {
   createMissingSessionSecretResponse,
   parseJsonBodySafe,
 } from '@/lib/security/http';
+import { USER_MESSAGES } from '@/lib/errors/user-messages';
+import { StoreWriteError } from '@/lib/security/room-store';
 import {
   checkApiRateLimit,
   getClientIpKey,
@@ -286,8 +288,7 @@ export async function POST(req: NextRequest) {
       });
       if (!rateLimit.allowed) {
         quotaReasonCode = 'client_window_exhausted';
-        quotaExceededFallbackReason =
-          'تم تجاوز حد طلبات توليد القضايا بالذكاء الاصطناعي حالياً — تم التحويل تلقائياً لقضية احتياطية مكتوبة يدوياً.';
+        quotaExceededFallbackReason = USER_MESSAGES.client_window_exhausted;
       }
     }
 
@@ -333,8 +334,7 @@ export async function POST(req: NextRequest) {
       );
       if (!roomCheck.allowed) {
         quotaReasonCode = 'room_budget_exhausted';
-        quotaExceededFallbackReason =
-          'تم استهلاك حد التوليد الذكي لهذه الغرفة (6 قضايا كل 10 دقائق) — تم التحويل تلقائياً.';
+        quotaExceededFallbackReason = USER_MESSAGES.room_budget_exhausted;
       }
     }
 
@@ -636,6 +636,21 @@ export async function POST(req: NextRequest) {
           code: 'config',
           error: baseJson.error ?? 'الخدمة غير متوفرة مؤقتاً.',
           requestId,
+        },
+        { status: 503 },
+      );
+    }
+    if (
+      err instanceof StoreWriteError ||
+      (err as { code?: string })?.code === 'store_write_failed'
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'store_write_failed',
+          error: USER_MESSAGES.store_write_failed,
+          requestId,
+          retryable: true,
         },
         { status: 503 },
       );
