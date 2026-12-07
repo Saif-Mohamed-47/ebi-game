@@ -161,12 +161,14 @@ function CaseGenTelemetryBadge({
   const samplingDue =
     effectiveMeta?.samplingDue ?? caseSummary?.samplingDue ?? false;
   const caseSeq = effectiveMeta?.caseSeq ?? caseSummary?.caseSeq ?? 1;
+  const capacityReason =
+    effectiveMeta?.capacityReason ?? caseSummary?.capacityReason;
 
   const debugExtra =
     (isHost || isDebug) && effectiveMeta
       ? ` | gen=${effectiveMeta.serverTimings.generationMs}ms • queue=${effectiveMeta.serverTimings.queueMs}ms`
       : '';
-  const tooltip = `${effectiveServedFrom} | ${vSource} | verify=${verifyMs}ms | crossRoomGuard=${guard}(${excluded}) | samplingDue=${samplingDue} | caseSeq=${caseSeq}${debugExtra}`;
+  const tooltip = `${effectiveServedFrom} | ${vSource} | verify=${verifyMs}ms | crossRoomGuard=${guard}(${excluded}) | samplingDue=${samplingDue} | caseSeq=${caseSeq} | cap=${capacityReason ?? '-'} | pending=${vSource === 'pending' ? 1 : 0}${debugExtra}`;
 
   return (
     <span
@@ -626,7 +628,13 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                 size={48}
               />
               <div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-amber-300">
+                <div
+                  data-testid="turn-order"
+                  data-turn-order={(room.interrogation?.turnOrder ?? []).join(',')}
+                  data-question-budget={budgetStatus.budget}
+                  data-questions-used={budgetStatus.used}
+                  className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-amber-300"
+                >
                   <span>
                     {(() => {
                       const progress = getPlayerFacingProgress(room);
@@ -643,7 +651,11 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-sm font-black text-white sm:text-base">
+                <div
+                  data-testid="current-turn-player"
+                  data-player-id={displayedTurnPlayer?.id ?? ''}
+                  className="flex flex-wrap items-center gap-2 text-sm font-black text-white sm:text-base"
+                >
                   <span>
                     {isHydrating
                       ? 'بنتأكد من الدور الحالي...'

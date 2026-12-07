@@ -222,7 +222,19 @@ export const DuelRoom: React.FC<DuelRoomProps> = ({
   if (duel?.status === 'finished' && duel.result) {
     const isWinner = duel.result.winnerId === localPlayerId;
     return (
-      <section className="ebi-card space-y-4 rounded-3xl border-2 border-amber-500/40 p-6 text-center">
+      <section
+        data-testid="duel-result"
+        data-winner-id={duel.result.winnerId ?? ''}
+        data-duel-reason={duel.result.reason ?? ''}
+        className="ebi-card space-y-4 rounded-3xl border-2 border-amber-500/40 p-6 text-center"
+      >
+        <span
+          data-testid="duel-status"
+          data-duel-status="finished"
+          className="sr-only"
+        >
+          finished
+        </span>
         <Trophy className="mx-auto h-10 w-10 text-amber-400" />
         <h2 className="text-2xl font-black text-white">
           {duel.result.winnerId === null
@@ -257,19 +269,42 @@ export const DuelRoom: React.FC<DuelRoomProps> = ({
     );
   }
 
+  const effectiveDuelStatus = isCountdown
+    ? 'countdown'
+    : (duel?.status ?? 'none');
+  const duelRole =
+    duel?.playerIds?.[0] === localPlayerId
+      ? 'p1'
+      : duel?.playerIds?.[1] === localPlayerId
+        ? 'p2'
+        : 'spectator';
+
   return (
     <div className="space-y-4">
-      <section className="ebi-card flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-amber-500/35 p-4">
+      <section
+        data-testid="duel-status"
+        data-duel-status={effectiveDuelStatus}
+        className="ebi-card flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-amber-500/35 p-4"
+      >
         <div className="flex items-center gap-2.5">
           <Swords className="h-5 w-5 text-amber-400" />
           <div>
             <div className="text-sm font-black text-white">تحدي 1vs1 المباشر</div>
-            <div className="text-[11px] text-slate-400">
+            <div
+              data-testid="duel-private-role"
+              data-duel-role={duelRole}
+              data-duel-accusations={wrongAccusations}
+              className="text-[11px] text-slate-400"
+            >
               الأسئلة المتبقية: {questionsRemaining}/{view?.questionBudget ?? 12} • اتهامات غلط: {wrongAccusations}/{maxWrong}
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-slate-950 px-3 py-1.5 font-mono text-sm font-black text-amber-300">
+        <div
+          data-testid="duel-countdown"
+          data-countdown-sec={countdownSec}
+          className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-slate-950 px-3 py-1.5 font-mono text-sm font-black text-amber-300"
+        >
           <Clock className="h-4 w-4" />
           <span>
             {isCountdown
