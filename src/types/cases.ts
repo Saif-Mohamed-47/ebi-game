@@ -215,6 +215,9 @@ export interface CaseServerMeta {
   attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
   effectiveSeed?: string;
   rotated?: boolean;
+  recentServeMs?: number;
+  crossRoomExcluded?: number;
+  crossRoomGuard?: 'ok' | 'timeout' | 'disabled';
 }
 
 /** Mutable telemetry sink filled by `generateOrLoadCase` (server only). */
@@ -233,6 +236,9 @@ export interface CaseGenTelemetry {
   attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
   effectiveSeed?: string;
   rotated?: boolean;
+  recentServeMs?: number;
+  crossRoomExcluded?: number;
+  crossRoomGuard?: 'ok' | 'timeout' | 'disabled';
 }
 
 export interface CaseGenerationMeta {

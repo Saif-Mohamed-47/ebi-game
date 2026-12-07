@@ -9,6 +9,10 @@ import {
 } from '@/lib/cases/case-budget';
 import { takeFromWarmPool } from '@/lib/cache/case-cache';
 import {
+  getRecentServedExclusions,
+  recordServedCase,
+} from '@/lib/cache/recent-served';
+import {
   recordCaseGenOutcome,
   resolveCaseGenModeKey,
 } from '@/lib/cases/casegen-tally';
@@ -153,6 +157,11 @@ export async function POST(req: NextRequest) {
 
     const suspectCount = clampSuspectCount(Number(body.suspectCount ?? 5));
     const budget = planCaseGenBudget(suspectCount);
+    const recentStartedAt = Date.now();
+    const recentPromise = getRecentServedExclusions({
+      roomCode,
+      now: routeStartedAt,
+    });
 
     const clientExcluded = Array.isArray(body.excludeCaseIds)
       ? body.excludeCaseIds
@@ -162,7 +171,12 @@ export async function POST(req: NextRequest) {
     const serverUsed = getRoomUsedCaseTemplates(roomCode);
     const storedEntry = await getStoredRoom(roomCode, routeStartedAt);
     const roomLedger: CaseLedger | null = storedEntry?.room.caseLedger ?? null;
-    const { effectiveSeed, rotated } = resolveEffectiveSeed(seed, roomLedger);
+    const recent = await recentPromise;
+    const recentServeMs = Date.now() - recentStartedAt;
+    const { effectiveSeed, rotated } = resolveEffectiveSeed(seed, {
+      caseIds: roomLedger?.caseIds ?? [],
+      seeds: [...(roomLedger?.seeds ?? []), ...recent.seeds],
+    });
     const samplingDue = (roomLedger?.caseIds.length ?? 0) % 3 === 0;
 
     if (!isOfflineOrArchive && !quotaReasonCode && storedEntry) {
@@ -181,6 +195,7 @@ export async function POST(req: NextRequest) {
       ...clientExcluded,
       ...serverUsed,
       ...(roomLedger?.caseIds ?? []),
+      ...recent.ids,
     ]);
     const combinedExcluded = Array.from(excludedSet).slice(-120);
 
@@ -232,6 +247,12 @@ export async function POST(req: NextRequest) {
     const usedTemplateId =
       fullCase.historicalMeta?.sourceCaseId ?? fallbackMatch?.[1] ?? null;
     recordRoomUsedCaseTemplate(roomCode, usedTemplateId);
+    recordServedCase({
+      caseId: fullCase.id,
+      seed: fullCase.seed,
+      roomCode,
+      at: Date.now(),
+    });
 
     const postStartedAt = Date.now();
     if (!isOfflineOrArchive && postStartedAt > requestDeadlineAt) {
@@ -352,6 +373,9 @@ export async function POST(req: NextRequest) {
       ...(telemetry.attemptKinds ? { attemptKinds: telemetry.attemptKinds } : {}),
       effectiveSeed,
       rotated,
+      recentServeMs,
+      crossRoomExcluded: recent.ids.length,
+      crossRoomGuard: recent.guard,
     };
     const lastKind =
       telemetry.attemptKinds && telemetry.attemptKinds.length > 0
