@@ -258,7 +258,7 @@ export async function confirmAndGenerateHint(params: {
   const providersAvailable = hasCustomCaller || getAvailableProviders().length > 0;
 
   let hintText = buildOfflineHintText(caseData, offer.tier);
-  let mode: InterrogationReplyMode = 'offline_scripted';
+  let mode: InterrogationReplyMode = 'scripted';
 
   if (providersAvailable && !params.forceOffline) {
     try {
@@ -274,7 +274,7 @@ export async function confirmAndGenerateHint(params: {
         caseData.solution?.culpritName ?? culpritSuspect?.name ?? '';
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const { data, provider } = await llmCaller<{ hintText?: string }>({
+        const { data } = await llmCaller<{ hintText?: string }>({
           systemPrompt: `أنت ضابط الإشراف في لعبة EBI. المطلوب تكتب تلميحاً ذكياً بالعامية المصرية للاعبين حسب المستوى المطلوب، مع احترام وقائع القضية بدقة. ممنوع ذكر اسم الجاني أبداً، واستخدم العربية والإنجليزية/الأرقام فقط بدون أي حروف صينية أو غريبة. أرجع JSON صافي فقط: {"hintText": "..."}`,
           userPrompt: `القضية: ${caseData.title}
 الحيلة: ${caseData.trickName}
@@ -301,7 +301,7 @@ export async function confirmAndGenerateHint(params: {
 
         if (candidateHint && candidateHint.length >= 6 && !leaksCulpritName) {
           hintText = candidateHint;
-          mode = provider === 'groq' ? 'ai_groq' : 'ai_gemini';
+          mode = 'ai';
           break;
         }
         break;

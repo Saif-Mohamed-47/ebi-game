@@ -82,15 +82,9 @@ function getReplySourceBadge(mode?: InterrogationReplyMode): {
   label: string;
   className: string;
 } {
-  if (mode === 'ai_gemini') {
+  if (mode === 'ai') {
     return {
-      label: 'رد ذكي (Gemini)',
-      className: 'border border-emerald-500/35 bg-emerald-950/90 text-emerald-300',
-    };
-  }
-  if (mode === 'ai_groq') {
-    return {
-      label: 'رد ذكي (Groq)',
+      label: 'رد ذكي',
       className: 'border border-emerald-500/35 bg-emerald-950/90 text-emerald-300',
     };
   }
@@ -471,7 +465,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
               : {}),
             historyForSuspect: historyForSelectedSuspect,
             refusingSuspectIds,
-            forceOffline: caseData.generationMeta.mode === 'offline_fallback',
+            forceOffline: caseData.generationMeta.mode === 'fallback',
           }),
         });
       } finally {
@@ -597,7 +591,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
           </button>
         </div>
       )}
-      {caseData.generationMeta.mode === 'offline_fallback' && (
+      {caseData.generationMeta.mode === 'fallback' && (
         <div className="rounded-2xl border border-amber-500/35 bg-amber-950/30 px-4 py-2.5 text-xs font-bold text-amber-200">
           الوضع المبسط (بدون ذكاء اصطناعي): الردود هنا مبرمجة حسب نوع سؤالك (المكان، الدافع، الشك، أو الأدلة).
         </div>

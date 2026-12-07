@@ -1,6 +1,8 @@
+import { toPublicGenerationMeta } from '@/lib/cases/case-public';
 import type {
   CaseClueReveal,
   CaseForensic,
+  CaseGenerationMeta,
   CaseRevealPayload,
   CaseSuspectReveal,
   ClientCaseData,
@@ -42,7 +44,9 @@ export function toPublicForensic(
  * Strips all solution fields, culprit flags, secrets, flaws, contradictions,
  * clue connections, and historical spoiler links before sending a case to any browser.
  */
-export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
+export function sanitizeCaseForClient(
+  fullCase: GeneratedCase | PublicCaseData,
+): PublicCaseData {
   const suspects: PublicCaseSuspect[] = fullCase.suspects.map((s) => ({
     id: s.id,
     name: s.name,
@@ -76,23 +80,7 @@ export function sanitizeCaseForClient(fullCase: GeneratedCase): PublicCaseData {
     suspects,
     clues,
     discussionPrompts: fullCase.discussionPrompts,
-    generationMeta: {
-      mode: fullCase.generationMeta.mode,
-      verifiedByAi: fullCase.generationMeta.verifiedByAi,
-      verifierConclusion: fullCase.generationMeta.verifiedByAi
-        ? 'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.'
-        : '',
-      attempts: fullCase.generationMeta.attempts,
-      cached: fullCase.generationMeta.cached,
-      fallbackReason: fullCase.generationMeta.fallbackReason,
-      ...(fullCase.generationMeta.failureReason
-        ? { failureReason: fullCase.generationMeta.failureReason }
-        : {}),
-      ...(fullCase.generationMeta.caseGen
-        ? { caseGen: fullCase.generationMeta.caseGen }
-        : {}),
-      generatedAt: fullCase.generationMeta.generatedAt,
-    },
+    generationMeta: toPublicGenerationMeta(fullCase.generationMeta),
   };
 }
 
@@ -180,6 +168,6 @@ export function mergeRevealIntoCase(
     generationMeta: {
       ...publicCase.generationMeta,
       verifierConclusion: reveal.verifierConclusion,
-    },
+    } as unknown as CaseGenerationMeta,
   };
 }

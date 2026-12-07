@@ -144,7 +144,7 @@ describe('F3 Batch 1: reconcileInterrogationRoster & turnOrder/budget invariants
         question: `سؤال ${i + 1}`,
         answer: `جواب ${i + 1}`,
         suspectExpression: 'neutral',
-        mode: 'offline_scripted',
+        mode: 'scripted',
       });
     }
     expect(askedBy).toEqual(['p1', 'p2', 'p3']);

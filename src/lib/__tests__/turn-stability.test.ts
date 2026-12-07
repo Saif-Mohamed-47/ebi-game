@@ -224,7 +224,7 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
     expect(askRes.status).toBe(200);
     const askPayload = (await askRes.json()) as {
       ok: boolean;
-      result: { answer: string; expression: 'neutral'; mode: 'offline_scripted' };
+      result: { answer: string; expression: 'neutral'; mode: 'scripted' };
     };
 
     // B reconnects / calls join while A's question is in flight!
@@ -379,7 +379,7 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
           question: 'سؤالي اتأخر؟',
           answer: 'رد',
           suspectExpression: 'neutral',
-          mode: 'offline_scripted',
+          mode: 'scripted',
         },
       }),
     );
@@ -599,7 +599,7 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
       expect(ask1.status).toBe(200);
       const ask1Json = (await ask1.json()) as {
         authorizedTurnIndex?: number;
-        result: { answer: string; expression: 'neutral'; mode: 'offline_scripted' };
+        result: { answer: string; expression: 'neutral'; mode: 'scripted' };
       };
 
       const rec1 = await roomsRoute(
@@ -641,7 +641,7 @@ describe('Batch 1: Turn stability, presence, solo rule, and turn_changed protect
       expect(ask2.status).toBe(200);
       const ask2Json = (await ask2.json()) as {
         authorizedTurnIndex?: number;
-        result: { answer: string; expression: 'neutral'; mode: 'offline_scripted' };
+        result: { answer: string; expression: 'neutral'; mode: 'scripted' };
       };
       const rec2 = await roomsRoute(
         makeJsonReq('http://localhost/api/rooms', {

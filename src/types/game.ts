@@ -204,10 +204,7 @@ export interface InvestigationProgress {
   theories: PlayerTheory[];
 }
 
-export type InterrogationReplyMode =
-  | 'ai_gemini'
-  | 'ai_groq'
-  | 'offline_scripted';
+export type InterrogationReplyMode = 'ai' | 'scripted';
 
 export interface InterrogationMessage {
   id: string;

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OFFLINE_FALLBACK_CASES, buildFallbackCase } from '@/data/fallback-cases';
+import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
 import { generateOrLoadCase } from '@/lib/cases/case-engine';
 import {
@@ -46,7 +47,7 @@ describe('Phase 3 interrogation turn rotation', () => {
     });
     room = {
       ...room,
-      activeCase: caseData,
+      activeCase: sanitizeCaseForClient(caseData),
       interrogation: createInitialInterrogationState(
         caseData.suspects.map((s) => s.id),
       ),
@@ -66,7 +67,7 @@ describe('Phase 3 interrogation turn rotation', () => {
         question: 'كنت فين وقت قطع النور؟',
         answer: 'كنت واقف قدام المحل.',
         suspectExpression: 'confident',
-        mode: 'offline_scripted',
+        mode: 'scripted',
       },
       1200,
     );
@@ -98,7 +99,7 @@ describe('Phase 3 interrogation turn rotation', () => {
     room = {
       ...room,
       phase: 'interrogation',
-      activeCase: caseData,
+      activeCase: sanitizeCaseForClient(caseData),
       interrogation: createInitialInterrogationState(
         caseData.suspects.map((s) => s.id),
         room.players.map((p) => p.id),
@@ -118,7 +119,7 @@ describe('Phase 3 interrogation turn rotation', () => {
         question: 'كنت فين؟',
         answer: 'في البيت.',
         suspectExpression: 'neutral',
-        mode: 'offline_scripted',
+        mode: 'scripted',
       },
       1300,
     );
@@ -180,7 +181,7 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
           question: 'كنت فين؟',
           answer: culprit.alibi,
           suspectExpression: 'confident',
-          mode: 'offline_scripted',
+          mode: 'scripted',
           createdAt: 1000,
         },
       ],
@@ -257,7 +258,7 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
       llmCaller: mockCaller,
     });
 
-    expect(first.mode).toBe('ai_gemini');
+    expect(first.mode).toBe('ai');
     expect(first.expression).toBe('nervous');
 
     // Exact same question + historyLength should hit cache
@@ -291,14 +292,14 @@ describe('Phase 3 character consistency, truthfulness, and historical lock', () 
           question: 'مين اللي دخل؟',
           answer: first.answer,
           suspectExpression: 'nervous',
-          mode: 'ai_gemini',
+          mode: 'ai',
           createdAt: 1000,
         },
       ],
       llmCaller: mockCaller,
     });
     expect(guarded.answer).not.toContain('أنا الجاني');
-    expect(guarded.mode).toBe('offline_scripted');
+    expect(guarded.mode).toBe('scripted');
   });
 
   it('handles suspect refusal flag and enforces interrogation quota', async () => {

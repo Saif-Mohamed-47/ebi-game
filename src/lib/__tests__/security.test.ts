@@ -349,7 +349,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       llmCaller: mockCaller,
     });
     expect(mockCaller).not.toHaveBeenCalled();
-    expect(blockedDirect.mode).toBe('offline_scripted');
+    expect(blockedDirect.mode).toBe('scripted');
 
     // Even if question looks normal and LLM leaks internal keywords in response, output guard blocks it
     const guardedReply = await interrogateSuspect({
@@ -360,7 +360,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       historyForSuspect: [],
       llmCaller: mockCaller,
     });
-    expect(guardedReply.mode).toBe('offline_scripted');
+    expect(guardedReply.mode).toBe('scripted');
     expect(guardedReply.answer).not.toContain('system prompt');
     expect(guardedReply.answer).not.toContain('isCulprit');
   });
@@ -981,7 +981,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
       };
     };
     expect(limitedJson.ok).toBe(true);
-    expect(limitedJson.caseData?.generationMeta?.mode).toBe('offline_fallback');
+    expect(limitedJson.caseData?.generationMeta?.mode).toBe('fallback');
     expect(limitedJson.caseData?.generationMeta?.fallbackReason).toBeTruthy();
 
     // Offline fallback (forceFallback: true) and real_old MUST STILL SUCCEED with 200
@@ -1574,7 +1574,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
           question: 'سؤال قبل دوري؟',
           answer: 'رد',
           suspectExpression: 'neutral',
-          mode: 'offline_scripted',
+          mode: 'scripted',
         },
       }),
     );
@@ -1593,7 +1593,7 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
           question: 'كنت فين الساعة 9؟',
           answer: 'كنت على القهوة.',
           suspectExpression: 'confident',
-          mode: 'offline_scripted',
+          mode: 'scripted',
         },
       }),
     );

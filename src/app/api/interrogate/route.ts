@@ -32,7 +32,6 @@ import {
   unsealCaseForServer,
   verifyRoomSessionToken,
 } from '@/lib/security/server-vault';
-import type { GeneratedCase } from '@/types/cases';
 import type { InterrogationMessage, RoomState } from '@/types/game';
 
 export const dynamic = 'force-dynamic';
@@ -42,7 +41,7 @@ function scrubRoomForTurnError(room: RoomState): RoomState {
   if (!room.activeCase) return room;
   return {
     ...room,
-    activeCase: sanitizeCaseForClient(room.activeCase as GeneratedCase),
+    activeCase: sanitizeCaseForClient(room.activeCase),
   };
 }
 

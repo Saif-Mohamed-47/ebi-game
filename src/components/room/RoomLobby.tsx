@@ -2082,9 +2082,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
 
         if (typeof window !== 'undefined') {
           try {
-            const safeCachedCase = sanitizeCaseForClient(
-              caseData as GeneratedCase,
-            );
+            const safeCachedCase = sanitizeCaseForClient(caseData);
             window.localStorage.setItem(
               clientCacheKey,
               JSON.stringify({ caseData: safeCachedCase, caseSeal }),
@@ -2813,7 +2811,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       }
       const roomWithSolution: RoomState = {
         ...room,
-        activeCase: revealedCase,
+        activeCase: revealedCase as unknown as ClientCaseData,
         revealToken: closePayload.revealToken,
         voting: room.voting
           ? {
@@ -3661,7 +3659,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       room.activeCase.solution ? (
         <StagedRevealPanel
           room={room}
-          caseData={room.activeCase as GeneratedCase}
+          caseData={room.activeCase as unknown as GeneratedCase}
           isHost={isHost}
           onChangeRevealStep={handleChangeRevealStep}
           onPlayNewCase={handlePlayNewCase}

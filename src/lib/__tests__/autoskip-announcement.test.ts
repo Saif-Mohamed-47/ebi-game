@@ -141,7 +141,7 @@ describe('resolveAutoSkipAnnouncement (room-wide skip banner)', () => {
             question: 'سؤال',
             answer: 'جواب',
             suspectExpression: 'neutral',
-            mode: 'offline_scripted',
+            mode: 'scripted',
             createdAt: 1_005_000,
           },
         ],

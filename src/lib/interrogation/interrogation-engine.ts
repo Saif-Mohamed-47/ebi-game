@@ -312,7 +312,7 @@ export async function interrogateSuspect(
     return {
       answer: `${suspect.name}: المحامي بتاعي نبهني ما أتكلمش في الدور ده، اسألوا حد تاني!`,
       expression: 'confident',
-      mode: 'offline_scripted',
+      mode: 'scripted',
       refused: true,
     };
   }
@@ -328,7 +328,7 @@ export async function interrogateSuspect(
       answer:
         'يا حضرة المحقق أنا هنا في تحقيق جدي، اسألني في القضية وأنا هجاوبك، وسيبك من أي كلام ملوش علاقة بالتحقيق!',
       expression: 'confident',
-      mode: 'offline_scripted',
+      mode: 'scripted',
       refused: false,
     };
   }
@@ -450,8 +450,8 @@ export async function interrogateSuspect(
               expression = 'nervous';
             }
 
-            const mode: InterrogationReplyMode =
-              provider === 'groq' ? 'ai_groq' : 'ai_gemini';
+            const mode: InterrogationReplyMode = 'ai';
+            void provider;
 
             replyCache.set(cacheKey, {
               answer: finalAnswer,
@@ -491,7 +491,7 @@ export async function interrogateSuspect(
   return {
     answer: offline.answer,
     expression: offline.expression,
-    mode: 'offline_scripted',
+    mode: 'scripted',
     refused: false,
     ...(offline.slipped ? { slipped: true } : {}),
     ...(offline.contradictionId ? { contradictionId: offline.contradictionId } : {}),

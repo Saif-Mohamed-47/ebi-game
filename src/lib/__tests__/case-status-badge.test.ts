@@ -64,7 +64,7 @@ describe('deriveCaseStatusLabel & CaseBriefingPanel 4-state badge rendering', ()
 
     const verifiedHtml = renderToStaticMarkup(
       React.createElement(CaseBriefingPanel, {
-        caseData: makeCaseForMode({ mode: 'ai_gemini', verifiedByAi: true }),
+        caseData: makeCaseForMode({ mode: 'ai', verifiedByAi: true }),
         players: [],
         isHost: true,
         isRegenerating: false,
@@ -78,7 +78,7 @@ describe('deriveCaseStatusLabel & CaseBriefingPanel 4-state badge rendering', ()
     const unverifiedHtml = renderToStaticMarkup(
       React.createElement(CaseBriefingPanel, {
         caseData: makeCaseForMode({
-          mode: 'ai_gemini',
+          mode: 'ai',
           verifiedByAi: false,
           failureReason: 'wrong_culprit',
           fallbackReason: 'قضية مولّدة',
@@ -99,7 +99,7 @@ describe('deriveCaseStatusLabel & CaseBriefingPanel 4-state badge rendering', ()
     const historicalHtml = renderToStaticMarkup(
       React.createElement(CaseBriefingPanel, {
         caseData: makeCaseForMode({
-          mode: 'historical_direct',
+          mode: 'historical',
           verifiedByAi: true,
         }),
         players: [],
@@ -115,7 +115,7 @@ describe('deriveCaseStatusLabel & CaseBriefingPanel 4-state badge rendering', ()
     const fallbackHtml = renderToStaticMarkup(
       React.createElement(CaseBriefingPanel, {
         caseData: makeCaseForMode({
-          mode: 'offline_fallback',
+          mode: 'fallback',
           verifiedByAi: false,
         }),
         players: [],

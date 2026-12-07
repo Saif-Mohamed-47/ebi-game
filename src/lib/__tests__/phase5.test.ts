@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildFallbackCase } from '@/data/fallback-cases';
+import type { ClientCaseData } from '@/types/cases';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
 import { avatarSvgToDataUrl, renderAvatarSvgString } from '@/lib/avatar-svg';
 import {
@@ -46,7 +47,7 @@ describe('Phase 5 voting, blocked voters, and staged reveal', () => {
     );
     room = {
       ...room,
-      activeCase: caseData,
+      activeCase: caseData as unknown as ClientCaseData,
       investigation: {
         ...createInitialInvestigationProgress(3),
         blockedVoterIds: ['p3'],
@@ -145,7 +146,7 @@ describe('Phase 5 scoring, speed bonus, hint penalties, and leaderboard', () => 
     );
     room = {
       ...room,
-      activeCase: caseData,
+      activeCase: caseData as unknown as ClientCaseData,
       investigation: {
         ...createInitialInvestigationProgress(3),
         roomPointsPenalty: 2,

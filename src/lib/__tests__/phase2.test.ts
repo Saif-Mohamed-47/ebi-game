@@ -662,7 +662,7 @@ describe('Phase 2 case engine: real_old, AI generation, verification, caching, a
     });
 
     expect(intAttempt).toBe(2);
-    expect(intReply.mode).toBe('ai_gemini');
+    expect(intReply.mode).toBe('ai');
     expect(intReply.answer).toContain('Rolex');
     expect(intReply.answer).not.toContain('شoukry');
     expect(intReply.answer).not.toContain('الس.وهاجي');

@@ -62,7 +62,7 @@ export interface SnapshotEnvelope {
 function sanitizeRoomForLocalStorage(room: RoomState): RoomState {
   if (!room.activeCase) return room;
   // Never store solution / isCulprit in localStorage pre-reveal; even after reveal, strip raw solution on snapshot
-  const safeCase = sanitizeCaseForClient(room.activeCase as GeneratedCase);
+  const safeCase = sanitizeCaseForClient(room.activeCase);
   return {
     ...room,
     activeCase: safeCase,

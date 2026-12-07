@@ -5,6 +5,10 @@ import {
   mergeRevealIntoCase,
   toPublicForensic,
 } from '@/lib/cases/case-sanitizer';
+import {
+  toPublicGenerationMeta,
+  toPublicReplyMode,
+} from '@/lib/cases/case-public';
 import { validateCaseForensic } from '@/lib/cases/case-validator';
 import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
@@ -313,7 +317,7 @@ function scrubRoomActiveCaseIfNeeded(
           activeCase: mergeRevealIntoCase(
             room.activeCase,
             buildRevealPayload(fullCase),
-          ),
+          ) as unknown as typeof room.activeCase,
         };
       }
     }
@@ -355,12 +359,7 @@ function scrubRoomActiveCaseIfNeeded(
         description: c.description,
       })),
       discussionPrompts: ac.discussionPrompts,
-      generationMeta: {
-        ...ac.generationMeta,
-        verifierConclusion: ac.generationMeta.verifiedByAi
-          ? 'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.'
-          : '',
-      },
+      generationMeta: toPublicGenerationMeta(ac.generationMeta),
     },
   };
 }
@@ -1788,11 +1787,7 @@ async function handlePostRooms(
       ).includes(body.exchange?.suspectExpression as AvatarExpression)
         ? (body.exchange?.suspectExpression as AvatarExpression)
         : 'neutral';
-      const validMode = (
-        ['ai_gemini', 'ai_groq', 'offline_scripted'] as const
-      ).includes(body.exchange?.mode as InterrogationReplyMode)
-        ? (body.exchange?.mode as InterrogationReplyMode)
-        : 'offline_scripted';
+      const validMode = toPublicReplyMode(body.exchange?.mode);
 
       let baseForRecord: RoomState =
         roomWithPresence.phase === 'interrogation'
@@ -3021,7 +3016,16 @@ async function handlePostRooms(
       const votingBase: RoomState = {
         ...tempBase,
         phase: 'voting',
-        activeCase: scrubRoomActiveCaseIfNeeded({ ...tempBase, activeCase: unsealedCase }, false).activeCase,
+        activeCase: scrubRoomActiveCaseIfNeeded(
+          {
+            ...tempBase,
+            activeCase: {
+              ...unsealedCase,
+              generationMeta: toPublicGenerationMeta(unsealedCase.generationMeta),
+            },
+          },
+          false,
+        ).activeCase,
         caseSeal: body.caseSeal ?? null,
         voting: { startedAt: now, votes: [], closedAt: null },
       };

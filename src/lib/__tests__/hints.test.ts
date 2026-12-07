@@ -178,7 +178,7 @@ describe('Fix 2 Hints API & Confirm/Cancel Safety', () => {
       llmCaller: leakyCaller,
     });
 
-    expect(hint.mode).toBe('offline_scripted');
+    expect(hint.mode).toBe('scripted');
     expect(hint.hintText).not.toContain(culprit.name);
   });
 });

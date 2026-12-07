@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildFallbackCase } from '@/data/fallback-cases';
+import { sanitizeCaseForClient } from '@/lib/cases/case-sanitizer';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
 import {
   buildHintPreviewOffer,
@@ -47,7 +48,7 @@ describe('Phase 4 gradual clue unlocking and discussion room', () => {
     );
     room = {
       ...room,
-      activeCase: caseData,
+      activeCase: sanitizeCaseForClient(caseData),
       interrogation: createInitialInterrogationState(
         caseData.suspects.map((s) => s.id),
       ),
@@ -68,7 +69,7 @@ describe('Phase 4 gradual clue unlocking and discussion room', () => {
         question: 'كنت فين؟',
         answer: 'في الدكان.',
         suspectExpression: 'neutral',
-        mode: 'offline_scripted',
+        mode: 'scripted',
       },
       1100,
     );
@@ -85,7 +86,7 @@ describe('Phase 4 gradual clue unlocking and discussion room', () => {
         question: 'سمعت إيه؟',
         answer: 'ما سمعتش حاجة.',
         suspectExpression: 'neutral',
-        mode: 'offline_scripted',
+        mode: 'scripted',
       },
       1200,
     );
@@ -104,7 +105,7 @@ describe('Phase 4 gradual clue unlocking and discussion room', () => {
         question: 'ومين شافك؟',
         answer: 'محدش.',
         suspectExpression: 'neutral',
-        mode: 'offline_scripted',
+        mode: 'scripted',
       },
       1250,
     );
@@ -240,7 +241,7 @@ describe('Phase 4 3-tier hints with pre-confirmation story costs', () => {
     );
     room = {
       ...room,
-      activeCase: caseData,
+      activeCase: sanitizeCaseForClient(caseData),
       interrogation: createInitialInterrogationState(
         caseData.suspects.map((s) => s.id),
       ),
@@ -272,7 +273,7 @@ describe('Phase 4 3-tier hints with pre-confirmation story costs', () => {
       requestedByPlayerName: 'كريم',
       llmCaller: mockHintCaller,
     });
-    expect(confirmed1.mode).toBe('ai_gemini');
+    expect(confirmed1.mode).toBe('ai');
     expect(confirmed1.hintText).toContain('العصير');
 
     room = applyConfirmedHintToRoom(room, confirmed1, 1100);
@@ -297,7 +298,7 @@ describe('Phase 4 3-tier hints with pre-confirmation story costs', () => {
       requestedByPlayerName: 'منة',
       forceOffline: true,
     });
-    expect(confirmed3.mode).toBe('offline_scripted');
+    expect(confirmed3.mode).toBe('scripted');
     room = applyConfirmedHintToRoom(room, confirmed3, 1200);
 
     // Core clues remain solvable (at least 2 non-red-herring clues not lost)

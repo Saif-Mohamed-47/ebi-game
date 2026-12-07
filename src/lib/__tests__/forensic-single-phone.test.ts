@@ -97,7 +97,7 @@ function makeSinglePhoneRoom(opts?: {
         question: `سؤال ${i + 1}`,
         answer: `جواب ${i + 1}`,
         suspectExpression: 'neutral',
-        mode: 'offline_scripted',
+        mode: 'scripted',
       },
       1_001_000 + i * 1_000,
     );

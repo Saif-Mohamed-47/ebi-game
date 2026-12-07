@@ -318,7 +318,7 @@ describe('F4 Batch 4: turn fairness & restorable skips', () => {
       question: 'سؤال',
       answer: 'إجابة',
       suspectExpression: 'neutral',
-      mode: 'offline_scripted',
+      mode: 'scripted',
     });
     expect(getRawTurnSlotPlayer(afterP2)?.id).toBe('p3');
 
@@ -332,7 +332,7 @@ describe('F4 Batch 4: turn fairness & restorable skips', () => {
       question: 'سؤال',
       answer: 'إجابة',
       suspectExpression: 'neutral',
-      mode: 'offline_scripted',
+      mode: 'scripted',
     });
     expect(afterP3.interrogation?.roundNumber).toBe(1);
     expect(getRawTurnSlotPlayer(afterP3)?.id).toBe('p1');

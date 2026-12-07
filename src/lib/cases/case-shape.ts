@@ -1,7 +1,10 @@
 import type {
   CaseContradiction,
   CaseGenerationMeta,
+  CaseGenerationMode,
   GeneratedCase,
+  PublicCaseGenerationMeta,
+  PublicCaseMode,
 } from '@/types/cases';
 
 export type CaseStatusKind =
@@ -44,9 +47,11 @@ export function formatFailureReasonForPlayer(failureReason?: string): string {
  * Never grants a verified "✓" badge unless `verifiedByAi === true` (or historical archive).
  */
 export function deriveCaseStatusLabel(
-  meta: Pick<CaseGenerationMeta, 'mode' | 'verifiedByAi' | 'failureReason'>,
+  meta: Pick<PublicCaseGenerationMeta | CaseGenerationMeta, 'verifiedByAi' | 'failureReason'> & {
+    mode: PublicCaseMode | CaseGenerationMode;
+  },
 ): CaseStatusBadge {
-  if (meta.mode === 'historical_direct') {
+  if (meta.mode === 'historical_direct' || meta.mode === 'historical') {
     return {
       kind: 'historical_direct',
       label: 'أرشيف القضايا الحقيقية الموثّق ✓',
@@ -54,7 +59,7 @@ export function deriveCaseStatusLabel(
       verified: true,
     };
   }
-  if (meta.mode === 'offline_fallback') {
+  if (meta.mode === 'offline_fallback' || meta.mode === 'fallback') {
     return {
       kind: 'offline_fallback',
       label: 'الوضع المبسط (بدون ذكاء اصطناعي)',

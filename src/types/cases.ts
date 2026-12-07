@@ -266,6 +266,20 @@ export interface CaseGenSummary {
   requestId: string;
 }
 
+export type PublicCaseMode = 'ai' | 'historical' | 'fallback';
+
+export interface PublicCaseGenerationMeta {
+  mode: PublicCaseMode;
+  verifiedByAi: boolean;
+  verifierConclusion: string;
+  attempts: number;
+  cached: boolean;
+  fallbackReason?: string;
+  failureReason?: string;
+  caseGen?: CaseGenSummary;
+  generatedAt: number;
+}
+
 export interface CaseGenerationMeta {
   mode: CaseGenerationMode;
   verifiedByAi: boolean;
@@ -335,7 +349,7 @@ export interface PublicCaseData {
   suspects: PublicCaseSuspect[];
   clues: PublicCaseClue[];
   discussionPrompts: string[];
-  generationMeta: CaseGenerationMeta;
+  generationMeta: PublicCaseGenerationMeta;
 }
 
 export interface CaseSuspectReveal {

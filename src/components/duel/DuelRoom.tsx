@@ -161,7 +161,7 @@ export const DuelRoom: React.FC<DuelRoomProps> = ({
           caseSeal: room.caseSeal,
           suspectId: selectedSuspect.id,
           question: clean,
-          forceOffline: caseData.generationMeta.mode === 'offline_fallback',
+          forceOffline: caseData.generationMeta.mode === 'fallback',
         }),
       });
       const data = (await res.json().catch(() => null)) as {

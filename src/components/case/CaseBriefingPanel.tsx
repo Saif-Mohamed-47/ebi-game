@@ -223,7 +223,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
               <div className="space-y-1.5 flex-1">
                 <div className="text-amber-300">
-                  {caseData.generationMeta.mode === 'offline_fallback'
+                  {caseData.generationMeta.mode === 'fallback'
                     ? 'تم التحويل للوضع الاحتياطي (بدون الذكاء الاصطناعي)'
                     : 'تنبيه حول توليد القضية'}
                 </div>
@@ -233,7 +233,7 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
                     : caseData.generationMeta.fallbackReason}
                 </p>
                 {isHost &&
-                  (caseData.generationMeta.mode === 'offline_fallback' ||
+                  (caseData.generationMeta.mode === 'fallback' ||
                     modeBadge.kind === 'unverified_ai') && (
                   <button
                     type="button"
