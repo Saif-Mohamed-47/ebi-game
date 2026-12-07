@@ -15,6 +15,8 @@ export const USER_MESSAGES = {
     'فيه ضغط على خدمة المراجعة دلوقتي — استنى شوية وجرب تاني.',
   verifier_rejected: 'المراجع ما أكدش تناسق القضية دي.',
   verifier_unavailable: 'المراجعة ماقدرتش تكمل دلوقتي.',
+  room_render_failed:
+    'تعذر عرض الغرفة حالياً. تقدر تمسح الحالة المحلية للغرفة وتجرب تاني.',
 } as const;
 
 export type UserMessageKey = keyof typeof USER_MESSAGES;

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useId } from 'react';
+import { sanitizeAvatarConfig } from '@/lib/avatar';
 import type { AvatarConfig, AvatarExpression } from '@/types/game';
 
 interface PlayerAvatarProps {
@@ -22,13 +23,14 @@ function darkenHex(hex: string, amount = 22): string {
 }
 
 export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
-  config,
+  config: rawConfig,
   expression = 'neutral',
   size = 80,
   className = '',
   label,
 }) => {
   const clipId = useId();
+  const config = sanitizeAvatarConfig(rawConfig);
   const shadowTone = darkenHex(config.skinTone, 24);
   const hairShade = darkenHex(config.hairColor, 18);
 

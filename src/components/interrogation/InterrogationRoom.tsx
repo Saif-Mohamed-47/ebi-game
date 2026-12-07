@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { CapacityNotice } from '@/components/case/CapacityNotice';
+import { DEFAULT_AVATAR_CONFIG, sanitizeAvatarConfig } from '@/lib/avatar';
 import type {
   CaseGenSummary,
   CaseServerMeta,
@@ -540,7 +541,7 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
       await onRecordExchange({
         playerId: displayedTurnPlayer.id,
         playerName: displayedTurnPlayer.name,
-        playerAvatar: displayedTurnPlayer.avatar,
+        playerAvatar: sanitizeAvatarConfig(displayedTurnPlayer.avatar),
         suspectId: selectedSuspect.id,
         suspectName: selectedSuspect.name,
         question: clean,
@@ -625,66 +626,67 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
       {/* Turn Spotlight & Room Navigation Bar */}
       <section className="ebi-card rounded-3xl border border-amber-500/30 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {displayedTurnPlayer && (
-            <div className="flex items-center gap-3">
-              <PlayerAvatar
-                config={displayedTurnPlayer.avatar}
-                expression={displayedTurnPlayer.expression}
-                size={48}
-              />
-              <div>
-                <div
-                  data-testid="turn-order"
-                  data-turn-order={(room.interrogation?.turnOrder ?? []).join(',')}
-                  data-question-budget={budgetStatus.budget}
-                  data-questions-used={budgetStatus.used}
-                  className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-amber-300"
-                >
-                  <span>
-                    {(() => {
-                      const progress = getPlayerFacingProgress(room);
-                      return `سؤال ${progress.questionNumber} من ${progress.budget}`;
-                    })()}
+          <div className="flex items-center gap-3">
+            <PlayerAvatar
+              config={displayedTurnPlayer?.avatar ?? DEFAULT_AVATAR_CONFIG}
+              expression={displayedTurnPlayer?.expression ?? 'neutral'}
+              size={48}
+            />
+            <div>
+              <div
+                data-testid="turn-order"
+                data-turn-order={(room.interrogation?.turnOrder ?? []).join(',')}
+                data-question-budget={budgetStatus.budget}
+                data-questions-used={budgetStatus.used}
+                className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-amber-300"
+              >
+                <span>
+                  {(() => {
+                    const progress = getPlayerFacingProgress(room);
+                    return `سؤال ${progress.questionNumber} من ${progress.budget}`;
+                  })()}
+                </span>
+                <span className="rounded-full border border-amber-500/35 bg-slate-950 px-2 py-0.5 text-[10px] text-amber-200">
+                  الأسئلة المتبقية {budgetStatus.remaining}/{budgetStatus.budget}
+                </span>
+                {isSinglePhone && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] text-amber-200">
+                    <Smartphone className="h-3 w-3" />
+                    مرّر الموبايل
                   </span>
-                  <span className="rounded-full border border-amber-500/35 bg-slate-950 px-2 py-0.5 text-[10px] text-amber-200">
-                    الأسئلة المتبقية {budgetStatus.remaining}/{budgetStatus.budget}
-                  </span>
-                  {isSinglePhone && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] text-amber-200">
-                      <Smartphone className="h-3 w-3" />
-                      مرّر الموبايل
-                    </span>
-                  )}
-                </div>
-                <div
-                  data-testid="current-turn-player"
-                  data-player-id={displayedTurnPlayer?.id ?? ''}
-                  className="flex flex-wrap items-center gap-2 text-sm font-black text-white sm:text-base"
-                >
-                  <span>
-                    {isHydrating
+                )}
+              </div>
+              <div
+                data-testid="current-turn-player"
+                data-player-id={displayedTurnPlayer?.id ?? ''}
+                className="flex flex-wrap items-center gap-2 text-sm font-black text-white sm:text-base"
+              >
+                <span>
+                  {!displayedTurnPlayer
+                    ? 'بنجهّز الدور...'
+                    : isHydrating
                       ? 'بنتأكد من الدور الحالي...'
                       : isSinglePhone
                         ? `دور ${displayedTurnPlayer.name} — اسأل سؤال واحد`
                         : isMyTurn
                           ? `دورك تسأل دلوقتي يا ${displayedTurnPlayer.name}!`
                           : `في انتظار سؤال المحقق: ${displayedTurnPlayer.name}`}
+                </span>
+                {isHydrating ? (
+                  <span className="rounded-full border border-amber-500/40 bg-amber-950/70 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    جاري المزامنة
                   </span>
-                  {isHydrating ? (
-                    <span className="rounded-full border border-amber-500/40 bg-amber-950/70 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                      جاري المزامنة
+                ) : (
+                  displayedTurnPlayer &&
+                  isCurrentTurnPlayerOfflineUi && (
+                    <span className="rounded-full border border-red-500/40 bg-red-950/70 px-2 py-0.5 text-[10px] font-bold text-red-300">
+                      مفصول
                     </span>
-                  ) : (
-                    isCurrentTurnPlayerOfflineUi && (
-                      <span className="rounded-full border border-red-500/40 bg-red-950/70 px-2 py-0.5 text-[10px] font-bold text-red-300">
-                        مفصول
-                      </span>
-                    )
-                  )}
-                </div>
+                  )
+                )}
               </div>
             </div>
-          )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <CaseGenTelemetryBadge

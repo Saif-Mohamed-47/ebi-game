@@ -12,6 +12,7 @@ import {
 import { validateCaseForensic } from '@/lib/cases/case-validator';
 import { buildOfflineForensic } from '@/lib/cases/forensic-builder';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { sanitizeAvatarConfig } from '@/lib/avatar';
 import { USER_MESSAGES } from '@/lib/errors/user-messages';
 import {
   MAX_ROOM_PLAYERS,
@@ -1109,8 +1110,8 @@ async function handlePostRooms(
               {
                 id: cleanPlayerId,
                 name: cleanPlayerName,
-                avatar: body.player!.avatar,
-                expression: isClaimingHost ? body.player!.expression : 'neutral',
+                avatar: sanitizeAvatarConfig(body.player?.avatar),
+                expression: isClaimingHost ? body.player?.expression : 'neutral',
                 isReady: isClaimingHost ? true : undefined,
               },
               now,

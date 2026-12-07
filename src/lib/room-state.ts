@@ -1,3 +1,4 @@
+import { sanitizeAvatarConfig } from '@/lib/avatar';
 import {
   clampSuspectCount,
   computeInterrogationBudget,
@@ -224,7 +225,7 @@ export function upsertPlayerInRoom(
         ? {
             ...p,
             name: cleanName,
-            avatar: incoming.avatar,
+            avatar: sanitizeAvatarConfig(incoming.avatar),
             expression: incoming.expression ?? p.expression,
             isReady: incoming.isReady ?? p.isReady,
           }
@@ -247,7 +248,7 @@ export function upsertPlayerInRoom(
   const newPlayer: Player = {
     id: incoming.id,
     name: cleanName,
-    avatar: incoming.avatar,
+    avatar: sanitizeAvatarConfig(incoming.avatar),
     expression: incoming.expression ?? 'neutral',
     isHost: incoming.id === room.hostId,
     isReady: incoming.isReady ?? false,
