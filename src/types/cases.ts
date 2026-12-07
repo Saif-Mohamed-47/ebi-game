@@ -188,6 +188,12 @@ export type FallbackReasonCode =
 
 export type CaseVerificationKind = 'ai' | 'structural_only';
 
+export type VerificationSource =
+  | 'generated'
+  | 'cache_recheck'
+  | 'not_due'
+  | 'quota_fallback';
+
 export interface CaseServerTimings {
   queueMs: number;
   cacheMs: number;
@@ -210,6 +216,10 @@ export interface CaseServerMeta {
   budgetMs?: number;
   verifierRan?: boolean;
   verification?: CaseVerificationKind;
+  verificationSource?: VerificationSource;
+  samplingDue?: boolean;
+  caseSeq?: number;
+  consecutiveStructural?: number;
   fallbackReason?: FallbackReasonCode;
   infraRetries?: number;
   attemptKinds?: Array<{ attempt: number; kind: string; statusCode?: number }>;
@@ -228,6 +238,7 @@ export interface CaseGenTelemetry {
   fallbackReason?: FallbackReasonCode;
   verifierRan?: boolean;
   verification?: CaseVerificationKind;
+  verificationSource?: VerificationSource;
   cacheMs: number;
   generationMs: number;
   verificationMs: number;

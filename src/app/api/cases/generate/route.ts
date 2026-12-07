@@ -6,6 +6,7 @@ import {
 import {
   checkAndConsumeRoomAiBudget,
   planCaseGenBudget,
+  resolveDeterministicSampling,
 } from '@/lib/cases/case-budget';
 import { takeFromWarmPool } from '@/lib/cache/case-cache';
 import {
@@ -177,7 +178,11 @@ export async function POST(req: NextRequest) {
       caseIds: roomLedger?.caseIds ?? [],
       seeds: [...(roomLedger?.seeds ?? []), ...recent.seeds],
     });
-    const samplingDue = (roomLedger?.caseIds.length ?? 0) % 3 === 0;
+    const { caseSeq, samplingDue, structuralRun } = resolveDeterministicSampling({
+      servedBefore: roomLedger?.caseIds.length ?? 0,
+      consecutiveStructural: storedEntry?.room.consecutiveStructuralCount ?? 0,
+      hasStoredRoom: Boolean(storedEntry),
+    });
 
     if (!isOfflineOrArchive && !quotaReasonCode && storedEntry) {
       const roomCheck = checkAndConsumeRoomAiBudget(
@@ -346,6 +351,13 @@ export async function POST(req: NextRequest) {
     const verification =
       telemetry.verification ??
       (fullCase.generationMeta.verifiedByAi ? 'ai' : 'structural_only');
+    const verificationSource =
+      telemetry.verificationSource ??
+      (quotaReasonCode
+        ? 'quota_fallback'
+        : telemetry.verifierRan
+          ? 'generated'
+          : 'not_due');
 
     const serverMeta: CaseServerMeta = {
       servedFrom,
@@ -366,6 +378,10 @@ export async function POST(req: NextRequest) {
       budgetMs: budget.deadlineMs,
       verifierRan: telemetry.verifierRan ?? false,
       verification,
+      verificationSource,
+      samplingDue,
+      caseSeq,
+      consecutiveStructural: structuralRun,
       ...(fallbackReason ? { fallbackReason } : {}),
       ...(telemetry.infraRetries !== undefined
         ? { infraRetries: telemetry.infraRetries }

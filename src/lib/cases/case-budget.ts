@@ -128,6 +128,26 @@ export function shouldRunVerifier(params: {
 }
 
 /**
+ * Deterministic 1-based sampling policy:
+ * - First case in any room (caseSeq=1) and every 3rd case (1, 4, 7, ...) is due.
+ * - Any streak of >= 2 consecutive structural_only cases forces verification on the next case.
+ * - Missing stored room fails safe to caseSeq=1 (due).
+ */
+export function resolveDeterministicSampling(params: {
+  servedBefore: number;
+  consecutiveStructural: number;
+  hasStoredRoom: boolean;
+}): { caseSeq: number; samplingDue: boolean; structuralRun: number } {
+  const served = params.hasStoredRoom ? Math.max(0, params.servedBefore) : 0;
+  const caseSeq = served + 1;
+  const structuralRun = params.hasStoredRoom
+    ? Math.max(0, params.consecutiveStructural)
+    : 0;
+  const samplingDue = caseSeq % 3 === 1 || structuralRun >= 2;
+  return { caseSeq, samplingDue, structuralRun };
+}
+
+/**
  * Pure helper attaching truthful verification metadata to a candidate case.
  */
 export function applyVerificationMeta(

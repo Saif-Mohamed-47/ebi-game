@@ -992,8 +992,14 @@ export async function generateOrLoadCase(
   });
 
   const fallbackCacheKey = `${cacheKey}::fallback`;
-
   const telemetry = params.telemetry;
+  const generationStartedAt = Date.now();
+  const budget = planCaseGenBudget(suspectCount);
+  const deadlineBudgetMs = budget.deadlineMs;
+  const deadlineAt = params.deadlineAt ?? generationStartedAt + deadlineBudgetMs;
+  const remaining = () => deadlineAt - Date.now();
+  if (telemetry) telemetry.deadlineMs = deadlineBudgetMs;
+
   if (!params.bypassCache && !params.forceFallback) {
     const cacheStart = Date.now();
     const cached = await getSharedCachedCase(cacheKey, params.excludeCaseIds);
@@ -1006,7 +1012,74 @@ export async function generateOrLoadCase(
             ? 'fallback'
             : 'generated';
       }
-      return ensureForensic(cached);
+      const llmCallerForCache = params.llmCaller ?? callLlmJson;
+      const canVerifyCache =
+        Boolean(params.llmCaller) || getAvailableProviders().length > 0;
+      const cachedNeedsRecheck =
+        Boolean(params.samplingDue) &&
+        (cached.generationMeta.mode === 'ai_gemini' ||
+          cached.generationMeta.mode === 'ai_groq') &&
+        cached.generationMeta.verifiedByAi !== true &&
+        canVerifyCache &&
+        remaining() >= budget.minVerifierMs;
+
+      if (cachedNeedsRecheck) {
+        const verTimeoutMs = Math.max(
+          1_000,
+          Math.min(budget.verifierCapMs, remaining() - 500),
+        );
+        const verStart = Date.now();
+        try {
+          const verdict = await verifyCaseWithAi(
+            cached,
+            llmCallerForCache,
+            verTimeoutMs,
+            { deadlineAt },
+          );
+          const verificationMs = Math.max(1, Date.now() - verStart);
+          const acceptance = decideCaseAcceptance({
+            verdict,
+            candidate: cached,
+            attempt: 1,
+          });
+          if (acceptance.accepted) {
+            const rechecked = applyVerificationMeta(
+              {
+                ...cached,
+                generationMeta: {
+                  ...cached.generationMeta,
+                  verifiedByAi: true,
+                  verifierConclusion:
+                    'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.',
+                },
+              },
+              { verifierRan: true, verificationMs },
+            );
+            if (telemetry) {
+              telemetry.verifierRan = true;
+              telemetry.verification = 'ai';
+              telemetry.verificationSource = 'cache_recheck';
+              telemetry.verificationMs += verificationMs;
+            }
+            await setSharedCachedCase(cacheKey, rechecked);
+            return ensureForensic(rechecked);
+          }
+          // Verifier rejected cached candidate -> fall through to fresh generation/repair
+        } catch {
+          // Verifier failed -> fall through to fresh generation/repair
+        }
+      } else {
+        if (telemetry) {
+          telemetry.verifierRan = cached.generationMeta.verifiedByAi === true;
+          telemetry.verification = cached.generationMeta.verifiedByAi
+            ? 'ai'
+            : 'structural_only';
+          telemetry.verificationSource = cached.generationMeta.verifiedByAi
+            ? 'generated'
+            : 'not_due';
+        }
+        return ensureForensic(cached);
+      }
     }
     const cachedFb = await getSharedCachedCase(fallbackCacheKey, params.excludeCaseIds);
     if (telemetry) telemetry.cacheMs += Date.now() - cacheStart;
@@ -1014,6 +1087,8 @@ export async function generateOrLoadCase(
       if (telemetry) {
         telemetry.servedFrom = 'fallback';
         telemetry.cachedCaseKind = 'fallback';
+        telemetry.verification = 'structural_only';
+        telemetry.verificationSource = 'not_due';
       }
       return ensureForensic(cachedFb);
     }
@@ -1267,12 +1342,6 @@ export async function generateOrLoadCase(
     attempt: number;
   } | null = null;
   const diagnostics: CaseGenDiagnostic[] = params.diagnostics ?? [];
-  const generationStartedAt = Date.now();
-  const budget = planCaseGenBudget(suspectCount);
-  const deadlineBudgetMs = budget.deadlineMs;
-  const deadlineAt = params.deadlineAt ?? generationStartedAt + deadlineBudgetMs;
-  const remaining = () => deadlineAt - Date.now();
-  if (telemetry) telemetry.deadlineMs = deadlineBudgetMs;
   const deadlineController = new AbortController();
   const deadlineTimer = setTimeout(
     () => deadlineController.abort(),
@@ -1542,6 +1611,7 @@ export async function generateOrLoadCase(
           telemetry.servedFrom = 'generated';
           telemetry.verifierRan = false;
           telemetry.verification = 'structural_only';
+          telemetry.verificationSource = 'not_due';
           telemetry.attemptKinds = attemptKinds;
         }
         return cleanCase;
