@@ -147,6 +147,38 @@ export function resolveDeterministicSampling(params: {
   return { caseSeq, samplingDue, structuralRun };
 }
 
+export type CacheRecheckReason =
+  | 'not_due'
+  | 'already_verified'
+  | 'no_verifier'
+  | 'deadline'
+  | 'recheck';
+
+/**
+ * Pure decision helper explaining why a cached/served AI case is or isn't re-checked.
+ */
+export function resolveCacheRecheckDecision(p: {
+  samplingDue: boolean;
+  cachedVerified: boolean;
+  canVerify: boolean;
+  remainingMs: number;
+  minVerifierMs: number;
+}): { recheck: boolean; reason: CacheRecheckReason } {
+  if (p.cachedVerified) {
+    return { recheck: false, reason: 'already_verified' };
+  }
+  if (!p.samplingDue) {
+    return { recheck: false, reason: 'not_due' };
+  }
+  if (!p.canVerify) {
+    return { recheck: false, reason: 'no_verifier' };
+  }
+  if (p.remainingMs < p.minVerifierMs) {
+    return { recheck: false, reason: 'deadline' };
+  }
+  return { recheck: true, reason: 'recheck' };
+}
+
 /**
  * Pure gate deciding whether a cached AI case needs an AI verification re-check.
  */
@@ -157,12 +189,7 @@ export function decideCacheRecheck(p: {
   remainingMs: number;
   minVerifierMs: number;
 }): boolean {
-  return (
-    p.samplingDue &&
-    !p.cachedVerified &&
-    p.canVerify &&
-    p.remainingMs >= p.minVerifierMs
-  );
+  return resolveCacheRecheckDecision(p).recheck;
 }
 
 /**

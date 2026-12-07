@@ -29,8 +29,8 @@ import {
 import {
   applyVerificationMeta,
   canStartSecondAttempt,
-  decideCacheRecheck,
   planCaseGenBudget,
+  resolveCacheRecheckDecision,
   shouldRunVerifier,
 } from '@/lib/cases/case-budget';
 import {
@@ -62,6 +62,7 @@ import type {
   CaseSuspect,
   GeneratedCase,
   HistoricalCaseRecord,
+  VerificationSource,
 } from '@/types/cases';
 import type { CaseCategory, EgyptianSetting } from '@/types/game';
 
@@ -969,8 +970,6 @@ export interface GenerateCaseParams {
   deadlineAt?: number;
   /** Periodic sampling flag: forces AI verifier even when structural gate has 0 soft warnings. */
   samplingDue?: boolean;
-  /** Test-only hook (gated behind EBI_TEST_HOOKS=1 in route): forces cache recheck when unverified. */
-  forceCacheRecheck?: boolean;
 }
 
 /**
@@ -1018,18 +1017,20 @@ export async function generateOrLoadCase(
       const llmCallerForCache = params.llmCaller ?? callLlmJson;
       const canVerifyCache =
         Boolean(params.llmCaller) || getAvailableProviders().length > 0;
-      const cachedNeedsRecheck =
-        (cached.generationMeta.mode === 'ai_gemini' ||
-          cached.generationMeta.mode === 'ai_groq') &&
-        decideCacheRecheck({
-          samplingDue: Boolean(params.samplingDue || params.forceCacheRecheck),
-          cachedVerified: cached.generationMeta.verifiedByAi === true,
-          canVerify: canVerifyCache,
-          remainingMs: remaining(),
-          minVerifierMs: budget.minVerifierMs,
-        });
+      const isAiCached =
+        cached.generationMeta.mode === 'ai_gemini' ||
+        cached.generationMeta.mode === 'ai_groq';
+      const recheckDecision = isAiCached
+        ? resolveCacheRecheckDecision({
+            samplingDue: Boolean(params.samplingDue),
+            cachedVerified: cached.generationMeta.verifiedByAi === true,
+            canVerify: canVerifyCache,
+            remainingMs: remaining(),
+            minVerifierMs: budget.minVerifierMs,
+          })
+        : ({ recheck: false, reason: 'not_due' } as const);
 
-      if (cachedNeedsRecheck) {
+      if (recheckDecision.recheck) {
         const verTimeoutMs = Math.max(
           1_000,
           Math.min(budget.verifierCapMs, remaining() - 500),
@@ -1088,7 +1089,14 @@ export async function generateOrLoadCase(
           telemetry.verification = cached.generationMeta.verifiedByAi
             ? 'ai'
             : 'structural_only';
-          telemetry.verificationSource = 'not_due';
+          telemetry.verificationSource =
+            recheckDecision.reason === 'already_verified'
+              ? 'already_verified'
+              : recheckDecision.reason === 'no_verifier'
+                ? 'verifier_unavailable'
+                : recheckDecision.reason === 'deadline'
+                  ? 'verifier_skipped_deadline'
+                  : 'not_due';
         }
         return ensureForensic(cached);
       }
@@ -1841,4 +1849,114 @@ export async function generateOrLoadCase(
   }
   await setSharedCachedCase(fallbackCacheKey, fallback, 120);
   return fallback;
+}
+
+/**
+ * Host-triggered deterministic AI recheck for an already-served unverified AI case.
+ * Never mutates `id`, `solution`, `suspects`, or `clues` — only updates verification metadata when accepted.
+ */
+export async function recheckServedCase(params: {
+  caseData: GeneratedCase;
+  suspectCount?: number;
+  llmCaller?: LlmCaller;
+  deadlineAt?: number;
+}): Promise<{
+  status: 'rechecked' | 'rejected';
+  caseData: GeneratedCase;
+  verificationSource: VerificationSource;
+  verifiedByAi: boolean;
+  verifyMs: number;
+  reason?: string;
+}> {
+  const suspectCount = clampSuspectCount(
+    params.suspectCount ?? params.caseData.suspects.length,
+  );
+  const budget = planCaseGenBudget(suspectCount);
+  const deadlineAt = params.deadlineAt ?? Date.now() + budget.deadlineMs;
+  const providersAvailable =
+    Boolean(params.llmCaller) || getAvailableProviders().length > 0;
+  const decision = resolveCacheRecheckDecision({
+    samplingDue: true,
+    cachedVerified: params.caseData.generationMeta.verifiedByAi === true,
+    canVerify: providersAvailable,
+    remainingMs: deadlineAt - Date.now(),
+    minVerifierMs: budget.minVerifierMs,
+  });
+
+  if (!decision.recheck) {
+    const verificationSource: VerificationSource =
+      decision.reason === 'deadline'
+        ? 'verifier_skipped_deadline'
+        : decision.reason === 'no_verifier'
+          ? 'verifier_unavailable'
+          : 'already_verified';
+    return {
+      status: 'rejected',
+      caseData: params.caseData,
+      verificationSource,
+      verifiedByAi: params.caseData.generationMeta.verifiedByAi === true,
+      verifyMs: 0,
+      reason: decision.reason,
+    };
+  }
+
+  const llmCaller = params.llmCaller ?? callLlmJson;
+  const verTimeoutMs = Math.max(
+    1_000,
+    Math.min(budget.verifierCapMs, deadlineAt - Date.now() - 500),
+  );
+  const verStart = Date.now();
+  try {
+    const verdict = await verifyCaseWithAi(
+      params.caseData,
+      llmCaller,
+      verTimeoutMs,
+      { deadlineAt },
+    );
+    const verificationMs = Math.max(1, Date.now() - verStart);
+    const acceptance = decideCaseAcceptance({
+      verdict,
+      candidate: params.caseData,
+      attempt: 1,
+    });
+    if (acceptance.accepted) {
+      const updated = applyVerificationMeta(
+        {
+          ...params.caseData,
+          generationMeta: {
+            ...params.caseData.generationMeta,
+            verifiedByAi: true,
+            verifierConclusion:
+              'تم فحص التناسق المنطقي للأدلة وحجج الغياب بنجاح.',
+          },
+        },
+        { verifierRan: true, verificationMs },
+      );
+      return {
+        status: 'rechecked',
+        caseData: updated,
+        verificationSource: 'cache_recheck',
+        verifiedByAi: true,
+        verifyMs: verificationMs,
+      };
+    }
+    return {
+      status: 'rejected',
+      caseData: params.caseData,
+      verificationSource: 'cache_recheck_rejected',
+      verifiedByAi: false,
+      verifyMs: verificationMs,
+      reason: acceptance.hardFailures[0] ?? 'rejected',
+    };
+  } catch (err) {
+    const verificationMs = Math.max(1, Date.now() - verStart);
+    return {
+      status: 'rejected',
+      caseData: params.caseData,
+      verificationSource: 'cache_recheck_rejected',
+      verifiedByAi: false,
+      verifyMs: verificationMs,
+      reason: err instanceof Error ? err.message : 'verifier_error',
+    };
+  }
 }

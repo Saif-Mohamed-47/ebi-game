@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   generateOrLoadCase,
+  recheckServedCase,
 } from '@/lib/cases/case-engine';
+import { toPublicGenerationMeta } from '@/lib/cases/case-public';
 import {
   checkAndConsumeRoomAiBudget,
   planCaseGenBudget,
@@ -32,6 +34,7 @@ import type {
   CaseGenDiagnostic,
   CaseGenTelemetry,
   CaseServerMeta,
+  VerificationSource,
 } from '@/types/cases';
 import { clampSuspectCount } from '@/lib/difficulty';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
@@ -49,6 +52,7 @@ import {
   isSessionSecretConfigError,
   recordRoomUsedCaseTemplate,
   sealCaseForServer,
+  unsealCaseForServer,
   verifyRoomSessionToken,
 } from '@/lib/security/server-vault';
 import type { CaseCategory, EgyptianSetting } from '@/types/game';
@@ -89,7 +93,7 @@ export async function POST(req: NextRequest) {
       excludeCaseIds?: string[];
       forceFallback?: boolean;
       bypassCache?: boolean;
-      forceCacheRecheck?: boolean;
+      recheckServedCase?: boolean;
       mode?: string;
     }>(req);
     if (!parsedBody.ok) {
@@ -123,6 +127,139 @@ export async function POST(req: NextRequest) {
         },
         { status: 403 },
       );
+    }
+
+    if (body.recheckServedCase === true) {
+      const storedForRecheck = await getStoredRoom(roomCode, routeStartedAt);
+      const active = storedForRecheck?.room.activeCase;
+      if (!active) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'recheck_not_applicable',
+            reason: 'no_case',
+            error: 'لا توجد قضية نشطة للمراجعة.',
+            requestId,
+          },
+          { status: 409 },
+        );
+      }
+      if (active.generationMeta.mode !== 'ai') {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'recheck_not_applicable',
+            reason: 'not_ai',
+            error: 'المراجعة متاحة للقضايا المولدة بالذكاء فقط.',
+            requestId,
+          },
+          { status: 409 },
+        );
+      }
+      if (active.generationMeta.verifiedByAi === true) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'recheck_not_applicable',
+            reason: 'already_verified',
+            error: 'القضية متحققة بالفعل.',
+            requestId,
+          },
+          { status: 409 },
+        );
+      }
+      const rl = checkApiRateLimit('case_recheck', roomCode, {
+        maxRequests: 3,
+        windowMs: 10 * 60 * 1000,
+      });
+      if (!rl.allowed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'rate_limited',
+            retryAfterSeconds: rl.retryAfterSeconds,
+            error: 'تم تجاوز حد طلبات المراجعة لهذه الغرفة.',
+            requestId,
+          },
+          { status: 429 },
+        );
+      }
+      const unsealed = unsealCaseForServer({
+        caseSeal: storedForRecheck.room.caseSeal,
+        roomCode,
+        caseId: active.id,
+      });
+      if (!unsealed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'recheck_not_applicable',
+            reason: 'no_case',
+            error: 'تعذر فتح ختم القضية للمراجعة.',
+            requestId,
+          },
+          { status: 409 },
+        );
+      }
+      const recheck = await recheckServedCase({ caseData: unsealed });
+      if (recheck.status === 'rechecked') {
+        await withRoomLock(roomCode, async () => {
+          const latest = await getStoredRoom(roomCode, Date.now());
+          if (!latest || latest.room.activeCase?.id !== active.id) return;
+          const curMeta = latest.room.activeCase.generationMeta;
+          const updatedMeta = toPublicGenerationMeta({
+            ...recheck.caseData.generationMeta,
+            caseGen: {
+              ...(curMeta.caseGen ?? {
+                servedFrom: 'generated',
+                verificationSource: 'cache_recheck',
+                verifiedByAi: true,
+                verifierRan: true,
+                verifyMs: recheck.verifyMs,
+                crossRoomExcluded: 0,
+                crossRoomGuard: 'ok',
+                samplingDue: true,
+                caseSeq: 1,
+                requestId,
+              }),
+              verificationSource: 'cache_recheck',
+              recheckTrigger: 'host',
+              verifyMs: recheck.verifyMs,
+              verifiedByAi: true,
+              verifierRan: true,
+            },
+          });
+          const now = Date.now();
+          await setStoredRoom(
+            roomCode,
+            {
+              ...latest,
+              room: {
+                ...latest.room,
+                activeCase: {
+                  ...latest.room.activeCase,
+                  generationMeta: updatedMeta,
+                },
+                updatedAt: Math.max(latest.room.updatedAt, now),
+              },
+              lastTouched: now,
+            },
+            now,
+          );
+        });
+      }
+      return NextResponse.json({
+        ok: true,
+        requestId,
+        recheck: {
+          caseId: active.id,
+          status: recheck.status,
+          verificationSource: recheck.verificationSource,
+          verifiedByAi: recheck.verifiedByAi,
+          verifyMs: recheck.verifyMs,
+          ...(recheck.reason ? { reason: recheck.reason } : {}),
+        },
+      });
     }
 
     const seed =
@@ -179,15 +316,12 @@ export async function POST(req: NextRequest) {
       caseIds: roomLedger?.caseIds ?? [],
       seeds: [...(roomLedger?.seeds ?? []), ...recent.seeds],
     });
-    const forceCacheRecheck =
-      process.env.EBI_TEST_HOOKS === '1' && body.forceCacheRecheck === true;
 
-    const { caseSeq, samplingDue: baseSamplingDue, structuralRun } = resolveDeterministicSampling({
+    const { caseSeq, samplingDue, structuralRun } = resolveDeterministicSampling({
       servedBefore: roomLedger?.caseIds.length ?? 0,
       consecutiveStructural: storedEntry?.room.consecutiveStructuralCount ?? 0,
       hasStoredRoom: Boolean(storedEntry),
     });
-    const samplingDue = baseSamplingDue || forceCacheRecheck;
 
     if (!isOfflineOrArchive && !quotaReasonCode && storedEntry) {
       const roomCheck = checkAndConsumeRoomAiBudget(
@@ -247,7 +381,6 @@ export async function POST(req: NextRequest) {
         telemetry,
         deadlineAt: requestDeadlineAt,
         samplingDue,
-        forceCacheRecheck,
       });
     }
     if (diagnostics.length > 0) {
@@ -357,13 +490,21 @@ export async function POST(req: NextRequest) {
     const verification =
       telemetry.verification ??
       (fullCase.generationMeta.verifiedByAi ? 'ai' : 'structural_only');
-    const verificationSource =
+    const verificationSource: VerificationSource =
       telemetry.verificationSource ??
       (quotaReasonCode
         ? 'quota_fallback'
         : telemetry.verifierRan
           ? 'generated'
-          : 'not_due');
+          : samplingDue
+            ? telemetry.attemptKinds?.some(
+                (k) => k.kind === 'skipped_no_verifier_time',
+              )
+              ? 'verifier_skipped_deadline'
+              : 'verifier_unavailable'
+            : 'not_due');
+    const recheckTrigger: 'auto' | undefined =
+      verificationSource === 'cache_recheck' ? 'auto' : undefined;
 
     const serverMeta: CaseServerMeta = {
       servedFrom,
@@ -385,6 +526,7 @@ export async function POST(req: NextRequest) {
       verifierRan: telemetry.verifierRan ?? false,
       verification,
       verificationSource,
+      ...(recheckTrigger ? { recheckTrigger } : {}),
       samplingDue,
       caseSeq,
       consecutiveStructural: structuralRun,
@@ -402,6 +544,7 @@ export async function POST(req: NextRequest) {
     publicCase.generationMeta.caseGen = {
       servedFrom,
       verificationSource,
+      ...(recheckTrigger ? { recheckTrigger } : {}),
       verifiedByAi: Boolean(fullCase.generationMeta.verifiedByAi),
       verifierRan: Boolean(telemetry.verifierRan),
       verifyMs: telemetry.verificationMs,

@@ -193,7 +193,10 @@ export type VerificationSource =
   | 'cache_recheck'
   | 'cache_recheck_rejected'
   | 'not_due'
-  | 'quota_fallback';
+  | 'quota_fallback'
+  | 'verifier_unavailable'
+  | 'verifier_skipped_deadline'
+  | 'already_verified';
 
 export interface CaseServerTimings {
   queueMs: number;
@@ -218,6 +221,7 @@ export interface CaseServerMeta {
   verifierRan?: boolean;
   verification?: CaseVerificationKind;
   verificationSource?: VerificationSource;
+  recheckTrigger?: 'auto' | 'host';
   samplingDue?: boolean;
   caseSeq?: number;
   consecutiveStructural?: number;
@@ -264,6 +268,7 @@ export interface CaseGenSummary {
   samplingDue: boolean;
   caseSeq: number;
   requestId: string;
+  recheckTrigger?: 'auto' | 'host';
 }
 
 export type PublicCaseMode = 'ai' | 'historical' | 'fallback';

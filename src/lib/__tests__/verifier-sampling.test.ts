@@ -8,9 +8,14 @@ import {
 import {
   applyVerificationMeta,
   decideCacheRecheck,
+  resolveCacheRecheckDecision,
   resolveDeterministicSampling,
 } from '@/lib/cases/case-budget';
-import { generateOrLoadCase, type LlmCaller } from '@/lib/cases/case-engine';
+import {
+  generateOrLoadCase,
+  recheckServedCase,
+  type LlmCaller,
+} from '@/lib/cases/case-engine';
 import type { CaseGenTelemetry } from '@/types/cases';
 
 describe('F5 Batch 4: deterministic verifier sampling', () => {
@@ -174,8 +179,8 @@ describe('F5 Batch 4: deterministic verifier sampling', () => {
     ).toBe(false);
   });
 
-  it('forceCacheRecheck triggers cache_recheck on unverified cache hit and skips verified cache hit (not_due)', async () => {
-    const seed = 'FORCE-RECHECK-1';
+  it('samplingDue triggers cache_recheck on unverified cache hit and skips verified cache hit (already_verified)', async () => {
+    const seed = 'RECHECK-SAMPLING-1';
     const fb = buildFallbackCase({
       seed,
       category: 'fictional',
@@ -185,7 +190,7 @@ describe('F5 Batch 4: deterministic verifier sampling', () => {
     const unverifiedCached = applyVerificationMeta(
       {
         ...fb,
-        id: 'AI-FORCE-1',
+        id: 'AI-RECHECK-1',
         generationMeta: { ...fb.generationMeta, mode: 'ai_gemini' },
       },
       { verifierRan: false, verificationMs: 0 },
@@ -227,8 +232,7 @@ describe('F5 Batch 4: deterministic verifier sampling', () => {
       category: 'fictional',
       egyptianSetting: 'ahwa',
       suspectCount: 4,
-      samplingDue: false,
-      forceCacheRecheck: true,
+      samplingDue: true,
       llmCaller,
       telemetry: telemetry1,
     });
@@ -236,7 +240,7 @@ describe('F5 Batch 4: deterministic verifier sampling', () => {
     expect(telemetry1.verificationSource).toBe('cache_recheck');
     expect(r1.generationMeta.verifiedByAi).toBe(true);
 
-    // Second call: cached case is now verified -> not_due and 0 verifier calls
+    // Second call: cached case is now verified -> already_verified and 0 verifier calls
     const telemetry2: CaseGenTelemetry = {
       cacheMs: 0,
       generationMs: 0,
@@ -249,12 +253,30 @@ describe('F5 Batch 4: deterministic verifier sampling', () => {
       egyptianSetting: 'ahwa',
       suspectCount: 4,
       samplingDue: true,
-      forceCacheRecheck: true,
       llmCaller,
       telemetry: telemetry2,
     });
     expect(calls).toBe(1);
-    expect(telemetry2.verificationSource).toBe('not_due');
+    expect(telemetry2.verificationSource).toBe('already_verified');
     expect(r2.generationMeta.verifiedByAi).toBe(true);
+
+    expect(
+      resolveCacheRecheckDecision({
+        samplingDue: true,
+        cachedVerified: true,
+        canVerify: true,
+        remainingMs: 10_000,
+        minVerifierMs: 4_000,
+      }),
+    ).toEqual({ recheck: false, reason: 'already_verified' });
+
+    const directRecheck = await recheckServedCase({
+      caseData: unverifiedCached,
+      llmCaller,
+    });
+    expect(calls).toBe(2);
+    expect(directRecheck.status).toBe('rechecked');
+    expect(directRecheck.verificationSource).toBe('cache_recheck');
+    expect(directRecheck.verifiedByAi).toBe(true);
   });
 });
