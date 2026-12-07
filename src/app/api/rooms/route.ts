@@ -677,6 +677,11 @@ async function handlePostRooms(
         { status: 404, headers: NO_STORE_HEADERS },
       );
     }
+    const tokenSource: 'header' | 'body' | 'none' = headerToken
+      ? 'header'
+      : body.roomToken
+        ? 'body'
+        : 'none';
     const verified = verifyRoomSessionToken(presentedToken, code, now);
     if (!verified) {
       const requestedPlayerId =
@@ -690,6 +695,7 @@ async function handlePostRooms(
           {
             ok: false,
             code: 'host_token_required',
+            tokenSource,
             error: 'يلزم توكن مضيف صالح.',
           },
           { status: 403, headers: NO_STORE_HEADERS },
@@ -699,6 +705,7 @@ async function handlePostRooms(
         {
           ok: false,
           code: 'session_required',
+          tokenSource,
           error: 'يلزم توكن جلسة صالح.',
         },
         { status: 401, headers: NO_STORE_HEADERS },
@@ -710,6 +717,7 @@ async function handlePostRooms(
         {
           ok: false,
           code: 'not_member',
+          tokenSource,
           error: 'اللاعب ده مش مسجل جوه الغرفة.',
         },
         { status: 403, headers: NO_STORE_HEADERS },
@@ -722,6 +730,7 @@ async function handlePostRooms(
         ok: true,
         role: hostTokenValid ? 'host' : 'guest',
         hostTokenValid,
+        tokenSource,
         phase: existing.phase,
         votingClosed: Boolean(existingEntry?.votingClosed),
         revealAvailable: existing.phase === 'reveal',

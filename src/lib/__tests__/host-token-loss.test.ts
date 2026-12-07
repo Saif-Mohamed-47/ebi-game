@@ -155,4 +155,48 @@ describe('F4 Batch 1: host token loss & store write failure', () => {
     const stored = await getStoredRoom(code);
     expect(stored?.room.phase).toBe('lobby');
   });
+
+  it('session action without token and playerId===hostId returns 403 host_token_required; guest token returns role=guest & hostTokenValid=false', async () => {
+    const code = 'LOSDDD';
+    const hostId = generatePlayerUuid();
+    const guestId = generatePlayerUuid();
+    const hostRoom = createInitialRoomState({
+      code,
+      mode: 'online',
+      hostPlayer: { id: hostId, name: 'سيف', avatar: DEFAULT_AVATAR_CONFIG },
+    });
+    await roomsPost(makeJsonReq({ action: 'create', code, room: hostRoom }));
+    const jg = await roomsPost(
+      makeJsonReq({
+        action: 'join',
+        code,
+        player: { id: guestId, name: 'ندى', avatar: DEFAULT_AVATAR_CONFIG },
+      }),
+    );
+    const { roomToken: guestTok } = (await jg.json()) as { roomToken: string };
+
+    const lostRes = await roomsPost(
+      makeJsonReq({ action: 'session', code, playerId: hostId }),
+    );
+    expect(lostRes.status).toBe(403);
+    const lostJson = (await lostRes.json()) as {
+      code?: string;
+      tokenSource?: string;
+    };
+    expect(lostJson.code).toBe('host_token_required');
+    expect(lostJson.tokenSource).toBe('none');
+
+    const guestSessRes = await roomsPost(
+      makeJsonReq({ action: 'session', code, playerId: hostId }, guestTok),
+    );
+    expect(guestSessRes.status).toBe(200);
+    const guestSessJson = (await guestSessRes.json()) as {
+      role?: string;
+      hostTokenValid?: boolean;
+      tokenSource?: string;
+    };
+    expect(guestSessJson.role).toBe('guest');
+    expect(guestSessJson.hostTokenValid).toBe(false);
+    expect(guestSessJson.tokenSource).toBe('header');
+  });
 });

@@ -172,11 +172,6 @@ export function clearRoomLocalState(code: string, playerId?: string): void {
   if (playerId) {
     const tokenKey = `ebi_room_token_v1_${upper}_${playerId}`;
     try {
-      window.sessionStorage.removeItem(tokenKey);
-    } catch {
-      // Ignore storage errors
-    }
-    try {
       window.localStorage.removeItem(tokenKey);
     } catch {
       // Ignore storage errors
