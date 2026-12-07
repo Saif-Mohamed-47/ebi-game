@@ -1,7 +1,11 @@
 import { after } from 'next/server';
 import { decideCaseAcceptance } from '@/lib/cases/case-acceptance';
 import { planCaseGenBudget } from '@/lib/cases/case-budget';
-import { verifyCaseWithAi, type LlmCaller } from '@/lib/cases/case-engine';
+import {
+  classifyVerifierFailure,
+  verifyCaseWithAi,
+  type LlmCaller,
+} from '@/lib/cases/case-engine';
 import { clampSuspectCount } from '@/lib/difficulty';
 import { callLlmJson, getAvailableProviders } from '@/lib/llm/provider';
 import { withRoomLock } from '@/lib/security/room-lock';
@@ -13,7 +17,8 @@ export type AsyncVerificationOutcome =
   | 'accepted'
   | 'rejected'
   | 'no_verifier'
-  | 'deadline';
+  | 'deadline'
+  | 'provider_error';
 
 export function resolveAsyncVerificationUpdate(params: {
   roomCaseId?: string | null;
@@ -42,6 +47,7 @@ export function resolveAsyncVerificationUpdate(params: {
         verifiedByAi: false,
       };
     case 'no_verifier':
+    case 'provider_error':
       return {
         apply: true,
         nextSource: 'verifier_unavailable',
@@ -133,12 +139,14 @@ export async function runServedCaseVerification(params: {
       }
     } catch (err) {
       verifyMs = Math.max(1, Date.now() - verStart);
+      verifierRan = false;
       const msg = err instanceof Error ? err.message : String(err);
       if (/timed out|timeout|deadline/i.test(msg)) {
         outcome = 'deadline';
       } else {
-        verifierRan = true;
-        outcome = 'rejected';
+        const kind = classifyVerifierFailure(err);
+        outcome = 'provider_error';
+        console.warn('[EBI AsyncVerify] provider failure kind=%s', kind);
       }
     }
   }

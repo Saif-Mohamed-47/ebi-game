@@ -1947,6 +1947,7 @@ export async function recheckServedCase(params: {
   caseData: GeneratedCase;
   verificationSource: VerificationSource;
   verifiedByAi: boolean;
+  verifierRan: boolean;
   verifyMs: number;
   reasonCode?: RecheckReasonCode;
 }> {
@@ -1977,6 +1978,7 @@ export async function recheckServedCase(params: {
       caseData: params.caseData,
       verificationSource,
       verifiedByAi: params.caseData.generationMeta.verifiedByAi === true,
+      verifierRan: false,
       verifyMs: 0,
       reasonCode:
         decision.reason === 'no_verifier'
@@ -2022,6 +2024,7 @@ export async function recheckServedCase(params: {
         caseData: updated,
         verificationSource: 'cache_recheck',
         verifiedByAi: true,
+        verifierRan: true,
         verifyMs: verificationMs,
       };
     }
@@ -2030,6 +2033,7 @@ export async function recheckServedCase(params: {
       caseData: params.caseData,
       verificationSource: 'cache_recheck_rejected',
       verifiedByAi: false,
+      verifierRan: true,
       verifyMs: verificationMs,
       reasonCode: 'rejected',
     };
@@ -2049,8 +2053,9 @@ export async function recheckServedCase(params: {
     return {
       status: 'rejected',
       caseData: params.caseData,
-      verificationSource: 'cache_recheck_rejected',
+      verificationSource: 'verifier_unavailable',
       verifiedByAi: false,
+      verifierRan: false,
       verifyMs: verificationMs,
       reasonCode,
     };

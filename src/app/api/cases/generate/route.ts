@@ -207,52 +207,50 @@ export async function POST(req: NextRequest) {
         );
       }
       const recheck = await recheckServedCase({ caseData: unsealed });
-      if (recheck.status === 'rechecked') {
-        await withRoomLock(roomCode, async () => {
-          const latest = await getStoredRoom(roomCode, Date.now());
-          if (!latest || latest.room.activeCase?.id !== active.id) return;
-          const curMeta = latest.room.activeCase.generationMeta;
-          const updatedMeta = toPublicGenerationMeta({
-            ...recheck.caseData.generationMeta,
-            caseGen: {
-              ...(curMeta.caseGen ?? {
-                servedFrom: 'generated',
-                verificationSource: 'cache_recheck',
-                verifiedByAi: true,
-                verifierRan: true,
-                verifyMs: recheck.verifyMs,
-                crossRoomExcluded: 0,
-                crossRoomGuard: 'ok',
-                samplingDue: true,
-                caseSeq: 1,
-                requestId,
-              }),
-              verificationSource: 'cache_recheck',
-              recheckTrigger: 'host',
+      await withRoomLock(roomCode, async () => {
+        const latest = await getStoredRoom(roomCode, Date.now());
+        if (!latest || latest.room.activeCase?.id !== active.id) return;
+        const curMeta = latest.room.activeCase.generationMeta;
+        const updatedMeta = toPublicGenerationMeta({
+          ...recheck.caseData.generationMeta,
+          caseGen: {
+            ...(curMeta.caseGen ?? {
+              servedFrom: 'generated',
+              verificationSource: recheck.verificationSource,
+              verifiedByAi: recheck.verifiedByAi,
+              verifierRan: recheck.verifierRan,
               verifyMs: recheck.verifyMs,
-              verifiedByAi: true,
-              verifierRan: true,
-            },
-          });
-          const now = Date.now();
-          await setStoredRoom(
-            roomCode,
-            {
-              ...latest,
-              room: {
-                ...latest.room,
-                activeCase: {
-                  ...latest.room.activeCase,
-                  generationMeta: updatedMeta,
-                },
-                updatedAt: Math.max(latest.room.updatedAt, now),
-              },
-              lastTouched: now,
-            },
-            now,
-          );
+              crossRoomExcluded: 0,
+              crossRoomGuard: 'ok',
+              samplingDue: true,
+              caseSeq: 1,
+              requestId,
+            }),
+            verificationSource: recheck.verificationSource,
+            recheckTrigger: 'host',
+            verifyMs: recheck.verifyMs,
+            verifiedByAi: recheck.verifiedByAi,
+            verifierRan: recheck.verifierRan,
+          },
         });
-      }
+        const now = Date.now();
+        await setStoredRoom(
+          roomCode,
+          {
+            ...latest,
+            room: {
+              ...latest.room,
+              activeCase: {
+                ...latest.room.activeCase,
+                generationMeta: updatedMeta,
+              },
+              updatedAt: Math.max(latest.room.updatedAt, now),
+            },
+            lastTouched: now,
+          },
+          now,
+        );
+      });
       const recheckMessageKey: UserMessageKey =
         recheck.reasonCode === 'rate_limited'
           ? 'rate_limited'
