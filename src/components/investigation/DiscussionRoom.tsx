@@ -17,7 +17,7 @@ import { CapacityNotice } from '@/components/case/CapacityNotice';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
 import { formatArabicPoints } from '@/lib/format-arabic';
-import type { ClientCaseData } from '@/types/cases';
+import type { ClientCaseData, FallbackReasonCode } from '@/types/cases';
 import type {
   HintRecord,
   InvestigationProgress,
@@ -30,6 +30,8 @@ interface DiscussionRoomProps {
   roomToken?: string | null;
   localPlayerId: string;
   isHost: boolean;
+  simCapacity?: FallbackReasonCode | null;
+  simCapacitySimulated?: boolean;
   investigation: InvestigationProgress;
   onUnlockNextClueRound: () => void;
   onHintConfirmed: (hint: HintRecord, serverRoom?: RoomState) => void;
@@ -52,6 +54,8 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
   roomToken,
   localPlayerId,
   isHost,
+  simCapacity,
+  simCapacitySimulated = false,
   investigation,
   onUnlockNextClueRound,
   onHintConfirmed,
@@ -133,7 +137,12 @@ export const DiscussionRoom: React.FC<DiscussionRoomProps> = ({
   return (
     <div className="space-y-6">
       <CapacityNotice
-        reason={caseData.generationMeta.caseGen?.capacityReason}
+        reason={
+          simCapacitySimulated
+            ? simCapacity
+            : caseData.generationMeta.caseGen?.capacityReason
+        }
+        simulated={simCapacitySimulated}
         fallbackText={caseData.generationMeta.fallbackReason}
       />
       {/* Discussion Timer & Status Header */}

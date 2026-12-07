@@ -19,6 +19,7 @@ interface BootstrapBlockedCardProps {
   terminal: BootstrapTerminal;
   hasSavedSnapshot: boolean;
   copiedCode?: boolean;
+  simulated?: boolean;
   onRetry: () => void;
   onUseSavedSnapshot?: () => void;
   onEnterCode: () => void;
@@ -34,6 +35,7 @@ export const BootstrapBlockedCard: React.FC<BootstrapBlockedCardProps> = ({
   terminal,
   hasSavedSnapshot,
   copiedCode = false,
+  simulated = false,
   onRetry,
   onUseSavedSnapshot,
   onEnterCode,
@@ -60,6 +62,7 @@ export const BootstrapBlockedCard: React.FC<BootstrapBlockedCardProps> = ({
         data-bootstrap-reason={reason}
         data-bootstrap-attempt={attempt}
         data-bootstrap-max-attempts={maxAttempts}
+        data-simulated={simulated ? '1' : undefined}
         className="w-full space-y-4 rounded-3xl border border-red-500/40 bg-slate-900/90 p-6 shadow-xl"
       >
         <div className="space-y-1">

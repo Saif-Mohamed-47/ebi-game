@@ -17,7 +17,11 @@ import {
 } from 'lucide-react';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { CapacityNotice } from '@/components/case/CapacityNotice';
-import type { CaseGenSummary, CaseServerMeta } from '@/types/cases';
+import type {
+  CaseGenSummary,
+  CaseServerMeta,
+  FallbackReasonCode,
+} from '@/types/cases';
 import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { ForensicPanel } from '@/components/investigation/ForensicPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
@@ -51,6 +55,8 @@ interface InterrogationRoomProps {
   localPlayerId: string;
   isHost: boolean;
   caseGenMeta?: CaseServerMeta | null;
+  simCapacity?: FallbackReasonCode | null;
+  simCapacitySimulated?: boolean;
   offlinePlayerIds?: string[];
   estimatedServerNow?: number;
   isHydrating?: boolean;
@@ -230,6 +236,8 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   localPlayerId,
   isHost,
   caseGenMeta,
+  simCapacity,
+  simCapacitySimulated = false,
   offlinePlayerIds = [],
   estimatedServerNow,
   isHydrating = false,
@@ -598,7 +606,12 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
         </div>
       )}
       <CapacityNotice
-        reason={caseData.generationMeta.caseGen?.capacityReason}
+        reason={
+          simCapacitySimulated
+            ? simCapacity
+            : caseData.generationMeta.caseGen?.capacityReason
+        }
+        simulated={simCapacitySimulated}
         fallbackText={caseData.generationMeta.fallbackReason}
       />
 

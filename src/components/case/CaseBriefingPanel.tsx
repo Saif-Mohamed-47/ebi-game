@@ -24,7 +24,11 @@ import {
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { CapacityNotice } from '@/components/case/CapacityNotice';
 import { deriveCaseStatusLabel } from '@/lib/cases/case-shape';
-import type { CaseServerMeta, ClientCaseData } from '@/types/cases';
+import type {
+  CaseServerMeta,
+  ClientCaseData,
+  FallbackReasonCode,
+} from '@/types/cases';
 import type { Player, RoomMode } from '@/types/game';
 
 const ENABLE_DEV_SPOILER =
@@ -41,6 +45,8 @@ interface CaseBriefingPanelProps {
   issue?: { message: string; code?: string; requestId?: string } | null;
   /** Host-only measurement metadata from `/api/cases/generate`. */
   serverMeta?: CaseServerMeta | null;
+  simCapacity?: FallbackReasonCode | null;
+  simCapacitySimulated?: boolean;
   onRetry?: () => void;
   onUseFallback?: () => void;
   onStartInterrogation: () => void;
@@ -57,6 +63,8 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
   hasActiveInterrogation = false,
   issue = null,
   serverMeta = null,
+  simCapacity,
+  simCapacitySimulated = false,
   onRetry,
   onUseFallback,
   onStartInterrogation,
@@ -220,7 +228,12 @@ export const CaseBriefingPanel: React.FC<CaseBriefingPanelProps> = ({
           )}
 
           <CapacityNotice
-            reason={caseData.generationMeta.caseGen?.capacityReason}
+            reason={
+              simCapacitySimulated
+                ? simCapacity
+                : caseData.generationMeta.caseGen?.capacityReason
+            }
+            simulated={simCapacitySimulated}
             fallbackText={
               modeBadge.kind === 'unverified_ai' && modeBadge.reasonAr
                 ? modeBadge.reasonAr

@@ -82,6 +82,11 @@ import {
   submitStartVotingToServer,
 } from '@/lib/realtime/room-sync';
 import {
+  parseRoomSimParams,
+  resolveRoomSimAccess,
+  type RoomSimRequest,
+} from '@/lib/realtime/room-sim';
+import {
   clearRoomLocalState,
   connectRoomTransport,
   fetchRoomFromLocalServer,
@@ -322,6 +327,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     code: string;
     message: string;
   } | null>(null);
+  const [simVerified, setSimVerified] = useState<RoomSimRequest | null>(null);
+  const simVerifiedRef = useRef<RoomSimRequest | null>(null);
 
   const transportRef = useRef<RoomTransportHandle | null>(null);
   const roomRef = useRef<RoomState | null>(null);
@@ -490,6 +497,16 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         throw Object.assign(new Error(msg), { code: 'host_token_required' });
       }
 
+      if (simVerifiedRef.current?.sim === 'store_write') {
+        setMutationNotice({
+          code: 'store_write_failed',
+          message: USER_MESSAGES.store_write_retry_failed,
+        });
+        throw Object.assign(new Error(USER_MESSAGES.store_write_retry_failed), {
+          code: 'store_write_failed',
+        });
+      }
+
       const res = await mutateRoomRequest({
         action,
         code: current.code,
@@ -588,6 +605,61 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       if (savedToken && !cancelled) {
         setRoomToken(savedToken);
         roomTokenRef.current = savedToken;
+      }
+
+      const simParsed =
+        typeof window !== 'undefined'
+          ? parseRoomSimParams(window.location.search)
+          : null;
+      if (simParsed?.sim === 'bootstrap') {
+        const simToken = simParsed.simTok ?? savedToken;
+        if (simToken) {
+          try {
+            const sesRes = await fetch('/api/rooms', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-ebi-room-token': simToken,
+              },
+              body: JSON.stringify({
+                action: 'session',
+                code,
+                roomToken: simToken,
+              }),
+            });
+            const sesJson = (await sesRes.json().catch(() => null)) as {
+              role?: string;
+              hostTokenValid?: boolean;
+            } | null;
+            if (
+              resolveRoomSimAccess({
+                sessionStatus: sesRes.status,
+                role: sesJson?.role,
+                hostTokenValid: sesJson?.hostTokenValid,
+              })
+            ) {
+              const simReason = simParsed.simReason ?? 'network';
+              const desc = describeBootstrapFailure({ reason: simReason });
+              if (!cancelled) {
+                setSimVerified(simParsed);
+                simVerifiedRef.current = simParsed;
+                setSyncState('hydrating');
+                setBootstrapReason(simReason);
+                setBootstrapError(desc.subtitleAr);
+                if (desc.autoRetry) {
+                  scheduleAutoRetry(true);
+                } else {
+                  setBootstrapAttempt(1);
+                  setJoinPhase('failed');
+                }
+              }
+              return;
+            }
+          } catch {
+            // Fall through to normal bootstrap
+          }
+        }
+        console.warn('[EBI RoomSim] bootstrap simulation rejected: host token required');
       }
 
       const isSinglePhoneMode =
@@ -1350,6 +1422,61 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       transportRef.current = null;
     };
   }, [activeProfileId, applyServerRoomState, bootstrapRetryNonce, code, needsOnboarding, validCode]);
+
+  useEffect(() => {
+    if (!room || typeof window === 'undefined') return;
+    const parsed = parseRoomSimParams(window.location.search);
+    if (!parsed || parsed.sim === 'bootstrap') return;
+    const simToken = parsed.simTok ?? roomTokenRef.current;
+    if (!simToken) {
+      console.warn('[EBI RoomSim] simulation rejected: host token required');
+      return;
+    }
+    let cancelled = false;
+    void fetch('/api/rooms', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-ebi-room-token': simToken,
+      },
+      body: JSON.stringify({
+        action: 'session',
+        code: room.code,
+        roomToken: simToken,
+      }),
+    })
+      .then(async (res) => {
+        const json = (await res.json().catch(() => null)) as {
+          role?: string;
+          hostTokenValid?: boolean;
+        } | null;
+        if (cancelled) return;
+        if (
+          resolveRoomSimAccess({
+            sessionStatus: res.status,
+            role: json?.role,
+            hostTokenValid: json?.hostTokenValid,
+          })
+        ) {
+          setSimVerified(parsed);
+          simVerifiedRef.current = parsed;
+          if (parsed.sim === 'store_write') {
+            setMutationNotice({
+              code: 'store_write_failed',
+              message: USER_MESSAGES.store_write_retry_failed,
+            });
+          }
+        } else {
+          console.warn('[EBI RoomSim] simulation rejected: host token required');
+        }
+      })
+      .catch(() => {
+        console.warn('[EBI RoomSim] simulation verification failed');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [room]);
 
   const broadcastRoomUpdate = useCallback(
     (nextRoom: RoomState) => {
@@ -3242,6 +3369,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           terminal={terminal}
           hasSavedSnapshot={Boolean(savedLocal && profile)}
           copiedCode={copiedSupportInfo}
+          simulated={simVerified?.sim === 'bootstrap'}
           onRetry={() => {
             bootstrapAutoRetryCountRef.current = 0;
             setBootstrapAttempt(0);
@@ -3453,6 +3581,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           role="alert"
           data-testid="store-write-error-banner"
           data-error-code={mutationNotice.code}
+          data-simulated={simVerified?.sim === 'store_write' ? '1' : undefined}
           className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-red-500/40 bg-red-950/60 px-4 py-2.5 text-xs font-bold text-red-200"
         >
           <span>
@@ -3594,6 +3723,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           roomToken={roomToken}
           localPlayerId={profile.id}
           isHost={isHost}
+          simCapacity={
+            simVerified?.sim === 'capacity' ? simVerified.simCapacity : undefined
+          }
+          simCapacitySimulated={simVerified?.sim === 'capacity'}
           investigation={
             room.investigation ??
             createInitialInvestigationProgress(room.settings.discussionMinutes)
@@ -3625,6 +3758,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           localPlayerId={profile.id}
           isHost={isHost}
           caseGenMeta={isHost ? lastServerMeta : null}
+          simCapacity={
+            simVerified?.sim === 'capacity' ? simVerified.simCapacity : undefined
+          }
+          simCapacitySimulated={simVerified?.sim === 'capacity'}
           offlinePlayerIds={effectiveOfflinePlayerIds}
           estimatedServerNow={estimatedServerNow}
           isHydrating={syncState === 'hydrating'}
@@ -3650,6 +3787,10 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
           hasActiveInterrogation={Boolean(room.interrogation?.messages.length)}
           issue={generationIssue}
           serverMeta={isHost ? lastServerMeta : null}
+          simCapacity={
+            simVerified?.sim === 'capacity' ? simVerified.simCapacity : undefined
+          }
+          simCapacitySimulated={simVerified?.sim === 'capacity'}
           onRetry={handleRegenerateNewSeed}
           onUseFallback={() => setGenerationIssue(null)}
           onStartInterrogation={handleStartInterrogation}
