@@ -213,13 +213,13 @@ describe('Final3 Batch 4: caseLedger & new case = new case', () => {
     const s1 = await getStoredRoom(code1, now);
     await setStoredRoom(
       code1,
-      { ...s1!, room: { ...s1!.room, caseGenWindow: { startedAt: now, count: 6 } } },
+      { ...s1!, room: { ...s1!.room, caseGenWindow: { startedAt: now, count: 15 } } },
       now,
     );
     const s2 = await getStoredRoom(code2, now);
     await setStoredRoom(
       code2,
-      { ...s2!, room: { ...s2!.room, caseGenWindow: { startedAt: now, count: 6 } } },
+      { ...s2!, room: { ...s2!.room, caseGenWindow: { startedAt: now, count: 15 } } },
       now,
     );
 
