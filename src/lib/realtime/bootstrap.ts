@@ -125,3 +125,42 @@ export function resolveBootstrapTerminalState(p: {
   }
   return 'loading';
 }
+
+export interface BootstrapAttemptDescription {
+  attemptLabelAr: string;
+  showAutoRetry: boolean;
+  nextDelayMs: number | null;
+}
+
+/**
+ * Pure formatter for bootstrap attempt count & next auto-retry delay.
+ */
+export function describeBootstrapAttempt(p: {
+  attempt: number;
+  max?: number;
+  terminal: BootstrapTerminal;
+}): BootstrapAttemptDescription {
+  const max = p.max ?? BOOTSTRAP_RETRY_BACKOFFS_MS.length;
+  const clamped = Math.max(0, Math.min(p.attempt, max));
+  if (clamped <= 0) {
+    return {
+      attemptLabelAr: '',
+      showAutoRetry: false,
+      nextDelayMs: null,
+    };
+  }
+  const attemptLabelAr = `محاولة ${clamped} من ${max}`;
+  if (clamped >= max || p.terminal === 'blocked') {
+    return {
+      attemptLabelAr,
+      showAutoRetry: false,
+      nextDelayMs: null,
+    };
+  }
+  const nextDelayMs = BOOTSTRAP_RETRY_BACKOFFS_MS[clamped - 1] ?? null;
+  return {
+    attemptLabelAr,
+    showAutoRetry: nextDelayMs !== null,
+    nextDelayMs,
+  };
+}

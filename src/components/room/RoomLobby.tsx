@@ -30,6 +30,7 @@ import { GameStageStepper } from '@/components/GameStageStepper';
 import { AvatarBuilder } from '@/components/avatar/AvatarBuilder';
 import { PlayerAvatar } from '@/components/avatar/PlayerAvatar';
 import { CaseBriefingPanel } from '@/components/case/CaseBriefingPanel';
+import { BootstrapBlockedCard } from '@/components/room/BootstrapBlockedCard';
 import { resolveInviteMode } from '@/lib/duel/duel-wiring';
 import { DuelRoom } from '@/components/duel/DuelRoom';
 import { InterrogationRoom } from '@/components/interrogation/InterrogationRoom';
@@ -3247,73 +3248,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       })
         ? savedEnvelope.room
         : null;
-    if (bootstrapError) {
-      return (
-        <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center px-4 text-center">
-          <div className="w-full space-y-4 rounded-3xl border border-red-500/40 bg-slate-900/90 p-6 shadow-xl">
-            <h1 className="text-lg font-black text-red-300">
-              تعذر تحميل الغرفة
-            </h1>
-            <p className="text-xs leading-relaxed text-slate-300">
-              {bootstrapError}
-            </p>
-            <div className="flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setBootstrapError('');
-                  setBootstrapRetryNonce((n) => n + 1);
-                }}
-                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
-              >
-                إعادة المحاولة
-              </button>
-              {savedLocal && profile && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBootstrapError('');
-                    setRoom(savedLocal);
-                    roomRef.current = savedLocal;
-                  }}
-                  className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-                >
-                  ادخل بالحالة المحفوظة
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => router.push(`/?join=${encodeURIComponent(code)}`)}
-                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-              >
-                ادخل بالكود
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    void navigator.clipboard?.writeText(code);
-                    setCopiedSupportInfo(true);
-                    setTimeout(() => setCopiedSupportInfo(false), 1500);
-                  } catch {
-                    // Ignore clipboard fallback
-                  }
-                }}
-                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-              >
-                نسخ الكود
-              </button>
-              <Link
-                href="/"
-                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-              >
-                الرجوع للرئيسية
-              </Link>
-            </div>
-          </div>
-        </main>
-      );
-    }
     const retriesLeft = Math.max(
       0,
       BOOTSTRAP_RETRY_BACKOFFS_MS.length - bootstrapAttempt,
@@ -3325,49 +3259,47 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       hostLost: false,
       attemptCount: bootstrapAttempt,
     });
-    if (terminal === 'blocked') {
+    if (bootstrapError || terminal === 'blocked') {
+      const displayAttempt =
+        bootstrapAttempt > 0
+          ? bootstrapAttempt
+          : terminal === 'blocked'
+            ? BOOTSTRAP_RETRY_BACKOFFS_MS.length
+            : 1;
       return (
-        <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center px-4 text-center">
-          <div
-            role="alert"
-            data-testid="bootstrap-blocked-card"
-            className="w-full space-y-4 rounded-3xl border border-red-500/40 bg-slate-900/90 p-6 shadow-xl"
-          >
-            <h1 className="text-lg font-black text-red-300">
-              تعذر تحميل الغرفة
-            </h1>
-            <p className="text-xs leading-relaxed text-slate-300">
-              {bootstrapError || 'انتهت محاولات الاتصال بالسيرفر.'}
-            </p>
-            <div className="flex flex-wrap justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  bootstrapAutoRetryCountRef.current = 0;
-                  setBootstrapAttempt(0);
+        <BootstrapBlockedCard
+          code={code}
+          errorMessage={bootstrapError || 'انتهت محاولات الاتصال بالسيرفر.'}
+          attempt={displayAttempt}
+          terminal={terminal}
+          hasSavedSnapshot={Boolean(savedLocal && profile)}
+          copiedCode={copiedSupportInfo}
+          onRetry={() => {
+            bootstrapAutoRetryCountRef.current = 0;
+            setBootstrapAttempt(0);
+            setBootstrapError('');
+            setBootstrapRetryNonce((n) => n + 1);
+          }}
+          onUseSavedSnapshot={
+            savedLocal && profile
+              ? () => {
                   setBootstrapError('');
-                  setBootstrapRetryNonce((n) => n + 1);
-                }}
-                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
-              >
-                استرجاع
-              </button>
-              <button
-                type="button"
-                onClick={() => router.push(`/?join=${encodeURIComponent(code)}`)}
-                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-              >
-                ادخل بالكود
-              </button>
-              <Link
-                href="/"
-                className="rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-              >
-                الرجوع للرئيسية
-              </Link>
-            </div>
-          </div>
-        </main>
+                  setRoom(savedLocal);
+                  roomRef.current = savedLocal;
+                }
+              : undefined
+          }
+          onEnterCode={() => router.push(`/?join=${encodeURIComponent(code)}`)}
+          onCopyCode={() => {
+            try {
+              void navigator.clipboard?.writeText(code);
+              setCopiedSupportInfo(true);
+              setTimeout(() => setCopiedSupportInfo(false), 1500);
+            } catch {
+              // Ignore clipboard fallback
+            }
+          }}
+        />
       );
     }
     return (

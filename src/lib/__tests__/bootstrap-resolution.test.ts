@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AVATAR_CONFIG } from '@/lib/avatar';
 import {
+  BOOTSTRAP_RETRY_BACKOFFS_MS,
   HOST_TOKEN_LOST_MESSAGE_AR,
+  describeBootstrapAttempt,
   resolveBootstrapSource,
   resolveBootstrapTerminalState,
   resolveRejoinOutcome,
@@ -167,5 +169,34 @@ describe('Batch 1: resolveBootstrapSource', () => {
         attemptCount: 5,
       }),
     ).toBe('blocked');
+  });
+
+  it('describeBootstrapAttempt formats attempt labels and auto-retry delays from BOOTSTRAP_RETRY_BACKOFFS_MS', () => {
+    expect(
+      describeBootstrapAttempt({ attempt: 0, terminal: 'loading' }),
+    ).toEqual({
+      attemptLabelAr: '',
+      showAutoRetry: false,
+      nextDelayMs: null,
+    });
+
+    for (let a = 1; a <= 4; a += 1) {
+      const desc = describeBootstrapAttempt({ attempt: a, terminal: 'retrying' });
+      expect(desc.attemptLabelAr).toBe(
+        `محاولة ${a} من ${BOOTSTRAP_RETRY_BACKOFFS_MS.length}`,
+      );
+      expect(desc.showAutoRetry).toBe(true);
+      expect(desc.nextDelayMs).toBe(BOOTSTRAP_RETRY_BACKOFFS_MS[a - 1]);
+    }
+
+    const finalDesc = describeBootstrapAttempt({
+      attempt: 5,
+      terminal: 'blocked',
+    });
+    expect(finalDesc).toEqual({
+      attemptLabelAr: `محاولة 5 من ${BOOTSTRAP_RETRY_BACKOFFS_MS.length}`,
+      showAutoRetry: false,
+      nextDelayMs: null,
+    });
   });
 });
