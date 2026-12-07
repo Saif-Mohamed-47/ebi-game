@@ -20,6 +20,7 @@ import {
   getCurrentTurnPlayer,
   getInterrogationBudgetStatus,
   getMaxForensicRequests,
+  getPresenceAbsentMs,
   getRawTurnSlotPlayer,
   isPlayerAbsent,
   mergeInterrogationProgress,
@@ -161,6 +162,19 @@ function inferRoomErrorCode(status: number, messageAr: string): {
   return { code: 'bad_request', retryable: false };
 }
 
+function withPlayerPresence(
+  room: RoomState,
+): RoomState & { presenceAbsentMs: number } {
+  return {
+    ...room,
+    players: room.players.map((p) => ({
+      ...p,
+      lastSeenAt: room.presence?.[p.id] ?? null,
+    })),
+    presenceAbsentMs: getPresenceAbsentMs(resolveActivePhase(room)),
+  };
+}
+
 async function normalizeRoomResponse(
   res: NextResponse,
   requestId: string,
@@ -170,12 +184,19 @@ async function normalizeRoomResponse(
       string,
       unknown
     > | null;
-    if (body && body.ok === true && body.room && typeof body.stateRev !== 'number') {
-      const r = body.room as { updatedAt?: number };
+    if (body && body.ok === true && body.room) {
+      const r = body.room as RoomState;
+      const projectedRoom = withPlayerPresence(r);
       return NextResponse.json(
         {
           ...body,
-          stateRev: typeof r.updatedAt === 'number' ? r.updatedAt : Date.now(),
+          room: projectedRoom,
+          ...(typeof body.stateRev !== 'number'
+            ? {
+                stateRev:
+                  typeof r.updatedAt === 'number' ? r.updatedAt : Date.now(),
+              }
+            : {}),
         },
         { status: res.status, headers: res.headers },
       );
@@ -443,7 +464,7 @@ async function handleGetRooms(req: NextRequest): Promise<NextResponse> {
       serverNow: now,
       revealAvailable,
       ...(restored ? { restored: true } : {}),
-      room: scrubRoomActiveCaseIfNeeded(finalRoom, allowSolution),
+      room: withPlayerPresence(scrubRoomActiveCaseIfNeeded(finalRoom, allowSolution)),
     });
   });
 }
@@ -836,6 +857,8 @@ async function handlePostRooms(
           serverNow: now,
           presence: updated.presence ?? {},
           presenceState: updated.presenceState ?? {},
+          presenceAbsentMs: getPresenceAbsentMs(resolveActivePhase(updated)),
+          players: withPlayerPresence(updated).players,
           hostId: updated.hostId,
           turnIndex: updated.interrogation?.turnIndex ?? 0,
           skipped,
@@ -1937,36 +1960,48 @@ async function handlePostRooms(
         verified.playerId,
         now,
       );
-      const isCallerHost = verified.playerId === roomWithPresence.hostId;
-
-      if (!isCallerHost) {
-        const rawHolder =
-          getRawTurnSlotPlayer(roomWithPresence) ??
-          getCurrentTurnPlayer(roomWithPresence, now);
-        if (!rawHolder || !isPlayerAbsent(roomWithPresence, rawHolder.id, now)) {
-          await setStoredRoom(
-            code,
-            {
-              ...latestEntry,
-              room: roomWithPresence,
-              lastTouched: now,
-            },
-            now,
-          );
-          return NextResponse.json(
-            {
-              ok: false,
-              code: 'holder_present',
-              error: 'المضيف فقط يقدر يتخطى الدور طالما صاحب الدور متصل.',
-            },
-            { status: 403, headers: NO_STORE_HEADERS },
-          );
-        }
-      }
-
-      const prevHolder =
+      const holder =
         getRawTurnSlotPlayer(roomWithPresence) ??
         getCurrentTurnPlayer(roomWithPresence, now);
+      if (!holder) {
+        return roomError(409, 'conflict', 'مفيش صاحب دور حالي.', requestId);
+      }
+
+      const isSelf = holder.id === verified.playerId;
+      const absentThresholdMs = getPresenceAbsentMs('interrogation');
+      if (
+        roomWithPresence.settings.mode !== 'single_phone' &&
+        !isSelf &&
+        !isPlayerAbsent(roomWithPresence, holder.id, now)
+      ) {
+        await setStoredRoom(
+          code,
+          {
+            ...latestEntry,
+            room: roomWithPresence,
+            lastTouched: now,
+          },
+          now,
+        );
+        const lastSeenAt = roomWithPresence.presence?.[holder.id] ?? null;
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'holder_present',
+            error: `${holder.name} موجود دلوقتي — التخطي مسموح بس لو غاب ${Math.round(absentThresholdMs / 1000)} ثانية.`,
+            holderPresence: {
+              playerId: holder.id,
+              lastSeenAt,
+              ageMs: lastSeenAt === null ? null : now - lastSeenAt,
+              absentAfterMs: absentThresholdMs,
+            },
+            serverNow: now,
+          },
+          { status: 403, headers: NO_STORE_HEADERS },
+        );
+      }
+
+      const prevHolder = holder;
       const skippedRoom = skipInterrogationTurn(roomWithPresence, now);
       const updated: RoomState =
         prevHolder &&

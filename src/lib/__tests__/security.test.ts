@@ -1604,15 +1604,45 @@ describe('Fix 1 Security: solution isolation, room tokens, reveal gate, rate lim
     expect(afterHost.room.interrogation?.turnIndex).toBe(1);
     expect(afterHost.room.interrogation?.messages).toHaveLength(1);
 
-    // Non-host cannot skip turn (403); Host skip_turn advances turnIndex to 2 (200)
-    const guestSkipRes = await roomsRoute(
+    // Ensure guest is actively present before testing holder_present guard
+    await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {
-        action: 'skip_turn',
+        action: 'heartbeat',
         code,
         roomToken: guestToken,
       }),
     );
-    expect(guestSkipRes.status).toBe(403);
+
+    // Host skip_turn on present guest is also rejected (403 holder_present)
+    const hostSkipPresent = await roomsRoute(
+      makeJsonReq('http://localhost/api/rooms', {
+        action: 'skip_turn',
+        code,
+        roomToken: hostToken,
+      }),
+    );
+    expect(hostSkipPresent.status).toBe(403);
+
+    // Mark guest presence 20s stale (> 15s threshold) so host skip_turn succeeds
+    const { getStoredRoom, setStoredRoom } = await import('@/lib/security/room-store');
+    const storedBeforeSkip = await getStoredRoom(code);
+    if (storedBeforeSkip) {
+      const nowSkip = Date.now();
+      await setStoredRoom(
+        code,
+        {
+          ...storedBeforeSkip,
+          room: {
+            ...storedBeforeSkip.room,
+            presence: {
+              ...(storedBeforeSkip.room.presence ?? {}),
+              [guestId]: nowSkip - 20_000,
+            },
+          },
+        },
+        nowSkip,
+      );
+    }
 
     const hostSkipRes = await roomsRoute(
       makeJsonReq('http://localhost/api/rooms', {

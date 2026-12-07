@@ -67,6 +67,7 @@ import {
   resolveRevealView,
   type HostSessionState,
 } from '@/lib/realtime/host-session';
+import { getHolderPresence } from '@/lib/room-presence';
 import {
   BOOTSTRAP_TIMEOUT_MS,
   advancePhaseOnServer,
@@ -2290,10 +2291,21 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     const nowEst = Date.now() + serverClockOffsetRef.current;
     const rawSlotHolder =
       getRawTurnSlotPlayer(current) ?? getCurrentTurnPlayer(current, nowEst);
+    if (
+      rawSlotHolder &&
+      rawSlotHolder.id !== profileRef.current?.id &&
+      getHolderPresence(current, rawSlotHolder.id, nowEst).state === 'present'
+    ) {
+      setMutationNotice({
+        code: 'holder_present',
+        message: 'صاحب الدور موجود — مفيش تخطي',
+      });
+      return;
+    }
     const holderAbsent = Boolean(
       rawSlotHolder && isPlayerAbsent(current, rawSlotHolder.id, nowEst),
     );
-    if (!isHost && !holderAbsent) return;
+    if (!isHost && !holderAbsent && rawSlotHolder?.id !== profileRef.current?.id) return;
 
     const serverRoom = await mutateRoom('skip_turn', {});
     const activeProf = profileRef.current;

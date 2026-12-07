@@ -71,6 +71,7 @@ export interface Player {
   isHost: boolean;
   isReady: boolean;
   joinedAt: number;
+  lastSeenAt?: number | null;
 }
 
 export interface RoomSettings {
@@ -321,6 +322,7 @@ export interface RoomState {
   caseGenWindow?: { startedAt: number; count: number };
   consecutiveStructuralCount?: number;
   phaseStartedAt?: number;
+  presenceAbsentMs?: number;
   createdAt: number;
   updatedAt: number;
 }

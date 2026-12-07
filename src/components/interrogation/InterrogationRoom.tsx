@@ -21,6 +21,7 @@ import { ClueBoardPanel } from '@/components/investigation/ClueBoardPanel';
 import { ForensicPanel } from '@/components/investigation/ForensicPanel';
 import { HintRiskModal } from '@/components/investigation/HintRiskModal';
 import { describeExtendAction } from '@/lib/interrogation/extend-copy';
+import { getHolderPresence } from '@/lib/room-presence';
 import { QUICK_INTERROGATION_QUESTIONS } from '@/lib/interrogation/interrogation-prompts';
 import {
   createInitialInvestigationProgress,
@@ -343,6 +344,20 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
   const isMyTurn =
     isSinglePhone ||
     (Boolean(displayedTurnPlayer) && displayedTurnPlayer?.id === localPlayerId);
+  const holderPresence = useMemo(
+    () =>
+      rawTurnSlotPlayer
+        ? getHolderPresence(room, rawTurnSlotPlayer.id, nowForTurns)
+        : { state: 'unknown' as const, ageMs: null, absentAfterMs: 15_000 },
+    [room, rawTurnSlotPlayer, nowForTurns],
+  );
+  const isTurnHolderPresentBlock = Boolean(
+    !isHydrating &&
+      !isSinglePhone &&
+      rawTurnSlotPlayer &&
+      rawTurnSlotPlayer.id !== localPlayerId &&
+      holderPresence.state === 'present',
+  );
   const isTurnHolderAbsent = Boolean(
     !isHydrating &&
       !isSinglePhone &&
@@ -640,11 +655,17 @@ export const InterrogationRoom: React.FC<InterrogationRoomProps> = ({
                 <span>{isSyncingNow ? 'جاري المزامنة...' : 'إعادة مزامنة'}</span>
               </button>
             )}
-            {room.players.length > 1 && (isHost || isTurnHolderAbsent) && (
+            {room.players.length > 1 && (isHost || isTurnHolderAbsent || rawTurnSlotPlayer?.id === localPlayerId) && (
               <button
                 type="button"
+                disabled={isTurnHolderPresentBlock}
+                title={
+                  isTurnHolderPresentBlock && holderPresence.ageMs !== null
+                    ? `صاحب الدور موجود (آخر ظهور قبل ${Math.round(holderPresence.ageMs / 1000)} ثانية)`
+                    : undefined
+                }
                 onClick={() => void onSkipTurn()}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-slate-300 hover:border-amber-400/40"
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-slate-300 hover:border-amber-400/40 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <SkipForward className="h-3.5 w-3.5" />
                 <span>
