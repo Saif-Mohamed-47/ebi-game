@@ -7,6 +7,7 @@ import {
 } from '@/lib/cache/case-cache';
 import {
   applyVerificationMeta,
+  decideCacheRecheck,
   resolveDeterministicSampling,
 } from '@/lib/cases/case-budget';
 import { generateOrLoadCase, type LlmCaller } from '@/lib/cases/case-engine';
@@ -132,5 +133,128 @@ describe('F5 Batch 4: deterministic verifier sampling', () => {
       if (prevGem !== undefined) process.env.GEMINI_API_KEY = prevGem;
       else delete process.env.GEMINI_API_KEY;
     }
+  });
+
+  it('decideCacheRecheck evaluates samplingDue, cachedVerified, canVerify, and remainingMs', () => {
+    expect(
+      decideCacheRecheck({
+        samplingDue: true,
+        cachedVerified: false,
+        canVerify: true,
+        remainingMs: 5_000,
+        minVerifierMs: 4_000,
+      }),
+    ).toBe(true);
+    expect(
+      decideCacheRecheck({
+        samplingDue: false,
+        cachedVerified: false,
+        canVerify: true,
+        remainingMs: 5_000,
+        minVerifierMs: 4_000,
+      }),
+    ).toBe(false);
+    expect(
+      decideCacheRecheck({
+        samplingDue: true,
+        cachedVerified: true,
+        canVerify: true,
+        remainingMs: 5_000,
+        minVerifierMs: 4_000,
+      }),
+    ).toBe(false);
+    expect(
+      decideCacheRecheck({
+        samplingDue: true,
+        cachedVerified: false,
+        canVerify: true,
+        remainingMs: 3_000,
+        minVerifierMs: 4_000,
+      }),
+    ).toBe(false);
+  });
+
+  it('forceCacheRecheck triggers cache_recheck on unverified cache hit and skips verified cache hit (not_due)', async () => {
+    const seed = 'FORCE-RECHECK-1';
+    const fb = buildFallbackCase({
+      seed,
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+    });
+    const unverifiedCached = applyVerificationMeta(
+      {
+        ...fb,
+        id: 'AI-FORCE-1',
+        generationMeta: { ...fb.generationMeta, mode: 'ai_gemini' },
+      },
+      { verifierRan: false, verificationMs: 0 },
+    );
+    const cacheKey = buildCaseCacheKey({
+      seed,
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+    });
+    await setSharedCachedCase(cacheKey, unverifiedCached);
+
+    let calls = 0;
+    const llmCaller: LlmCaller = async <T>() => {
+      calls += 1;
+      const verdictData = {
+        culpritId: fb.solution.culpritId,
+        logicalHoles: [],
+        invalidContradictionIds: [],
+        equallyImplicatedInnocentIds: [],
+        conclusion: 'ok',
+      };
+      return {
+        data: verdictData as unknown as T,
+        rawText: JSON.stringify(verdictData),
+        provider: 'gemini' as const,
+        model: 'gemini-test',
+      };
+    };
+
+    const telemetry1: CaseGenTelemetry = {
+      cacheMs: 0,
+      generationMs: 0,
+      verificationMs: 0,
+      deadlineMs: 0,
+    };
+    const r1 = await generateOrLoadCase({
+      seed,
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+      samplingDue: false,
+      forceCacheRecheck: true,
+      llmCaller,
+      telemetry: telemetry1,
+    });
+    expect(calls).toBe(1);
+    expect(telemetry1.verificationSource).toBe('cache_recheck');
+    expect(r1.generationMeta.verifiedByAi).toBe(true);
+
+    // Second call: cached case is now verified -> not_due and 0 verifier calls
+    const telemetry2: CaseGenTelemetry = {
+      cacheMs: 0,
+      generationMs: 0,
+      verificationMs: 0,
+      deadlineMs: 0,
+    };
+    const r2 = await generateOrLoadCase({
+      seed,
+      category: 'fictional',
+      egyptianSetting: 'ahwa',
+      suspectCount: 4,
+      samplingDue: true,
+      forceCacheRecheck: true,
+      llmCaller,
+      telemetry: telemetry2,
+    });
+    expect(calls).toBe(1);
+    expect(telemetry2.verificationSource).toBe('not_due');
+    expect(r2.generationMeta.verifiedByAi).toBe(true);
   });
 });

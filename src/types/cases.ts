@@ -191,6 +191,7 @@ export type CaseVerificationKind = 'ai' | 'structural_only';
 export type VerificationSource =
   | 'generated'
   | 'cache_recheck'
+  | 'cache_recheck_rejected'
   | 'not_due'
   | 'quota_fallback';
 

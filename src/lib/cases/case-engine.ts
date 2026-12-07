@@ -29,6 +29,7 @@ import {
 import {
   applyVerificationMeta,
   canStartSecondAttempt,
+  decideCacheRecheck,
   planCaseGenBudget,
   shouldRunVerifier,
 } from '@/lib/cases/case-budget';
@@ -968,6 +969,8 @@ export interface GenerateCaseParams {
   deadlineAt?: number;
   /** Periodic sampling flag: forces AI verifier even when structural gate has 0 soft warnings. */
   samplingDue?: boolean;
+  /** Test-only hook (gated behind EBI_TEST_HOOKS=1 in route): forces cache recheck when unverified. */
+  forceCacheRecheck?: boolean;
 }
 
 /**
@@ -1016,12 +1019,15 @@ export async function generateOrLoadCase(
       const canVerifyCache =
         Boolean(params.llmCaller) || getAvailableProviders().length > 0;
       const cachedNeedsRecheck =
-        Boolean(params.samplingDue) &&
         (cached.generationMeta.mode === 'ai_gemini' ||
           cached.generationMeta.mode === 'ai_groq') &&
-        cached.generationMeta.verifiedByAi !== true &&
-        canVerifyCache &&
-        remaining() >= budget.minVerifierMs;
+        decideCacheRecheck({
+          samplingDue: Boolean(params.samplingDue || params.forceCacheRecheck),
+          cachedVerified: cached.generationMeta.verifiedByAi === true,
+          canVerify: canVerifyCache,
+          remainingMs: remaining(),
+          minVerifierMs: budget.minVerifierMs,
+        });
 
       if (cachedNeedsRecheck) {
         const verTimeoutMs = Math.max(
@@ -1037,6 +1043,9 @@ export async function generateOrLoadCase(
             { deadlineAt },
           );
           const verificationMs = Math.max(1, Date.now() - verStart);
+          if (telemetry) {
+            telemetry.verificationMs += verificationMs;
+          }
           const acceptance = decideCaseAcceptance({
             verdict,
             candidate: cached,
@@ -1059,13 +1068,18 @@ export async function generateOrLoadCase(
               telemetry.verifierRan = true;
               telemetry.verification = 'ai';
               telemetry.verificationSource = 'cache_recheck';
-              telemetry.verificationMs += verificationMs;
             }
             await setSharedCachedCase(cacheKey, rechecked);
             return ensureForensic(rechecked);
           }
+          if (telemetry) {
+            telemetry.verificationSource = 'cache_recheck_rejected';
+          }
           // Verifier rejected cached candidate -> fall through to fresh generation/repair
         } catch {
+          if (telemetry) {
+            telemetry.verificationSource = 'cache_recheck_rejected';
+          }
           // Verifier failed -> fall through to fresh generation/repair
         }
       } else {
@@ -1074,9 +1088,7 @@ export async function generateOrLoadCase(
           telemetry.verification = cached.generationMeta.verifiedByAi
             ? 'ai'
             : 'structural_only';
-          telemetry.verificationSource = cached.generationMeta.verifiedByAi
-            ? 'generated'
-            : 'not_due';
+          telemetry.verificationSource = 'not_due';
         }
         return ensureForensic(cached);
       }

@@ -89,6 +89,7 @@ export async function POST(req: NextRequest) {
       excludeCaseIds?: string[];
       forceFallback?: boolean;
       bypassCache?: boolean;
+      forceCacheRecheck?: boolean;
       mode?: string;
     }>(req);
     if (!parsedBody.ok) {
@@ -178,11 +179,15 @@ export async function POST(req: NextRequest) {
       caseIds: roomLedger?.caseIds ?? [],
       seeds: [...(roomLedger?.seeds ?? []), ...recent.seeds],
     });
-    const { caseSeq, samplingDue, structuralRun } = resolveDeterministicSampling({
+    const forceCacheRecheck =
+      process.env.EBI_TEST_HOOKS === '1' && body.forceCacheRecheck === true;
+
+    const { caseSeq, samplingDue: baseSamplingDue, structuralRun } = resolveDeterministicSampling({
       servedBefore: roomLedger?.caseIds.length ?? 0,
       consecutiveStructural: storedEntry?.room.consecutiveStructuralCount ?? 0,
       hasStoredRoom: Boolean(storedEntry),
     });
+    const samplingDue = baseSamplingDue || forceCacheRecheck;
 
     if (!isOfflineOrArchive && !quotaReasonCode && storedEntry) {
       const roomCheck = checkAndConsumeRoomAiBudget(
@@ -242,6 +247,7 @@ export async function POST(req: NextRequest) {
         telemetry,
         deadlineAt: requestDeadlineAt,
         samplingDue,
+        forceCacheRecheck,
       });
     }
     if (diagnostics.length > 0) {

@@ -148,6 +148,24 @@ export function resolveDeterministicSampling(params: {
 }
 
 /**
+ * Pure gate deciding whether a cached AI case needs an AI verification re-check.
+ */
+export function decideCacheRecheck(p: {
+  samplingDue: boolean;
+  cachedVerified: boolean;
+  canVerify: boolean;
+  remainingMs: number;
+  minVerifierMs: number;
+}): boolean {
+  return (
+    p.samplingDue &&
+    !p.cachedVerified &&
+    p.canVerify &&
+    p.remainingMs >= p.minVerifierMs
+  );
+}
+
+/**
  * Pure helper attaching truthful verification metadata to a candidate case.
  */
 export function applyVerificationMeta(
