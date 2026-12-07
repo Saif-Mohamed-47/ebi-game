@@ -171,6 +171,6 @@ describe('F3 Batch 1: reconcileInterrogationRoster & turnOrder/budget invariants
     const res = reconcileInterrogationRoster(withP4);
     expect(res.room.interrogation?.turnOrder).toEqual(['p1', 'p2', 'p3', 'p4']);
     expect(res.room.interrogation?.questionsUsed).toBe(2);
-    expect(res.room.interrogation?.questionBudget).toBe(12);
+    expect(res.room.interrogation?.questionBudget).toBe(9);
   });
 });

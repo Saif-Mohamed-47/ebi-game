@@ -680,10 +680,8 @@ export function reconcileInterrogationRoster(
   });
   const used = current.questionsUsed ?? current.messages.length;
   const hasExtendedOrPenalty = (room.investigation?.roomPointsPenalty ?? 0) > 0;
-  const nextBudget =
-    used === 0 && current.messages.length === 0 && !hasExtendedOrPenalty
-      ? computed
-      : Math.max(current.questionBudget ?? computed, computed);
+  const started = used > 0 || current.messages.length > 0 || hasExtendedOrPenalty;
+  const nextBudget = started ? (current.questionBudget ?? computed) : computed;
 
   const prevOrder = current.turnOrder ?? [];
   const orderChanged =
@@ -1964,8 +1962,11 @@ export function mergeInterrogationProgress(
     turnIndex,
     roundNumber: Math.max(local.roundNumber ?? 1, server.roundNumber ?? 1),
     questionBudget:
-      Math.max(local.questionBudget ?? 0, server.questionBudget ?? 0) ||
-      undefined,
+      (server.questionsUsed ?? server.messages.length) > 0 &&
+      server.questionBudget !== undefined
+        ? server.questionBudget
+        : Math.max(local.questionBudget ?? 0, server.questionBudget ?? 0) ||
+          undefined,
     questionsUsed: Math.max(
       local.questionsUsed ?? local.messages.length,
       server.questionsUsed ?? server.messages.length,
