@@ -1822,6 +1822,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         egyptianSetting: room.settings.egyptianSetting,
         suspectCount: room.settings.suspectCount,
         mode: room.settings.mode,
+        prefetch: true,
       }),
     })
       .then(async (res) => {

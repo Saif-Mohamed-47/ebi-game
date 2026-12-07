@@ -1253,6 +1253,12 @@ async function handlePostRooms(
             ? incoming.updatedAt
             : freshExisting.updatedAt;
 
+        const incomingCaseSeq =
+          incoming.activeCase?.generationMeta?.caseGen?.caseSeq ?? 0;
+        const existingCaseSeq = freshExisting.caseGenCaseSeq ?? 0;
+        const useIncomingCase =
+          Boolean(incoming.activeCase) && incomingCaseSeq >= existingCaseSeq;
+
         const merged: RoomState = {
           ...incoming,
           hostId: freshExisting.hostId,
@@ -1261,8 +1267,12 @@ async function handlePostRooms(
             mode: freshExisting.settings.mode,
           },
           players: mergedPlayers,
-          activeCase: incoming.activeCase ?? freshExisting.activeCase,
-          caseSeal: incoming.caseSeal ?? freshExisting.caseSeal,
+          activeCase: useIncomingCase
+            ? incoming.activeCase
+            : freshExisting.activeCase,
+          caseSeal: useIncomingCase
+            ? incoming.caseSeal ?? freshExisting.caseSeal
+            : freshExisting.caseSeal,
           presence: mergedPresence,
           formerPlayerJoinedAt:
             Object.keys(mergedFormerJoinedAt).length > 0

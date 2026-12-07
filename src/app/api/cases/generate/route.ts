@@ -94,6 +94,7 @@ export async function POST(req: NextRequest) {
       excludeCaseIds?: string[];
       forceFallback?: boolean;
       bypassCache?: boolean;
+      prefetch?: boolean;
       recheckServedCase?: boolean;
       mode?: string;
     }>(req);
@@ -157,18 +158,6 @@ export async function POST(req: NextRequest) {
           { status: 409 },
         );
       }
-      if (active.generationMeta.verifiedByAi === true) {
-        return NextResponse.json(
-          {
-            ok: false,
-            code: 'recheck_not_applicable',
-            reason: 'already_verified',
-            error: 'القضية متحققة بالفعل.',
-            requestId,
-          },
-          { status: 409 },
-        );
-      }
       const rl = checkApiRateLimit('case_recheck', roomCode, {
         maxRequests: 3,
         windowMs: 10 * 60 * 1000,
@@ -183,6 +172,18 @@ export async function POST(req: NextRequest) {
             requestId,
           },
           { status: 429 },
+        );
+      }
+      if (active.generationMeta.verifiedByAi === true) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'recheck_not_applicable',
+            reason: 'already_verified',
+            error: 'القضية متحققة بالفعل.',
+            requestId,
+          },
+          { status: 409 },
         );
       }
       const unsealed = unsealCaseForServer({
@@ -274,6 +275,7 @@ export async function POST(req: NextRequest) {
       ? (body.category as CaseCategory)
       : 'fictional';
 
+    const isPrefetch = body.prefetch === true;
     const isOfflineOrArchive = Boolean(body.forceFallback) || category === 'real_old';
     let quotaExceededFallbackReason: string | undefined;
     let quotaReasonCode: 'client_window_exhausted' | 'room_budget_exhausted' | undefined;
@@ -392,13 +394,15 @@ export async function POST(req: NextRequest) {
     const fallbackMatch = fullCase.id.match(/^(FB-[A-Z]+-\d+)/);
     const usedTemplateId =
       fullCase.historicalMeta?.sourceCaseId ?? fallbackMatch?.[1] ?? null;
-    recordRoomUsedCaseTemplate(roomCode, usedTemplateId);
-    recordServedCase({
-      caseId: fullCase.id,
-      seed: fullCase.seed,
-      roomCode,
-      at: Date.now(),
-    });
+    if (!isPrefetch) {
+      recordRoomUsedCaseTemplate(roomCode, usedTemplateId);
+      recordServedCase({
+        caseId: fullCase.id,
+        seed: fullCase.seed,
+        roomCode,
+        at: Date.now(),
+      });
+    }
 
     const postStartedAt = Date.now();
     if (!isOfflineOrArchive && postStartedAt > requestDeadlineAt) {
@@ -414,69 +418,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let lockWaitMs = 0;
-    if (storedEntry) {
-      const lockStartedAt = Date.now();
-      await withRoomLock(roomCode, async () => {
-        lockWaitMs = Date.now() - lockStartedAt;
-        const now = Date.now();
-        if (!isOfflineOrArchive && now > requestDeadlineAt) {
-          return;
-        }
-        const latest = await getStoredRoom(roomCode, now);
-        if (!latest) return;
-        const nextLedger = mergeLedger(latest.room.caseLedger, {
-          caseId: fullCase.id,
-          seed: effectiveSeed,
-        });
-        const usedAiNow =
-          !isOfflineOrArchive &&
-          !quotaReasonCode &&
-          (telemetry.servedFrom === 'generated' ||
-            telemetry.servedFrom === 'unverified_ai');
-        const nextWindow = usedAiNow
-          ? checkAndConsumeRoomAiBudget(latest.room.caseGenWindow, now).nextWindow
-          : latest.room.caseGenWindow;
-        const nextConsecutiveStructural = telemetry.verifierRan
-          ? 0
-          : (latest.room.consecutiveStructuralCount ?? 0) + 1;
-        if (nextConsecutiveStructural >= 10) {
-          console.warn('[EBI CaseGen][verifier] sampling starved');
-        }
-        await setStoredRoom(
-          roomCode,
-          {
-            ...latest,
-            room: {
-              ...latest.room,
-              caseLedger: nextLedger,
-              ...(nextWindow ? { caseGenWindow: nextWindow } : {}),
-              consecutiveStructuralCount: nextConsecutiveStructural,
-              updatedAt: Math.max(latest.room.updatedAt, now),
-            },
-            lastTouched: now,
-          },
-          now,
-        );
-      });
-      if (!isOfflineOrArchive && Date.now() > requestDeadlineAt) {
-        return NextResponse.json(
-          {
-            ok: false,
-            code: 'deadline',
-            retryable: true,
-            error: 'انتهى وقت توليد القضية المسموح — جرّب تاني.',
-            requestId,
-          },
-          { status: 503 },
-        );
-      }
-    }
-
     // Store complete case on server only & seal ciphertext for stateless serverless hops
     const caseSeal = sealCaseForServer(fullCase, roomCode);
     const publicCase = sanitizeCaseForClient(fullCase);
-    const postMs = Math.max(0, Date.now() - postStartedAt - lockWaitMs);
 
     const roomMode =
       typeof body.mode === 'string' && VALID_MODES.has(body.mode)
@@ -512,6 +456,92 @@ export async function POST(req: NextRequest) {
           : 'not_due');
     const recheckTrigger: 'auto' | undefined =
       verificationSource === 'cache_recheck' ? 'auto' : undefined;
+
+    publicCase.generationMeta.caseGen = {
+      servedFrom,
+      verificationSource,
+      provenance,
+      ...(quotaReasonCode ? { capacityReason: quotaReasonCode } : {}),
+      ...(recheckTrigger ? { recheckTrigger } : {}),
+      verifiedByAi: Boolean(fullCase.generationMeta.verifiedByAi),
+      verifierRan: Boolean(telemetry.verifierRan),
+      verifyMs: telemetry.verificationMs,
+      crossRoomExcluded: recent.ids.length,
+      crossRoomGuard: recent.guard,
+      samplingDue,
+      caseSeq,
+      requestId,
+    };
+
+    let lockWaitMs = 0;
+    if (!isPrefetch && storedEntry) {
+      const lockStartedAt = Date.now();
+      await withRoomLock(roomCode, async () => {
+        lockWaitMs = Date.now() - lockStartedAt;
+        const now = Date.now();
+        if (!isOfflineOrArchive && now > requestDeadlineAt) {
+          return;
+        }
+        const latest = await getStoredRoom(roomCode, now);
+        if (!latest) return;
+        const nextLedger = mergeLedger(latest.room.caseLedger, {
+          caseId: fullCase.id,
+          seed: effectiveSeed,
+        });
+        const usedAiNow =
+          !isOfflineOrArchive &&
+          !quotaReasonCode &&
+          (telemetry.servedFrom === 'generated' ||
+            telemetry.servedFrom === 'unverified_ai');
+        const nextWindow = usedAiNow
+          ? checkAndConsumeRoomAiBudget(latest.room.caseGenWindow, now).nextWindow
+          : latest.room.caseGenWindow;
+        const nextConsecutiveStructural = telemetry.verifierRan
+          ? 0
+          : (latest.room.consecutiveStructuralCount ?? 0) + 1;
+        if (nextConsecutiveStructural >= 10) {
+          console.warn('[EBI CaseGen][verifier] sampling starved');
+        }
+        const canAttachCase = (latest.room.caseGenCaseSeq ?? 0) <= caseSeq;
+        await setStoredRoom(
+          roomCode,
+          {
+            ...latest,
+            room: {
+              ...latest.room,
+              caseLedger: nextLedger,
+              ...(nextWindow ? { caseGenWindow: nextWindow } : {}),
+              consecutiveStructuralCount: nextConsecutiveStructural,
+              ...(canAttachCase
+                ? {
+                    activeCase: publicCase,
+                    caseSeal,
+                    caseGenAttachedAt: now,
+                    caseGenCaseSeq: caseSeq,
+                  }
+                : {}),
+              updatedAt: Math.max(latest.room.updatedAt, now),
+            },
+            lastTouched: now,
+          },
+          now,
+        );
+      });
+      if (!isOfflineOrArchive && Date.now() > requestDeadlineAt) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'deadline',
+            retryable: true,
+            error: 'انتهى وقت توليد القضية المسموح — جرّب تاني.',
+            requestId,
+          },
+          { status: 503 },
+        );
+      }
+    }
+
+    const postMs = Math.max(0, Date.now() - postStartedAt - lockWaitMs);
 
     const serverMeta: CaseServerMeta = {
       servedFrom,
@@ -549,21 +579,6 @@ export async function POST(req: NextRequest) {
       recentServeMs,
       crossRoomExcluded: recent.ids.length,
       crossRoomGuard: recent.guard,
-    };
-    publicCase.generationMeta.caseGen = {
-      servedFrom,
-      verificationSource,
-      provenance,
-      ...(quotaReasonCode ? { capacityReason: quotaReasonCode } : {}),
-      ...(recheckTrigger ? { recheckTrigger } : {}),
-      verifiedByAi: Boolean(fullCase.generationMeta.verifiedByAi),
-      verifierRan: Boolean(telemetry.verifierRan),
-      verifyMs: telemetry.verificationMs,
-      crossRoomExcluded: recent.ids.length,
-      crossRoomGuard: recent.guard,
-      samplingDue,
-      caseSeq,
-      requestId,
     };
     const lastKind =
       telemetry.attemptKinds && telemetry.attemptKinds.length > 0

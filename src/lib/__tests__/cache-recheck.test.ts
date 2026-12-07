@@ -22,6 +22,7 @@ import {
 import {
   resetServerVaultForTests,
   sealCaseForServer,
+  unsealCaseForServer,
 } from '@/lib/security/server-vault';
 
 function makeRoomsReq(body: unknown, token?: string): NextRequest {
@@ -328,7 +329,20 @@ describe('F7 Batch 3: host-scoped deterministic cache recheck', () => {
       getJson.room.activeCase?.generationMeta.caseGen?.recheckTrigger,
     ).toBe('host');
 
-    // 5) Repeat call -> 409 already_verified and 0 extra verifier calls
+    // 5) Verify id, suspects, clues, unsealed solution, and caseSeal are unchanged
+    const afterStored = await getStoredRoom(code, Date.now());
+    expect(afterStored?.room.caseSeal).toBe(caseSeal);
+    expect(afterStored?.room.activeCase?.id).toEqual(publicCase.id);
+    expect(afterStored?.room.activeCase?.suspects).toEqual(publicCase.suspects);
+    expect(afterStored?.room.activeCase?.clues).toEqual(publicCase.clues);
+    const unsealedAfter = unsealCaseForServer({
+      caseSeal: afterStored?.room.caseSeal,
+      roomCode: code,
+      caseId: unverifiedAi.id,
+    });
+    expect(unsealedAfter?.solution).toEqual(unverifiedAi.solution);
+
+    // 6) Repeat call #2 -> 409 already_verified and 0 extra verifier calls (consumes rate limit #2)
     const repeatRes = await generatePost(
       makeGenerateReq({ roomCode: code, recheckServedCase: true }, hostTok),
     );
@@ -342,5 +356,54 @@ describe('F7 Batch 3: host-scoped deterministic cache recheck', () => {
     expect(repeatJson.code).toBe('recheck_not_applicable');
     expect(repeatJson.reason).toBe('already_verified');
     expect(callSpy).toHaveBeenCalledTimes(1);
+
+    // 7) Repeat call #3 -> 409 already_verified (consumes rate limit #3)
+    const repeat3 = await generatePost(
+      makeGenerateReq({ roomCode: code, recheckServedCase: true }, hostTok),
+    );
+    expect(repeat3.status).toBe(409);
+
+    // 8) 4th call in 10 minutes -> 429 rate_limited with retryAfterSeconds
+    const fourthRes = await generatePost(
+      makeGenerateReq({ roomCode: code, recheckServedCase: true }, hostTok),
+    );
+    expect(fourthRes.status).toBe(429);
+    const fourthJson = (await fourthRes.json()) as {
+      ok: boolean;
+      code: string;
+      retryAfterSeconds: number;
+    };
+    expect(fourthJson.ok).toBe(false);
+    expect(fourthJson.code).toBe('rate_limited');
+    expect(fourthJson.retryAfterSeconds).toBeGreaterThan(0);
+    expect(callSpy).toHaveBeenCalledTimes(1);
+
+    // 9) Fallback active case -> 409 reason='not_ai'
+    const fbCase = sanitizeCaseForClient(fb);
+    await setStoredRoom(
+      code,
+      {
+        ...afterStored!,
+        room: {
+          ...afterStored!.room,
+          activeCase: fbCase,
+          caseSeal: sealCaseForServer(fb, code),
+        },
+        lastTouched: Date.now(),
+      },
+      Date.now(),
+    );
+    const notAiRes = await generatePost(
+      makeGenerateReq({ roomCode: code, recheckServedCase: true }, hostTok),
+    );
+    expect(notAiRes.status).toBe(409);
+    const notAiJson = (await notAiRes.json()) as {
+      ok: boolean;
+      code: string;
+      reason: string;
+    };
+    expect(notAiJson.ok).toBe(false);
+    expect(notAiJson.code).toBe('recheck_not_applicable');
+    expect(notAiJson.reason).toBe('not_ai');
   });
 });

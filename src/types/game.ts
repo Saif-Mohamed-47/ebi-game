@@ -318,6 +318,8 @@ export interface RoomState {
   caseNonce?: number;
   caseLedger?: { caseIds: string[]; seeds: string[] };
   caseGenWindow?: { startedAt: number; count: number };
+  caseGenAttachedAt?: number;
+  caseGenCaseSeq?: number;
   consecutiveStructuralCount?: number;
   phaseStartedAt?: number;
   presenceAbsentMs?: number;
