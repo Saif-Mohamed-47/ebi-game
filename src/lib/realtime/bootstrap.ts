@@ -13,6 +13,78 @@ export const BOOTSTRAP_RETRY_BACKOFFS_MS = [
 export const HOST_TOKEN_LOST_MESSAGE_AR =
   'التوكن بتاعك ضاع. افتح غرفة جديدة، أو خلي لاعب تاني يفتح الغرفة ويكمّل.';
 
+export type BootstrapFailureReason =
+  | 'network'
+  | 'server_5xx'
+  | 'not_found'
+  | 'host_token_lost'
+  | 'rejected';
+
+export function resolveBootstrapFailureReason(params: {
+  status?: number | null;
+  code?: string | null;
+  error?: string | null;
+  phase?: string | null;
+}): BootstrapFailureReason {
+  if (params.code === 'host_token_required') {
+    return 'host_token_lost';
+  }
+  if (params.status === 404 || params.code === 'not_found') {
+    return 'not_found';
+  }
+  if (params.status == null || params.code === 'network') {
+    return 'network';
+  }
+  if (params.status >= 500) {
+    return 'server_5xx';
+  }
+  return 'rejected';
+}
+
+export function describeBootstrapFailure(params: {
+  reason: BootstrapFailureReason;
+  code?: string | null;
+  errorMessage?: string | null;
+}): {
+  titleAr: string;
+  subtitleAr: string;
+  autoRetry: boolean;
+  showEnterCode: boolean;
+} {
+  switch (params.reason) {
+    case 'network':
+    case 'server_5xx':
+      return {
+        titleAr: 'تعذر تحميل الغرفة',
+        subtitleAr: 'الاتصال بالسيرفر اتقطع',
+        autoRetry: true,
+        showEnterCode: true,
+      };
+    case 'not_found':
+      return {
+        titleAr: 'تعذر تحميل الغرفة',
+        subtitleAr:
+          'الكود غلط أو الغرفة اتقفلت. راجع الكود أو اطلب من المضيف كود جديد.',
+        autoRetry: false,
+        showEnterCode: true,
+      };
+    case 'host_token_lost':
+      return {
+        titleAr: 'تعذر تحميل الغرفة',
+        subtitleAr: HOST_TOKEN_LOST_MESSAGE_AR,
+        autoRetry: false,
+        showEnterCode: true,
+      };
+    case 'rejected':
+      return {
+        titleAr: 'تعذر تحميل الغرفة',
+        subtitleAr: params.errorMessage?.trim() || 'تعذر الانضمام للغرفة.',
+        autoRetry: false,
+        showEnterCode: true,
+      };
+  }
+}
+
 /**
  * Pure resolver deciding how `RoomLobby` bootstraps an existing room code.
  * Never fabricates a new lobby room when both server and snapshot are missing.
@@ -139,6 +211,7 @@ export function describeBootstrapAttempt(p: {
   attempt: number;
   max?: number;
   terminal: BootstrapTerminal;
+  autoRetry?: boolean;
 }): BootstrapAttemptDescription {
   const max = p.max ?? BOOTSTRAP_RETRY_BACKOFFS_MS.length;
   const clamped = Math.max(0, Math.min(p.attempt, max));
@@ -150,7 +223,7 @@ export function describeBootstrapAttempt(p: {
     };
   }
   const attemptLabelAr = `محاولة ${clamped} من ${max}`;
-  if (clamped >= max || p.terminal === 'blocked') {
+  if (clamped >= max || p.terminal === 'blocked' || p.autoRetry === false) {
     return {
       attemptLabelAr,
       showAutoRetry: false,

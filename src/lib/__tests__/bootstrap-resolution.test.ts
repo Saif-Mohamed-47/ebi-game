@@ -4,6 +4,8 @@ import {
   BOOTSTRAP_RETRY_BACKOFFS_MS,
   HOST_TOKEN_LOST_MESSAGE_AR,
   describeBootstrapAttempt,
+  describeBootstrapFailure,
+  resolveBootstrapFailureReason,
   resolveBootstrapSource,
   resolveBootstrapTerminalState,
   resolveRejoinOutcome,
@@ -195,6 +197,70 @@ describe('Batch 1: resolveBootstrapSource', () => {
     });
     expect(finalDesc).toEqual({
       attemptLabelAr: `محاولة 5 من ${BOOTSTRAP_RETRY_BACKOFFS_MS.length}`,
+      showAutoRetry: false,
+      nextDelayMs: null,
+    });
+  });
+
+  it('F8 Batch 3: resolveBootstrapFailureReason classifies all 5 failure reasons', () => {
+    expect(resolveBootstrapFailureReason({ status: null })).toBe('network');
+    expect(resolveBootstrapFailureReason({ status: 503 })).toBe('server_5xx');
+    expect(resolveBootstrapFailureReason({ status: 404 })).toBe('not_found');
+    expect(
+      resolveBootstrapFailureReason({
+        status: 403,
+        code: 'host_token_required',
+      }),
+    ).toBe('host_token_lost');
+    expect(resolveBootstrapFailureReason({ status: 422 })).toBe('rejected');
+  });
+
+  it('F8 Batch 3: describeBootstrapFailure returns exact copy and autoRetry policy', () => {
+    expect(describeBootstrapFailure({ reason: 'network' })).toEqual({
+      titleAr: 'تعذر تحميل الغرفة',
+      subtitleAr: 'الاتصال بالسيرفر اتقطع',
+      autoRetry: true,
+      showEnterCode: true,
+    });
+    expect(describeBootstrapFailure({ reason: 'server_5xx' }).autoRetry).toBe(
+      true,
+    );
+    expect(describeBootstrapFailure({ reason: 'not_found' })).toEqual({
+      titleAr: 'تعذر تحميل الغرفة',
+      subtitleAr:
+        'الكود غلط أو الغرفة اتقفلت. راجع الكود أو اطلب من المضيف كود جديد.',
+      autoRetry: false,
+      showEnterCode: true,
+    });
+    expect(describeBootstrapFailure({ reason: 'host_token_lost' })).toEqual({
+      titleAr: 'تعذر تحميل الغرفة',
+      subtitleAr: HOST_TOKEN_LOST_MESSAGE_AR,
+      autoRetry: false,
+      showEnterCode: true,
+    });
+    expect(
+      describeBootstrapFailure({
+        reason: 'rejected',
+        errorMessage: 'الغرفة ممتلئة.',
+      }),
+    ).toEqual({
+      titleAr: 'تعذر تحميل الغرفة',
+      subtitleAr: 'الغرفة ممتلئة.',
+      autoRetry: false,
+      showEnterCode: true,
+    });
+  });
+
+  it('F8 Batch 3: describeBootstrapAttempt hides autoRetry for not_found while keeping attempt label', () => {
+    expect(BOOTSTRAP_RETRY_BACKOFFS_MS.length).toBe(5);
+    const notFoundFailure = describeBootstrapFailure({ reason: 'not_found' });
+    const desc = describeBootstrapAttempt({
+      attempt: 1,
+      terminal: 'retrying',
+      autoRetry: notFoundFailure.autoRetry,
+    });
+    expect(desc).toEqual({
+      attemptLabelAr: 'محاولة 1 من 5',
       showAutoRetry: false,
       nextDelayMs: null,
     });

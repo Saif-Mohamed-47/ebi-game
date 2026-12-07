@@ -60,9 +60,12 @@ import {
 import {
   BOOTSTRAP_RETRY_BACKOFFS_MS,
   HOST_TOKEN_LOST_MESSAGE_AR,
+  describeBootstrapFailure,
+  resolveBootstrapFailureReason,
   resolveBootstrapSource,
   resolveBootstrapTerminalState,
   resolveRejoinOutcome,
+  type BootstrapFailureReason,
 } from '@/lib/realtime/bootstrap';
 import {
   resolveHostSession,
@@ -94,7 +97,6 @@ import {
 import {
   shouldRetryJoin,
   toJoinFailureFromResponse,
-  type JoinFailure,
 } from '@/lib/security/join-retry';
 import {
   CURRENT_CASE_CACHE_PREFIX,
@@ -295,10 +297,14 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
   const [offlinePlayerIds, setOfflinePlayerIds] = useState<string[]>([]);
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [, setPresenceClockTick] = useState<number>(0);
-  const [joinFailure, setJoinFailure] = useState<JoinFailure | null>(null);
   const [joinPhase, setJoinPhase] = useState<'idle' | 'checking' | 'failed'>('idle');
   const [copiedSupportInfo, setCopiedSupportInfo] = useState(false);
   const [bootstrapError, setBootstrapError] = useState('');
+  const [bootstrapReason, setBootstrapReason] =
+    useState<BootstrapFailureReason>('network');
+  const [bootstrapSupportLine, setBootstrapSupportLine] = useState<
+    string | undefined
+  >(undefined);
   const [bootstrapRetryNonce, setBootstrapRetryNonce] = useState(0);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
   const [syncState, setSyncState] = useState<'hydrating' | 'synced' | 'error'>('hydrating');
@@ -538,7 +544,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     let activeHandle: RoomTransportHandle | null = null;
     let autoRetryTimer: number | null = null;
 
-    const scheduleAutoRetry = () => {
+    const scheduleAutoRetry = (allowAutoRetry = true) => {
+      if (!allowAutoRetry) {
+        if (!cancelled) {
+          setBootstrapAttempt((a) => Math.max(1, a));
+        }
+        return;
+      }
       const idx = bootstrapAutoRetryCountRef.current;
       if (idx >= BOOTSTRAP_RETRY_BACKOFFS_MS.length || cancelled) {
         if (!cancelled) {
@@ -559,6 +571,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     const bootstrap = async () => {
       if (bootstrapAutoRetryCountRef.current === 0) {
         setBootstrapError('');
+        setBootstrapSupportLine(undefined);
       }
       setSyncState('hydrating');
       const localEnvelope = loadRoomSnapshotEnvelopeLocal(code);
@@ -637,7 +650,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         if (currentIsJoinFlow) {
           if (!cancelled) {
             setJoinPhase('checking');
-            setJoinFailure(null);
+            setBootstrapSupportLine(undefined);
           }
           // Join existing room via POST /api/rooms { action: 'join' } using shouldRetryJoin()
           let joinRes: Response | null = null;
@@ -725,7 +738,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             }
             if (!cancelled) {
               setJoinPhase('idle');
-              setJoinFailure(null);
+              setBootstrapSupportLine(undefined);
             }
             if (joinPayload.roomToken && !cancelled) {
               saveRoomTokenLocal(code, currentProfile.id, joinPayload.roomToken);
@@ -742,8 +755,25 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
               clearRoomLocalState(code, currentProfile.id);
             }
             if (!cancelled) {
+              const reason = resolveBootstrapFailureReason({
+                status: joinRes?.status ?? null,
+                code: failure.code,
+                error: failure.messageAr,
+                phase: 'join',
+              });
+              const desc = describeBootstrapFailure({
+                reason,
+                errorMessage: failure.messageAr,
+              });
+              setBootstrapReason(reason);
+              setBootstrapSupportLine(
+                failure.requestId
+                  ? `code: ${failure.code}  requestId: ${failure.requestId}`
+                  : `code: ${failure.code}`,
+              );
+              setBootstrapError(desc.subtitleAr);
+              setBootstrapAttempt((a) => Math.max(1, a));
               setJoinPhase('failed');
-              setJoinFailure(failure);
               setRoom(null);
               roomRef.current = null;
             }
@@ -825,8 +855,8 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 roomTokenRef.current = rejoinPayload.roomToken;
               }
               setJoinPhase('idle');
-              setJoinFailure(null);
               setBootstrapError('');
+              setBootstrapSupportLine(undefined);
             } else if (outcome.kind === 'host_token_lost') {
               setSessionState('host_lost');
               setIsStaleSnapshot(false);
@@ -842,31 +872,59 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
                 status: rejoinRes?.status ?? null,
                 payload: rejoinPayload,
               });
+              const reason = resolveBootstrapFailureReason({
+                status: rejoinRes?.status ?? null,
+                code: failure.code,
+                error: failure.messageAr,
+                phase: 'rejoin',
+              });
+              const desc = describeBootstrapFailure({
+                reason,
+                errorMessage: failure.messageAr,
+              });
+              setBootstrapReason(reason);
+              setBootstrapSupportLine(
+                failure.requestId
+                  ? `code: ${failure.code}  requestId: ${failure.requestId}`
+                  : `code: ${failure.code}`,
+              );
+              setBootstrapError(desc.subtitleAr);
+              setBootstrapAttempt((a) => Math.max(1, a));
               setJoinPhase('failed');
-              setJoinFailure(failure);
               setRoom(null);
               roomRef.current = null;
               return;
             } else if (outcome.kind === 'retry_snapshot' && resolved.room) {
+              const reason = resolveBootstrapFailureReason({
+                status: rejoinRes?.status ?? null,
+                code: rejoinPayload?.code ?? null,
+              });
               setIsStaleSnapshot(true);
               setSessionState('unreachable');
               setRoom(resolved.room);
               roomRef.current = resolved.room;
               setSyncState('hydrating');
+              setBootstrapReason(reason);
               setBootstrapError(outcome.messageAr);
-              scheduleAutoRetry();
+              scheduleAutoRetry(describeBootstrapFailure({ reason }).autoRetry);
               return;
             } else {
+              const reason = resolveBootstrapFailureReason({
+                status: rejoinRes?.status ?? null,
+                code: rejoinPayload?.code ?? null,
+              });
               setSyncState('hydrating');
+              setBootstrapReason(reason);
               setBootstrapError(outcome.messageAr);
-              scheduleAutoRetry();
+              scheduleAutoRetry(describeBootstrapFailure({ reason }).autoRetry);
               return;
             }
           } else if (resolved.source === 'blocked' || !resolved.room) {
             if (!cancelled) {
               setSyncState('hydrating');
+              setBootstrapReason('network');
               setBootstrapError('تعذر الاتصال بالغرفة حالياً — جاري إعادة المحاولة تلقائياً...');
-              scheduleAutoRetry();
+              scheduleAutoRetry(true);
             }
             return;
           } else {
@@ -1269,10 +1327,11 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       if (cancelled) return;
       if (!roomRef.current) {
         setSyncState('hydrating');
+        setBootstrapReason('network');
         setBootstrapError(
           err instanceof Error ? err.message : 'تعذر المزامنة حالياً.',
         );
-        scheduleAutoRetry();
+        scheduleAutoRetry(true);
       }
     });
 
@@ -2964,110 +3023,6 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
     );
   }
 
-  if (joinPhase === 'failed' && joinFailure) {
-    const supportLine = joinFailure.requestId
-      ? `code: ${joinFailure.code}  requestId: ${joinFailure.requestId}`
-      : `code: ${joinFailure.code}`;
-    return (
-      <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center px-4 text-center">
-        <div
-          role="alert"
-          className="w-full space-y-4 rounded-3xl border border-red-500/45 bg-slate-900/95 p-6 shadow-2xl"
-        >
-          <h1 className="text-lg font-black text-red-300">
-            مقدرناش ندخل الغرفة
-          </h1>
-          <p className="text-sm font-bold leading-relaxed text-white">
-            {joinFailure.messageAr}
-          </p>
-          {joinFailure.code === 'not_found' ? (
-            <p className="text-xs leading-relaxed text-slate-300">
-              الكود غلط أو الغرفة اتقفلت. عدّل الكود أو اطلب من المضيف كود جديد.
-            </p>
-          ) : joinFailure.code === 'network' || joinFailure.retryable ? (
-            <p className="text-xs leading-relaxed text-slate-300">
-              المشكلة مؤقتة، جرّب تاني.
-            </p>
-          ) : null}
-
-          <details className="rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-right text-[11px] text-slate-400">
-            <summary className="cursor-pointer select-none font-bold text-slate-300">
-              تفاصيل للدعم
-            </summary>
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <code
-                dir="ltr"
-                className="block flex-1 overflow-x-auto whitespace-nowrap text-left font-mono text-[11px] text-slate-300 select-all"
-              >
-                {supportLine}
-              </code>
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    void navigator.clipboard?.writeText(supportLine);
-                    setCopiedSupportInfo(true);
-                    setTimeout(() => setCopiedSupportInfo(false), 1500);
-                  } catch {
-                    // Ignore clipboard fallback
-                  }
-                }}
-                className="shrink-0 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] font-bold text-slate-200 hover:border-amber-400/50"
-              >
-                {copiedSupportInfo ? 'اتنسخ' : 'نسخ'}
-              </button>
-            </div>
-          </details>
-
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            {joinFailure.retryable ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setJoinFailure(null);
-                  setJoinPhase('checking');
-                  setBootstrapRetryNonce((n) => n + 1);
-                }}
-                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
-              >
-                إعادة المحاولة
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => router.push(`/?join=${encodeURIComponent(code)}`)}
-                className="rounded-xl bg-amber-500 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-400"
-              >
-                ادخل بالكود
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                try {
-                  void navigator.clipboard?.writeText(code);
-                  setCopiedSupportInfo(true);
-                  setTimeout(() => setCopiedSupportInfo(false), 1500);
-                } catch {
-                  // Ignore clipboard fallback
-                }
-              }}
-              className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-            >
-              نسخ الكود
-            </button>
-            <Link
-              href="/"
-              className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
-            >
-              الرجوع للرئيسية
-            </Link>
-          </div>
-        </div>
-      </main>
-    );
-  }
-
   if (sessionState === 'host_lost' && profile) {
     const handleCreateFreshRoomFromLost = async () => {
       setIsRecoveringHost(true);
@@ -3270,7 +3225,9 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
       return (
         <BootstrapBlockedCard
           code={code}
-          errorMessage={bootstrapError || 'انتهت محاولات الاتصال بالسيرفر.'}
+          reason={bootstrapReason}
+          errorMessage={bootstrapError}
+          supportLine={bootstrapSupportLine}
           attempt={displayAttempt}
           terminal={terminal}
           hasSavedSnapshot={Boolean(savedLocal && profile)}
@@ -3279,12 +3236,16 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
             bootstrapAutoRetryCountRef.current = 0;
             setBootstrapAttempt(0);
             setBootstrapError('');
+            setBootstrapSupportLine(undefined);
+            setJoinPhase('idle');
             setBootstrapRetryNonce((n) => n + 1);
           }}
           onUseSavedSnapshot={
             savedLocal && profile
               ? () => {
                   setBootstrapError('');
+                  setBootstrapSupportLine(undefined);
+                  setJoinPhase('idle');
                   setRoom(savedLocal);
                   roomRef.current = savedLocal;
                 }
@@ -3303,12 +3264,13 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({
         />
       );
     }
+    const loadingFailure = describeBootstrapFailure({ reason: bootstrapReason });
     return (
       <main className="flex min-h-screen items-center justify-center">
         <div className="flex items-center gap-3 text-sm font-bold text-amber-300">
           <RefreshCw className="h-5 w-5 animate-spin" />
           <span>
-            {terminal === 'retrying'
+            {terminal === 'retrying' && loadingFailure.autoRetry
               ? `جاري تجهيز ملف الغرفة... (محاولة ${bootstrapAttempt} من ${BOOTSTRAP_RETRY_BACKOFFS_MS.length})`
               : 'جاري تجهيز ملف الغرفة...'}
           </span>
